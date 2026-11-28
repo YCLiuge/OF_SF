@@ -102,7 +102,7 @@ def replace_layout(session, target):
     from private_home_capacity import maximum, points, used
     current_points = used(channel)
     projected = current_points - sum(points(item) * diff for item, diff in changes.items())
-    if projected > maximum() and projected > current_points:
+    if projected > current_points and projected > maximum(pid):
         return pb.StatusCode_FurnitureNumLimit
     for item, diff in changes.items():
         if not diff:

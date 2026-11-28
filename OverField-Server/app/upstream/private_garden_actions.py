@@ -32,9 +32,7 @@ def debit(s,item_id):
     it=pb.ItemDetail.FromString(blob) if blob else None
     if not it or it.main_item.item_tag!=pb.EBagItemTag_Furniture or it.main_item.WhichOneof("item")!="base_item" or it.main_item.base_item.num<1:
         return False
-    item=bag_adjust(s.player_id,item_id,-1)
-    s.send(MsgId.PackNotice,pb.PackNotice(status=pb.StatusCode_OK,items=[item]),0)
-    return True
+    return bag_adjust(s.player_id, item_id, -1)
 
 
 def hand(session,req,rsp):
@@ -45,9 +43,11 @@ def hand(session,req,rsp):
         if row[1]!=req.item_id:return pb.StatusCode_CANT_HANDING_MORE
         rsp.furniture_id=row[0]
         return pb.StatusCode_OK
-    if not debit(session,req.item_id):return pb.StatusCode_ITEM_NOT_ENOUGH
+    item = debit(session, req.item_id)
+    if not item:return pb.StatusCode_ITEM_NOT_ENOUGH
     rsp.furniture_id=fresh_id(pid,session.scene_id,session.channel_id)
     db.conn.execute("INSERT INTO realm_hand_furniture VALUES(?,?,?)",(pid,rsp.furniture_id,req.item_id))
+    session.send(MsgId.PackNotice, pb.PackNotice(status=pb.StatusCode_OK, items=[item]), 0)
     return pb.StatusCode_OK
 
 
@@ -77,6 +77,7 @@ def place(session, req, rsp):
     if not fid:fid=held[0] if held and held[1]==req.furniture_item_id else fresh_id(pid,session.scene_id,session.channel_id)
     existing=db.conn.execute("SELECT player_id,furniture_detail_blob FROM furnitures WHERE scene_id=? AND channel_id=? AND furniture_id=?",
                              (session.scene_id,session.channel_id,fid)).fetchone()
+    debited = None
     if existing:
         if existing[0]!=pid or pb.FurnitureDetailsInfo.FromString(existing[1]).furniture_item_id!=req.furniture_item_id:
             return pb.StatusCode_FURNITURE_OCCUPY
@@ -89,11 +90,15 @@ def place(session, req, rsp):
         if held and held[0]==fid:
             if held[1]!=req.furniture_item_id:return pb.StatusCode_BAD_REQ
             db.conn.execute("DELETE FROM realm_hand_furniture WHERE player=?",(pid,))
-        elif not debit(session,req.furniture_item_id):return pb.StatusCode_ITEM_NOT_ENOUGH
+        else:
+            debited = debit(session, req.furniture_item_id)
+            if not debited:return pb.StatusCode_ITEM_NOT_ENOUGH
     details=rsp.furniture_details_info
     details.furniture_id,details.furniture_item_id,details.layer_num=fid,req.furniture_item_id,req.layer_num
     details.pos.CopyFrom(req.pos);details.rotation.CopyFrom(req.rot)
     db.set_furniture(session.scene_id,session.channel_id,pid,fid,details.SerializeToString())
+    if debited:
+        session.send(MsgId.PackNotice, pb.PackNotice(status=pb.StatusCode_OK, items=[debited]), 0)
     if not existing:
         tally(pid)
         from private_newcomer import record
@@ -120,7 +125,10 @@ def remove(session, req, rsp):
         remove_table(session.channel_id,req.furniture_id)
     db.del_furniture(session.scene_id,session.channel_id,session.player_id,req.furniture_id)
     tally(session.player_id)
-    if req.is_put_in_package:grant(session,{details.furniture_item_id:1},pb.PackNotice().items)
+    if req.is_put_in_package:
+        grant(session,{details.furniture_item_id:1},pb.PackNotice().items)
+        from private_channels import release_occupied
+        release_occupied(session, details.furniture_item_id, 1)
     rsp.furniture_id=req.furniture_id
     notice = pb.SceneGardenFurnitureRemoveNotice(status=pb.StatusCode_OK, furniture_id=req.furniture_id,
                                                  item_id=details.furniture_item_id)

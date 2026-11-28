@@ -131,6 +131,9 @@ class Session:
     def send(self,msg_id,message,packet_id,is_bin=False,*,inventory_snapshot=False,broadcast=None):
         if msg_id == MsgId.SceneDataNotice:
             self.world_view = None  # The client rebuilds its scene, including on same-room refresh.
+        if not is_bin and msg_id == MsgId.PackNotice and not inventory_snapshot:
+            from private_channels import owned_pack
+            message = owned_pack(self.player_id, message)
         if not is_bin and not inventory_snapshot and msg_id == MsgId.PackNotice and self.logged_in:
             from private_arcade_wallet import inventory_notice
             inventory_notice(self,message)

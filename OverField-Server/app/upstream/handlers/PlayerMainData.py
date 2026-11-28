@@ -28,7 +28,7 @@ from server.scene_data import up_scene_action
 logger = logging.getLogger(__name__)
 
 
-def inventory_notices(player_id, unlocks=()):
+def inventory_notices(player_id, unlocks=(), occupied=None):
     """Build the login packets in stored order, with one packet per first-seen bag tag."""
     rows = db.db.execute(
         "SELECT item_detail_blob FROM items WHERE player_id=? "
@@ -68,6 +68,16 @@ def inventory_notices(player_id, unlocks=()):
         # The realm also advertises the ability before its tutorial awards the physical marker.
         from private_badge_tree import project_tree_marker
         project_tree_marker(player_id, notices)
+    if occupied:
+        from proto import net_pb2 as pb
+        from utils.pb_create import make_item
+        packet = notices.setdefault(pb.EBagItemTag_Furniture, PackNotice(status=StatusCode.StatusCode_OK))
+        missing = dict(occupied)
+        for detail in packet.items:
+            info = detail.main_item
+            info.base_item.num += missing.pop(info.item_id, 0)
+        for template, count in missing.items():
+            packet.items.add().CopyFrom(make_item(template, count, player_id))
     return notices.values()
 
 
@@ -168,6 +178,11 @@ class Handler(PacketHandler):
         rsp.phone_case=phone_case(player_id)
         from private_secondary_password import snapshot as secondary_status
         secondary_status(session, rsp)
+        from private_channels import occupied, return_hand
+        return_hand(player_id)
+        reserved = occupied(player_id)
+        for template, count in reserved.items():
+            rsp.furniture_item_info.add(item_id=template, num=count)
         session.send(MsgId.PlayerMainDataRsp, rsp, packet_id)  # 1005,1006
 
         from private_social_profile import daily, gift_count
@@ -178,9 +193,7 @@ class Handler(PacketHandler):
 
         from private_bless_tree import login_notice as bless_tree_notice
         tree_progress = bless_tree_notice(player_id)
-        from private_channels import return_hand
-        return_hand(player_id)
-        for packet in inventory_notices(player_id, unlocks):
+        for packet in inventory_notices(player_id, unlocks, reserved):
             session.send(MsgId.PackNotice, packet, 0, inventory_snapshot=True)
 
         from private_inventory import slots, publish

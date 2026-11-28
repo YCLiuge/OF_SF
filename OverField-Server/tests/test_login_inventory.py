@@ -17,7 +17,7 @@ from test_game_realm import login
 from utils.res_loader import res
 
 
-def original_packets(player):
+def original_packets(player, unlocks=(), occupied=None):
     # Keep the reference separate from the new cursor and grouping implementation.
     rows = db.get_item_detail(player)
     groups = {}

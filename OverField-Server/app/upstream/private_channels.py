@@ -121,6 +121,39 @@ def bag_adjust(pid,item_id,amount):
     return item
 
 
+def occupied(player):
+    """The retail bag keeps owned quantity and occupancy in separate maps."""
+    return dict(db.conn.execute("""
+        SELECT template,SUM(n) FROM (
+            SELECT template,count(*) AS n FROM temp.home_weights WHERE owner=? GROUP BY template
+            UNION ALL SELECT item,1 FROM realm_hand_furniture WHERE player=?
+        ) GROUP BY template""", (player, player)))
+
+
+def owned_pack(player, notice):
+    furniture = [i for i, detail in enumerate(notice.items)
+                 if detail.pack_type == pb.ItemDetail.PackType_Inventory and
+                 detail.main_item.item_tag == pb.EBagItemTag_Furniture and detail.main_item.HasField("base_item")]
+    if furniture:
+        reserved = occupied(player)
+        if reserved:
+            copy = pb.PackNotice()
+            copy.CopyFrom(notice)
+            for i in furniture:
+                info = copy.items[i].main_item
+                info.base_item.num += reserved.get(info.item_id, 0)
+            return copy
+    return notice
+
+
+def release_occupied(session, template, count):
+    # OnFurnitureItemChangeNotice subtracts this delta. Public scene removals alone only remove the model.
+    notice = pb.FurnitureItemChangeNotice(status=pb.StatusCode_OK)
+    notice.furniture_item_info.item_id = template
+    notice.furniture_item_info.num = count
+    session.send(MsgId.FurnitureItemChangeNotice, notice, 0)
+
+
 def return_hand(player, session=None):
     """A scene transition destroys the client's placement preview. Refund its reservation once."""
     row = db.conn.execute("SELECT fid,item FROM realm_hand_furniture WHERE player=?", (player,)).fetchone()
@@ -163,6 +196,8 @@ def reclaim(pid,channel,player=None,*,notify_peers=False):
         player.commit_callbacks.extend(updates)
         if player.running:
             player.send(MsgId.PackNotice,bag,0)
+            for template, count in amounts.items():
+                release_occupied(player, template, count)
     return updates
 
 
