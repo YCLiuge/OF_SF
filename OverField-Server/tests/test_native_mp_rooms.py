@@ -11,6 +11,7 @@ from local_game_wire import encode,receive
 from local_identity import LocalIdentity
 from private_arcade_wallet import wallet
 import private_mp_rooms as rooms
+import realm_uids
 from test_game_realm import join_after_intro,login
 from utils import db
 from utils.pb_create import make_item
@@ -54,6 +55,10 @@ def run(root,resources):
         assert not history(outsider,"SceneMPBeaconNotice")
         assert call(a,"MPGameStart").status==pb.StatusCode_MP_TEAM_NOT_READY
         ok(a,"MPBeaconAction",action=4)
+        ok(b,"MPBeaconPlayerReady",team_id=team,is_ready=True)
+        cancelled=ok(a,"MPBeaconAction",action=1,position=pos).beacon
+        assert cancelled.status==pb.MPBeaconStatus_PLACED and not cancelled.members[cuids[1]]
+        ok(a,"MPBeaconAction",action=4)
         for sock in (b,c):ok(sock,"MPBeaconPlayerReady",team_id=team,is_ready=True)
         assert history(a,"MPBeaconCanStartNotice")[-1].can_start
         coins=wallet(cuids[0],117)
@@ -78,11 +83,43 @@ def run(root,resources):
             rooms_team=r.team_detail.base.team_id
             captain=next(p for p in host.active.values() if p.player_id==aa)
             pos=captain.scene_player.team.char1.pos
-            ok(a,"MPBeaconAction",action=1,position=pos)
-            assert call(o,"MPTeamJoin",team_id=rooms_team,character_id=101001).status==pb.StatusCode_MP_TEAM_CANNOT_JOIN
+            for action in (pb.MPBeaconAction_RETRIVE,pb.MPBeaconAction_CALL_IN):
+                assert call(a,"MPBeaconAction",action=action).status==pb.StatusCode_MP_BEACON_NOT_EXIST
+            assert call(a,"MPBeaconAction",action=2,position=pos).status==pb.StatusCode_MP_BEACON_NOT_EXIST
+            picked=ok(a,"MPBeaconAction",action=2).beacon
+            assert picked.status==pb.MPBeaconStatus_MOVING and picked.position==pos
+            assert call(a,"MPBeaconAction",action=4).status==pb.StatusCode_MP_BEACON_CANNOT_CALL_IN
+            assert call(b,"MPTeamJoin",team_id=aa,character_id=101001).status==pb.StatusCode_MP_TEAM_CANNOT_JOIN
+            assert ok(a,"MPBeaconAction",action=3).beacon.status==pb.MPBeaconStatus_UNPLACED
+            assert call(a,"MPBeaconAction",action=3).status==pb.StatusCode_MP_BEACON_NOT_EXIST
+            ok(a,"MPBeaconAction",action=2)
+            placed=ok(a,"MPBeaconAction",action=1,position=pos).beacon
+            assert placed.status==pb.MPBeaconStatus_PLACED and placed.owner_id==aa
             assert call(a,"MPGameStart").status==pb.StatusCode_MP_TEAM_MEMBER_NOT_ENOUGH
-            for sock in (b,c):ok(sock,"MPTeamJoin",team_id=rooms_team,character_id=101001)
+            # A historical native alias must address the same visible beacon on both sides of the wire.
+            alias=8400123
+            with patch.dict(realm_uids._legacy,{aa:alias}),patch.dict(realm_uids._reversed,{alias:aa}):
+                ok(a,"MPBeaconAction",action=2)
+                moved=pb.Vector3()
+                moved.CopyFrom(pos)
+                moved.x+=15
+                rotation=pb.Vector3(y=72)
+                placed=ok(a,"MPBeaconAction",action=1,position=moved,rotation=rotation).beacon
+                assert placed.position==moved and placed.rotation==rotation
+                live=history(b,"SceneMPBeaconNotice")[-1].beacons
+                assert set(live)=={alias} and live[alias]==placed and placed.owner_id==alias
+                ok(c,"ChangeSceneChannel",scene_id=9999,channel_label=2)
+                ok(c,"ChangeSceneChannel",scene_id=9999,channel_label=1)
+                snapshot=history(c,"SceneDataNotice")[-1].data.m_p_beacons
+                assert list(snapshot)==[placed]
+                joined=ok(b,"MPTeamJoin",team_id=alias,character_id=101001)
+                assert joined.team_detail.base.team_id==rooms_team
+            assert call(o,"MPTeamJoin",team_id=rooms_team,character_id=101001).status==pb.StatusCode_MP_TEAM_CANNOT_JOIN
+            ok(c,"MPTeamJoin",team_id=rooms_team,character_id=101001)
+            assert ok(b,"MPTeamInfo").team_detail.base.team_id==rooms_team
             ok(a,"MPBeaconAction",action=3)
+            withdrawn=history(b,"SceneMPBeaconNotice")[-1].beacons
+            assert set(withdrawn)=={aa} and withdrawn[aa].status==pb.MPBeaconStatus_UNPLACED
             assert call(b,"MPSwapCharacter",character_id=999).status==pb.StatusCode_MP_CHARACTER_INVALID
             assert call(b,"MPSwapCharacter",character_id=101001).status==pb.StatusCode_MP_CHARACTER_UNCHANGED
             with host.lock,db.conn:
@@ -168,10 +205,11 @@ def run(root,resources):
             for sock in (a,b,c):ok(sock,"MPPlayRoomExit")
             ok(a,"ChangeSceneChannel",scene_id=9999,channel_label=2)
             assert rooms.beacon_for(team) is None
+            assert call(a,"MPBeaconAction",action=3).status==pb.StatusCode_MP_BEACON_NOT_EXIST
             assert ok(b,"MPTeamInfo").team_detail.base.team_id==team
     finally:
         host.stop()
-    print("PASS two national PC team courses, broadcast isolation, stateful readiness, once-only host charge, object IDs, standings, forfeits, score caps and rewards.")
+    print("PASS native beacon pickup, placement, scene snapshots, owner-ID joins, withdrawal, stale actions, channel isolation and team courses.")
 
 
 if __name__=="__main__":

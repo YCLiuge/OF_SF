@@ -174,14 +174,25 @@ def join(session,req,rsp):
     player=session.player_id
     if team_for(player):return pb.StatusCode_MP_ALREADY_IN_TEAM
     row=team_row(req.team_id)
-    if not row:return pb.StatusCode_MP_TEAM_NOT_EXIST
-    if rooms.in_game(row[0]):return pb.StatusCode_MP_TEAM_GAME_STARTED
     invitation=db.conn.execute("""SELECT inviter FROM private_mp_invites i JOIN private_mp_members m
         ON i.inviter=m.player AND i.team=m.team WHERE i.team=? AND i.player=? AND i.expires>?""",
-        (row[0],player,int(time.time()))).fetchone()
+        (req.team_id,player,int(time.time()))).fetchone()
+    if not invitation:
+        # A scene beacon's join button sends its owner's native ID. Invitations
+        # and older clients send the database team ID, which survives a leader change.
+        from realm_uids import from_wire_uid
+        owner = from_wire_uid(req.team_id)
+        owner_team = team_for(owner)
+        shown = rooms.beacon_for(owner_team) if owner_team else None
+        if (shown and shown.owner_id == owner
+                and (shown.scene_id,shown.channel_label) == (session.scene_id,session.channel_id)):
+            row = team_row(owner_team)
+    if not row:return pb.StatusCode_MP_TEAM_NOT_EXIST
+    if rooms.in_game(row[0]):return pb.StatusCode_MP_TEAM_GAME_STARTED
     if not invitation:
         beacon=rooms.beacon_for(row[0])
-        if not beacon or (beacon.scene_id,beacon.channel_label)!=(session.scene_id,session.channel_id):
+        if (not beacon or beacon.status not in (pb.MPBeaconStatus_PLACED,pb.MPBeaconStatus_CALLING_IN)
+                or (beacon.scene_id,beacon.channel_label)!=(session.scene_id,session.channel_id)):
             return pb.StatusCode_MP_TEAM_CANNOT_JOIN
         if db.conn.execute("SELECT 1 FROM private_mp_kicks WHERE team=? AND player=? AND expires>?",
                            (row[0],player,int(time.time()))).fetchone():

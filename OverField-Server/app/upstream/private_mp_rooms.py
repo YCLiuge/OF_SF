@@ -86,7 +86,8 @@ def relay_beacon(s, row, beacon, before=None):
         notice = pb.MPBeaconCanStartNotice(status=pb.StatusCode_OK,team_id=team,can_start=beacon.can_start)
         teams.notify(beacon.members,MsgId.MPBeaconCanStartNotice,notice)
     notice = pb.SceneMPBeaconNotice(status=pb.StatusCode_OK)
-    notice.beacons[team].CopyFrom(beacon)
+    # The native scene view discards entries whose key differs from owner_id.
+    notice.beacons[beacon.owner_id].CopyFrom(beacon)
     for peer in s.social_rooms.get((beacon.scene_id,beacon.channel_label),()):
         if peer.running:
             peer.send(MsgId.SceneMPBeaconNotice,notice,0)
@@ -143,22 +144,37 @@ def beacon_action(s,req,rsp):
     team = rsp.team_id = row[0]
     beacon = beacon_for(team)
     before = bool(beacon and beacon.can_start)
-    if req.action == pb.MPBeaconAction_PLACE:
-        if beacon:return pb.StatusCode_MP_BEACON_DUPLICATED
+    placing = req.action == pb.MPBeaconAction_PLACE
+    moving = req.action == pb.MPBeaconAction_MOVE
+    picking_up = moving and not req.HasField("position")
+    if placing or picking_up:
+        if placing and beacon and beacon.status == pb.MPBeaconStatus_PLACED:
+            return pb.StatusCode_MP_BEACON_DUPLICATED
         if s.scene_id!=9999 or s.dungeon[0]:return pb.StatusCode_NOT_IN_MAIN_CITY
-        beacon = pb.MPBeacon(scene_id=s.scene_id,channel_label=s.channel_id)
-    elif req.action not in (pb.MPBeaconAction_MOVE,pb.MPBeaconAction_RETRIVE,pb.MPBeaconAction_CALL_IN):
+        if beacon is None:
+            beacon = pb.MPBeacon(scene_id=s.scene_id,channel_label=s.channel_id)
+    elif not moving and req.action not in (pb.MPBeaconAction_RETRIVE,pb.MPBeaconAction_CALL_IN):
         return pb.StatusCode_BAD_REQ
     elif not beacon:
         return pb.StatusCode_MP_BEACON_NOT_EXIST
-    if req.action in (pb.MPBeaconAction_PLACE,pb.MPBeaconAction_MOVE):
-        if not req.HasField("position"):return pb.StatusCode_BAD_REQ
+    if placing or moving:
         if (s.scene_id,s.channel_id)!=(beacon.scene_id,beacon.channel_label):
             return pb.StatusCode_MP_BEACON_CANNOT_MOVE
-        beacon.position.CopyFrom(req.position)
-        beacon.rotation.CopyFrom(req.rotation)
-        if not nearby(s,beacon):return pb.StatusCode_MP_MEMBERS_NOT_AROUND
-        beacon.status = pb.MPBeaconStatus_PLACED
+        if picking_up:
+            if beacon.status == pb.MPBeaconStatus_CALLING_IN:
+                return pb.StatusCode_MP_BEACON_CANNOT_MOVE
+            if beacon.status == pb.MPBeaconStatus_PLACED and not nearby(s,beacon):
+                return pb.StatusCode_MP_MEMBERS_NOT_AROUND
+            holder = s.scene_player.team.char1
+            beacon.position.CopyFrom(holder.pos)
+            beacon.rotation.CopyFrom(holder.rot)
+            beacon.status = pb.MPBeaconStatus_MOVING
+        else:
+            if not req.HasField("position"):return pb.StatusCode_BAD_REQ
+            beacon.position.CopyFrom(req.position)
+            beacon.rotation.CopyFrom(req.rotation)
+            if not nearby(s,beacon):return pb.StatusCode_MP_MEMBERS_NOT_AROUND
+            beacon.status = pb.MPBeaconStatus_PLACED
         beacon.members.clear()
     elif req.action == pb.MPBeaconAction_RETRIVE:
         remove_beacon(s,row)

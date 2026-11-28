@@ -164,7 +164,7 @@ def _translate(msg,outward):
             if vf.message_type:
                 for part in value.values():
                     _translate(part,outward)
-                if (name,k)==("MPTeamMembers","members"):
+                if (name,k) in (("MPTeamMembers","members"),("SceneMPBeaconNotice","beacons")):
                     moved = {convert(key):part.SerializeToString() for key,part in value.items()}
                     value.clear()
                     for key,data in moved.items():
