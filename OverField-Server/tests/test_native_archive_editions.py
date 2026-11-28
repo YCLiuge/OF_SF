@@ -119,16 +119,17 @@ def run(root,resources):
                 book=call(player,"PlaceFurniture",87,furniture_item_id=BOOK,pos={"x":12,"z":32},rot={"y":75},layer_num=1)
                 assert book.status==pb.StatusCode_OK
                 fid=book.furniture_details_info.furniture_id
-                first=sit(player,88,fid,0)
-                assert first.status==pb.StatusCode_OK and first.is_sit
+                first=sit(player,88,-fid,0)
+                assert first.status==pb.StatusCode_OK and first.is_sit and first.chair_id==-fid
                 snapshot=go_home(peer,pid,89)
                 assert snapshot.scene_garden_data.furniture_current_point_num==1685
-                assert any(seat.player_id==pid and seat.chair_id==fid and seat.seat_id==0 for seat in snapshot.chair_info_list)
+                assert any(seat.player_id==pid and seat.chair_id==-fid and seat.seat_id==0 for seat in snapshot.chair_info_list)
                 assert sit(peer,90,fid,0).status==pb.StatusCode_ChairSeatTaken
+                # A legacy integration supplies the positive instance. Peers still receive the retail handle.
                 second=sit(peer,91,fid,1)
-                assert second.status==pb.StatusCode_OK,(fid,pb.StatusCode.Name(second.status))
+                assert second.status==pb.StatusCode_OK and second.chair_id==-fid,(fid,pb.StatusCode.Name(second.status))
                 guest=next_msg(player,MsgId.SceneSitChairRsp,pb.SceneSitChairRsp)
-                assert guest.is_sit and guest.player_id==friend and guest.seat_id==1 and guest.chair_id==fid
+                assert guest.is_sit and guest.player_id==friend and guest.seat_id==1 and guest.chair_id==-fid
                 assert call(player,"GardenFurnitureSave",92,scheme_id=0).status==pb.StatusCode_OK
         finally:
             game.stop()
@@ -155,7 +156,7 @@ def run(root,resources):
                 home=scene.data
                 current=next(iter(home.scene_garden_data.garden_furniture_info_map))
                 assert current not in fixed and home.scene_garden_data.furniture_current_point_num==1685
-                assert any(c.character_id==402002 and c.furniture_id==current and c.seat_id==1 for c in home.placed_characters)
+                assert any(c.character_id==402002 and c.furniture_id==-current and c.seat_id==1 for c in home.placed_characters)
                 applied=call(player,"GardenFurnitureApplyScheme",10,scheme_id=0)
                 assert applied.status==pb.StatusCode_OK
                 assert sit(player,11,3,1).status==pb.StatusCode_BAD_REQ  # Fixed plaza chair 3 has just one seat.
