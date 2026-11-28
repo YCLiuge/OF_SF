@@ -76,9 +76,10 @@ def verify(js, until, get, post):
     save();assert get('rules.get')['home_furniture_limit']==345
     js("document.querySelector('realm-overview>button').click()")
     until(lambda:js("document.querySelector('#route').textContent==='capacity.set'"))
-    change('#field-limit','137');js("document.querySelector('#operation').requestSubmit()")
-    until(lambda:js("document.querySelector('.metrics div:last-child b').textContent.endsWith('/ 137')"))
-    assert get('capacity.get')['limit']==137
+    assert js("document.querySelector('#field-limit').max")=='4096'
+    change('#field-limit','4096');js("document.querySelector('#operation').requestSubmit()")
+    until(lambda:js("document.querySelector('.metrics div:last-child b').textContent.endsWith('/ 4096')"))
+    assert get('capacity.get')['limit']==4096
 
 def verify_mail(js,until,get):
     def change(selector,value,event="input"):

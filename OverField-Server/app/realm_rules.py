@@ -11,6 +11,9 @@ from local_identity import LocalIdentity
 from state_lock import exclusive_state
 
 
+MAX_GAME_CONNECTIONS = 4096
+
+
 @dataclass(frozen=True)
 class RealmRules:
     public_min:int=1
@@ -39,8 +42,8 @@ class RealmRules:
         numbers=[value for k,value in asdict(self).items() if k!="public_furniture_scope"]
         if any(type(num) is not int or not 0<=num<0xffffffff for num in numbers):
             raise ValueError("Invalid integer for realm rules")
-        if not 1<=self.game_connections<=512:
-            raise ValueError("Choose 1..512 simultaneous game connections")
+        if not 1<=self.game_connections<=MAX_GAME_CONNECTIONS:
+            raise ValueError(f"Choose 1..{MAX_GAME_CONNECTIONS} simultaneous game connections")
         if not 0 <= self.ordinary_ground_drop_percent <= 100:
             raise ValueError("Choose an ordinary ground drop chance between 0 and 100 percent")
         if not 0 <= self.activity_fragment_percent <= 100:

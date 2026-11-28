@@ -20,7 +20,8 @@ def run(root, resources):
     with identity._write() as db:
         db.execute("INSERT OR REPLACE INTO realm_rules VALUES(1,?)", (json.dumps({"world_max": 80}),))
     assert load(identity).game_connections == 96
-    for limit in (0, 513):
+    assert configure(root, {"game_connections": 4096}).game_connections == 4096
+    for limit in (0, 4097):
         try:
             configure(root, {"game_connections": limit})
         except ValueError:
@@ -66,7 +67,8 @@ def run(root, resources):
             assert host.capacity(1) == {"limit": 1, "used": 1}
             assert load(identity).game_connections == 1
             ping(second, 5)
-            assert host.capacity(3) == {"limit": 3, "used": 1}
+            assert host.capacity(4096) == {"limit": 4096, "used": 1}
+            assert load(identity).game_connections == 4096
             third, _, _ = connect(2)
             clients.enter_context(third)
             assert host.capacity(1) == {"limit": 1, "used": 2}

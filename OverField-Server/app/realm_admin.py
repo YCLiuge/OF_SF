@@ -103,7 +103,7 @@ OPERATIONS = {
                            {"pools": {"type": "array", "maxItems": 1000, "items": BANNER}}, ("pools",)),
     "capacity.get": operation("any", "读取游戏连接上限和当前连接数。", read_only=True),
     "capacity.set": operation("any", "调整游戏连接上限，在线玩家可继续游戏。",
-                              {"limit": {"type": "integer", "minimum": 1, "maximum": 512}}, ("limit",)),
+                              {"limit": {"type": "integer", "minimum": 1, "maximum": realm_rules.MAX_GAME_CONNECTIONS}}, ("limit",)),
     "realm.status": operation("any", "Read local lifecycle and persistent record counts.", read_only=True),
     "realm.stop": operation("running", "Request graceful shutdown of this server instance."),
     "rules.catalog": operation("any", "查看副本星级奖励可用的原版奖励组合。", read_only=True),

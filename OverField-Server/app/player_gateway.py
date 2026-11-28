@@ -13,10 +13,14 @@ from google.protobuf.message import DecodeError
 from local_game_wire import encode
 from local_identity import TICKET
 from photo_media import PHOTO_PATH, PUBLIC as PHOTO_PREFIX
+from realm_rules import MAX_GAME_CONNECTIONS
 import of_contracts
 import player_gateway_peer
 from network.msg_id import MsgId
 from proto import net_pb2 as pb
+
+
+MAX_GATEWAY_CONNECTIONS = MAX_GAME_CONNECTIONS + 128  # Allow account and resource traffic alongside game sessions.
 
 
 GET = {"/local/v1/region", "/private/plaza", "/private/gifts", "/private/maintenance"} | of_contracts.ROUTES
@@ -233,7 +237,7 @@ def arguments(commands):
     source.add_argument("--local-terminator-identity",type=Path,
                         help="Windows only: trusted frpc process ID and creation FILETIME in an operator-protected file")
     cmd.add_argument("--key", type=Path)
-    cmd.add_argument("--max-connections", type=int, default=128)
+    cmd.add_argument("--max-connections", type=int, default=MAX_GATEWAY_CONNECTIONS)
 
 
 def run(args, endpoints):
@@ -242,8 +246,8 @@ def run(args, endpoints):
         raise ValueError("Keep the realm services bound to loopback when using the public player gateway")
     if not 1 <= args.port <= 65535 or args.port in (endpoints["http_port"],endpoints["game_port"]):
         raise ValueError("The player gateway needs a separate port in 1..65535")
-    if not 1 <= args.max_connections <= 2048:
-        raise ValueError("Choose 1..2048 simultaneous gateway connections")
+    if not 1 <= args.max_connections <= MAX_GATEWAY_CONNECTIONS:
+        raise ValueError(f"Choose 1..{MAX_GATEWAY_CONNECTIONS} simultaneous gateway connections")
     if bool(args.cert)!=bool(args.key):
         raise ValueError("Supply both the TLS certificate and its key")
     context = tls(args.cert,args.key) if args.cert else None

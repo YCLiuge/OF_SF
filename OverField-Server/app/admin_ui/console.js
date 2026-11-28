@@ -200,8 +200,8 @@ function select(name,force=false) {
     });
   }
   if (name==='capacity.set') {
-    const limit=el('field-limit'); limit.type='number'; limit.min='1'; limit.max='512';limit.step='1';
-    limit.labels[0].textContent='最大同时连接数（1–512）'; if(overview.currentLimit)limit.value=overview.currentLimit;
+    const limit=el('field-limit'); limit.type='number'; limit.min=schema.properties.limit.minimum; limit.max=schema.properties.limit.maximum;limit.step='1';
+    limit.labels[0].textContent=`最大同时连接数（${limit.min}–${limit.max}）`; if(overview.currentLimit)limit.value=overview.currentLimit;
   }
 }
 async function openGacha(name,version,feedback='') {

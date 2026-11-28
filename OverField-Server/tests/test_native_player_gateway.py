@@ -440,10 +440,33 @@ async def managed_terminator(root):
         assert await result()==b""
 
 
+async def gateway_capacity():
+    from unittest.mock import AsyncMock, Mock
+    from realm_rules import MAX_GAME_CONNECTIONS
+    parser = argparse.ArgumentParser()
+    player_gateway.arguments(parser.add_subparsers())
+    args = parser.parse_args(["player-gateway", "--cert", "unused"])
+    assert args.max_connections == MAX_GAME_CONNECTIONS + 128
+    gate = player_gateway.Gate(0, 0, args.max_connections, b"")
+    # Account requests can still reach the gateway with all game slots occupied.
+    gate.connected = MAX_GAME_CONNECTIONS
+    reader, writer = asyncio.StreamReader(), Mock()
+    reader.feed_data(b"OF-SF/1 ACCOUNT\n")
+    writer.get_extra_info.return_value = ("127.0.0.1", 0)
+    with patch.object(gate, "account", new_callable=AsyncMock) as account, patch.object(player_gateway, "close", new_callable=AsyncMock):
+        await gate.accept(reader, writer)
+        account.assert_awaited_once()
+        assert gate.connected == MAX_GAME_CONNECTIONS
+        gate.connected = gate.limit
+        await gate.accept(reader, writer)
+        assert gate.connected == gate.limit and account.await_count == 1
+
+
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--resources",type=Path,required=True)
     with TemporaryDirectory() as tmp:
         root=Path(tmp)
+        asyncio.run(gateway_capacity())
         asyncio.run(managed_terminator(root))
         run(root,parser.parse_args().resources,certificates(root))
