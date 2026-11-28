@@ -349,7 +349,7 @@ class _Connection(socketserver.BaseRequestHandler):
             session.expanded_recruit = resource_build not in ("2026-10-21-14-05-50", "2026-11-07-22-39-35")
             info = db.get_players_info(session.player_id, "register_time,server_time_zone")
             login = pb.PlayerLoginRsp(status=pb.StatusCode_OK, server_time_ms=int(time.time()*1000),
-                                      region_name="private", player_name="" if session.needs_name else session.player_name,
+                                      region_name="private", player_name=session.player_name,
                                       register_time=info[0], server_time_zone=info[1],
                                       scene_id=session.scene_id, channel_id=realm_uids.wire_channel_id(session.channel_id))
             self.request.sendall(encode(MsgId.PlayerLoginRsp, login.SerializeToString(), head.packet_id))
@@ -630,7 +630,6 @@ class LocalGameService:
                 s.realm_rules = self.realm_rules
                 s.welcome_text = self.welcome_text
                 s.stages = self.stages
-                s.needs_name = bool(db.conn.execute("SELECT 1 FROM authority.realm_pending_names WHERE slot=?",(slot,)).fetchone())
                 from private_channels import restore
                 saved=db.conn.execute("SELECT scene,channel FROM private_locations WHERE player_id=?",(pid,)).fetchone()
                 s.valid_scenes=self.scene_ids
@@ -661,15 +660,8 @@ class LocalGameService:
                 s.publish()
             return
         body=realm_uids.incoming(msg_id,body)
-        if s.needs_name and msg_id not in (MsgId.ChangeNickNameReq, MsgId.PlayerPingReq, MsgId.GetArchiveInfoReq):
-            pair=self.failure_replies.get(msg_id)
-            if pair:
-                with self.lock:
-                    s.send(pair[2],pair[1](status=pb.StatusCode_BAD_REQ),packet_id)
-                    s.publish()
-                return
-            raise ValueError("Complete the native name panel before gameplay")
-        if not s.logged_in and msg_id not in (MsgId.PlayerMainDataReq,MsgId.PlayerPingReq) and not (s.needs_name and msg_id in (MsgId.ChangeNickNameReq,MsgId.GetArchiveInfoReq)):
+        if not s.logged_in and msg_id not in (MsgId.PlayerMainDataReq, MsgId.PlayerPingReq,
+                                              MsgId.ChangeNickNameReq, MsgId.GetArchiveInfoReq):
             raise ValueError("Request main data before other gameplay")
         if msg_id==MsgId.ChangeSceneChannelReq and s.dungeon[0]:
             with self.lock:
@@ -858,10 +850,12 @@ class LocalGameService:
         from private_channels import reclaim
         try:
             with db.conn:
-                reclaim(pid,self.pending_reclaims[pid],notify_peers=True)
+                updates = reclaim(pid, self.pending_reclaims[pid], notify_peers=True)
         except BaseException:
             self._discard_pending()
             raise
+        for callback, args in updates:
+            callback(*args)
         del self.pending_reclaims[pid]
         self._publish_pending()
 

@@ -3,7 +3,8 @@ from proto import net_pb2 as pb
 from network.msg_id import MsgId
 from server import scene_data
 from utils.res_loader import res
-from realm_uids import wire_uid
+from private_furniture_chairs import resolve
+from realm_uids import public_uid, wire_uid
 
 # FashionChair.SetPlayerId and the two national pelvis prefabs (avatarType=22).
 FASHION_BASE = 100_000_000_000
@@ -104,29 +105,32 @@ def sit(session, req, rsp):
     cfg = res["HomeChairSeats"]
     if session.scene_id != cfg["scene"] or session.dungeon[0]:
         return pb.StatusCode_OK  # Preserve the existing acknowledgement for other maps.
-    count = cfg["seats"].get(str(req.chair_id))
+    handle = req.chair_id
+    count = cfg["seats"].get(str(handle))
     if count is None:
-        from private_garden_residents import furniture, seat_count, occupant
-        from private_channels import owner_for
-        placed=furniture(session.scene_id,session.channel_id,req.chair_id)
-        count=seat_count(placed[1]) if placed else 0
-        owner=owner_for(session.channel_id)
-        if req.is_sit and owner and occupant(owner,req.chair_id,req.seat_id):
+        from private_garden_residents import occupant
+        placed = resolve(session.scene_id, session.channel_id, handle)
+        if not placed or not 0 <= req.seat_id < placed.count:
+            return pb.StatusCode_BAD_REQ
+        if (req.is_sit and session.channel_id == public_uid(placed.owner)
+                and occupant(placed.owner, placed.instance, placed.first_seat + req.seat_id)):
             return pb.StatusCode_ChairSeatTaken
+        handle, count = placed.handle, placed.count
     if not 0 <= req.seat_id < count:
         return pb.StatusCode_BAD_REQ
-    seat = (req.chair_id, req.seat_id)
+    seat = (handle, req.seat_id)
+    rsp.chair_id = handle
     peers = occupants(session)
     if req.is_sit:
         if session.home_seat is not None and session.home_seat != seat:
             return pb.StatusCode_PlayerSitOtherChair
         if any(s is not session and s.home_seat == seat for s in peers):
             return pb.StatusCode_ChairSeatTaken
-        session.home_seat = seat
+        session.commit_callbacks.append((setattr, (session, "home_seat", seat)))
     else:
         if session.home_seat is not None and session.home_seat != seat:
             return pb.StatusCode_BAD_REQ
-        session.home_seat = None
+        session.commit_callbacks.append((setattr, (session, "home_seat", None)))
     rsp.status = pb.StatusCode_OK
     for other in peers:
         if other is not session:

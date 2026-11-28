@@ -80,13 +80,7 @@ def find(conn,token,*,exclude=None,friends=False):
 
 
 def blocks_rename(conn,pid,name):
-    existing=find(conn,name_digest(name),exclude=pid)
-    invalid=find(conn,b"",exclude=pid)
-    # Match the previous rowid-order first result when an invalid historical row and a
-    # duplicate coexist. Authority reservations are still checked before this function.
-    if invalid is not None and (existing is None or invalid<existing):
-        raise ValueError("Invalid stored player name")
-    return existing is not None
+    return find(conn,name_digest(name),exclude=pid) is not None
 
 
 def played_by_other(conn,slot,key):

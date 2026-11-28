@@ -150,7 +150,7 @@ def replace_layout(session, target):
     kept={(obj.furniture_id,obj.furniture_item_id) for obj in target}
     for obj in current:
         if (obj.furniture_id,obj.furniture_item_id) not in kept:
-            clear_furniture(session,obj.furniture_id)
+            clear_furniture(session,obj.furniture_id,obj.furniture_item_id)
     pack = pb.PackNotice(status=pb.StatusCode_OK)
     for item, diff in changes.items():
         if diff:

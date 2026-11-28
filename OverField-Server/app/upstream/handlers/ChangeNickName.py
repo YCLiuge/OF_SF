@@ -3,7 +3,7 @@ import re
 from datetime import date
 import sqlite3
 
-from local_identity import _name
+from local_identity import chosen_name
 from player_name_index import blocks_rename
 from network.msg_id import MsgId
 from network.packet_handler import PacketHandler, packet_handler
@@ -17,7 +17,7 @@ class Handler(PacketHandler):
         req=pb.ChangeNickNameReq.FromString(data)
         rsp=pb.ChangeNickNameRsp()
         try:
-            name,key=_name(req.nick_name)
+            name,key=chosen_name(req.nick_name)
             birthday=""
             if req.birthday:
                 match=re.fullmatch(r"([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})",req.birthday)
@@ -36,7 +36,6 @@ class Handler(PacketHandler):
                 db.conn.execute("UPDATE players SET player_name=?,birthday=CASE WHEN COALESCE(birthday,'')='' AND ?!='' THEN ? ELSE birthday END WHERE player_id=?",
                                 (name,birthday,birthday,session.player_id))
                 db.conn.execute("DELETE FROM authority.realm_pending_names WHERE slot=?",(session.slot,))
-                session.needs_name=False
                 rsp.nick_name=session.player_name=session.scene_player.player_name=name
                 rsp.status=pb.StatusCode_OK
         except (ValueError,UnicodeError):

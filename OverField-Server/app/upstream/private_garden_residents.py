@@ -1,5 +1,6 @@
 """Home garden residents occupy checked furniture seats and retain the owner's native outfit."""
 from network.msg_id import MsgId
+from private_furniture_chairs import controllers, resolve, vacate
 from private_arcade_wallet import wallet
 from private_channels import HOME, owner_for
 from proto import net_pb2 as pb
@@ -28,8 +29,11 @@ def furniture(scene,channel,instance):
     return None
 
 
-def seat_count(template):
-    return res["GardenCharacterSeats"]["seats"].get(str(template),0)
+def resident_seat(instance, template, stored_seat):
+    for handle, offset, count in controllers(instance, template):
+        if offset <= stored_seat < offset + count:
+            return handle, stored_seat - offset
+    return None
 
 
 def occupant(owner,fid,seat):
@@ -50,8 +54,16 @@ def snapshot(s,data):
     if s.scene_id!=HOME or s.dungeon[0]:return
     owner=owner_for(s.channel_id)
     if owner is None:return
-    for cid,fid,seat in db.conn.execute("SELECT character,furniture,seat FROM garden_residents WHERE owner=? ORDER BY character",(owner,)):
-        data.placed_characters.add().CopyFrom(character_message(owner,cid,fid,seat))
+    rows = db.conn.execute(
+        "SELECT r.character,r.furniture,r.seat,f.furniture_detail_blob FROM garden_residents r "
+        "JOIN furnitures f ON f.scene_id=? AND f.channel_id=? AND f.player_id=r.owner AND f.furniture_id=r.furniture "
+        "WHERE r.owner=? ORDER BY r.character", (HOME, s.channel_id, owner),
+    )
+    for cid, fid, seat, raw in rows:
+        template = pb.FurnitureDetailsInfo.FromString(raw).furniture_item_id
+        target = resident_seat(fid, template, seat)
+        if target:
+            data.placed_characters.add().CopyFrom(character_message(owner, cid, *target))
 
 
 def own_residents(player,result):
@@ -71,18 +83,16 @@ def recall(s,cid):
     publish(s,pb.GardenPlaceCharacterNotice(status=pb.StatusCode_OK,remove_character_id=cid))
 
 
-def clear_furniture(s,fid):
-    if s.scene_id!=HOME or s.channel_id!=public_uid(s.player_id):return
-    residents=db.conn.execute("SELECT character FROM garden_residents WHERE owner=? AND furniture=?",
-                              (s.player_id,fid)).fetchall()
-    for cid, in residents:recall(s,cid)
-    for peer in s.social_rooms.get((HOME,s.channel_id),()):
-        if peer.home_seat and peer.home_seat[0]==fid:
-            notice=pb.SceneSitChairRsp(status=pb.StatusCode_OK,player_id=peer.player_id,
-                                      chair_id=fid,seat_id=peer.home_seat[1],is_sit=False)
-            s.commit_callbacks.append((setattr,(peer,"home_seat",None)))
-            for other in s.social_rooms.get((HOME,s.channel_id),()):
-                if other.running:other.send(MsgId.SceneSitChairRsp,notice,0)
+def clear_furniture(s, fid, template):
+    if s.scene_id != HOME:
+        return
+    if s.channel_id == public_uid(s.player_id):
+        residents = db.conn.execute("SELECT character FROM garden_residents WHERE owner=? AND furniture=?",
+                                    (s.player_id, fid)).fetchall()
+        for cid, in residents:
+            recall(s, cid)
+    peers = s.social_rooms.get((HOME, s.channel_id), ())
+    s.commit_callbacks.extend(vacate(peers, fid, template))
 
 
 def can_display(pid,cid):
@@ -100,24 +110,36 @@ def place(s,req,rsp):
     current=find(pid,cid)
     rsp.character_id,rsp.furniture_id,rsp.seat_id,rsp.is_remove=cid,req.furniture_id,req.seat_id,req.is_remove
     if req.is_remove:
-        if not current or (req.furniture_id and (req.furniture_id,req.seat_id)!=current):
+        if not current:
             return pb.StatusCode_FURNITURE_NOT_EXIST
-        rsp.furniture_id,rsp.seat_id=current
+        placed = furniture(HOME, public_uid(pid), current[0])
+        target = resident_seat(current[0], placed[1], current[1]) if placed else None
+        # Previously a bare furniture ID referred to a seat on the primary controller.
+        old = current if target and target[0] == -current[0] else None
+        if req.furniture_id and (req.furniture_id, req.seat_id) not in (target, old):
+            return pb.StatusCode_FURNITURE_NOT_EXIST
+        rsp.furniture_id, rsp.seat_id = target or current
         recall(s,cid)
         return pb.StatusCode_OK
     if s.scene_id!=HOME or s.dungeon[0] or s.channel_id!=public_uid(pid):
         return pb.StatusCode_GARDEN_PLACE_CHARACTER_CONDITION_NOT_MET
-    target=furniture(HOME,s.channel_id,req.furniture_id)
-    if not target or target[0]!=pid:return pb.StatusCode_FURNITURE_NOT_EXIST
-    if not 0<=req.seat_id<seat_count(target[1]):return pb.StatusCode_BAD_REQ
+    target = resolve(HOME, s.channel_id, req.furniture_id)
+    if target is None:
+        return pb.StatusCode_BAD_REQ if furniture(HOME, s.channel_id, req.furniture_id) else pb.StatusCode_FURNITURE_NOT_EXIST
+    if target.owner != pid:
+        return pb.StatusCode_FURNITURE_NOT_EXIST
+    if not 0 <= req.seat_id < target.count:
+        return pb.StatusCode_BAD_REQ
+    rsp.furniture_id = target.handle
     if not db.get_characters(pid,cid):return pb.StatusCode_CharNotExist
     if cid==db.get_players_info(pid,"team")[0][0]:return pb.StatusCode_CHARACTER_IN_TEAM
     if not can_display(pid,cid):return pb.StatusCode_GARDEN_PLACE_CHARACTER_CONDITION_NOT_MET
     if current:return pb.StatusCode_GARDEN_PLACE_CHARACTER_ALREADY
-    location=(req.furniture_id,req.seat_id)
-    if occupant(pid,*location) or any(peer.home_seat==location for peer in s.social_rooms.get((HOME,s.channel_id),())):
+    location = (target.handle, req.seat_id)
+    stored_seat = target.first_seat + req.seat_id
+    if occupant(pid, target.instance, stored_seat) or any(peer.home_seat==location for peer in s.social_rooms.get((HOME,s.channel_id),())):
         return pb.StatusCode_FURNITURE_OCCUPY
-    db.conn.execute("INSERT INTO garden_residents VALUES(?,?,?,?)",(pid,cid,*location))
+    db.conn.execute("INSERT INTO garden_residents VALUES(?,?,?,?)", (pid, cid, target.instance, stored_seat))
     notice=pb.GardenPlaceCharacterNotice(status=pb.StatusCode_OK,character=character_message(pid,cid,*location))
     publish(s,notice)
     return pb.StatusCode_OK

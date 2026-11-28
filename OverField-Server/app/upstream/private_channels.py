@@ -139,7 +139,11 @@ def return_hand(player, session=None):
 
 def reclaim(pid,channel,player=None,*,notify_peers=False):
     rows=db.conn.execute("SELECT furniture_id,furniture_detail_blob FROM furnitures WHERE scene_id=? AND channel_id=? AND player_id=?",(HOME,channel,pid)).fetchall()
-    if not rows:return
+    if not rows:return []
+    from private_furniture_chairs import vacate
+    peers = [peer for peer in get_session() if peer.scene_id == HOME and peer.channel_id == channel
+             and not peer.dungeon[0] and not getattr(peer, "mp_room_team", 0)] if player or notify_peers else []
+    updates = []
     bag=pb.PackNotice(status=pb.StatusCode_OK)
     amounts=Counter()
     for fid,raw in rows:
@@ -151,11 +155,15 @@ def reclaim(pid,channel,player=None,*,notify_peers=False):
         db.del_furniture(HOME,channel,pid,fid)
         if player or notify_peers:
             msg=pb.SceneGardenFurnitureRemoveNotice(status=pb.StatusCode_OK,furniture_id=fid,item_id=item_id)
-            for peer in get_session():
-                if peer.scene_id==HOME and peer.channel_id==channel and not peer.dungeon[0]:
-                    peer.send(MsgId.SceneGardenFurnitureRemoveNotice,msg,0)
+            updates.extend(vacate(peers, fid, item_id))
+            for peer in peers:
+                peer.send(MsgId.SceneGardenFurnitureRemoveNotice,msg,0)
     for item_id,n in amounts.items():bag.items.add().CopyFrom(bag_adjust(pid,item_id,n))
-    if player and player.running:player.send(MsgId.PackNotice,bag,0)
+    if player:
+        player.commit_callbacks.extend(updates)
+        if player.running:
+            player.send(MsgId.PackNotice,bag,0)
+    return updates
 
 
 def change(s,new_scene,new_channel):

@@ -30,6 +30,18 @@ def _name(value):
         raise ValueError("Nickname must be 1..16 printable characters")
     return value, unicodedata.normalize("NFKC", value).casefold()
 
+def visible_nickname(value):
+    # Hangul and Braille fillers render as empty space but are classified as letters/symbols.
+    return isinstance(value,str) and any(
+        unicodedata.category(c)[0] in "LNPS" and c not in "\u115f\u1160\u2800\u3164\uffa0"
+        for c in value)
+
+
+def chosen_name(value):
+    if not visible_nickname(value) or any(unicodedata.category(c)[0] in "CZ" and c!=" " for c in value):
+        raise ValueError("Nickname must contain visible text without control characters")
+    return _name(value)
+
 
 SLOT = re.compile(r"ofp_[0-9a-f]{32}\Z", re.ASCII)
 PROFILE_KEY = re.compile(r"ofk_[A-Za-z0-9_-]{43}\Z", re.ASCII)
@@ -107,7 +119,7 @@ class LocalIdentity:
     @contextmanager
     def creating_profile(self, nickname=None):
         """Commit a new profile only if the caller successfully saves its credentials."""
-        chosen = _name(nickname) if nickname is not None else None
+        chosen = chosen_name(nickname) if nickname is not None else None
         with self._write() as db:
             has_imports = db.execute("SELECT 1 FROM sqlite_schema WHERE name='realm_import_name_reservations'").fetchone()
             while True:

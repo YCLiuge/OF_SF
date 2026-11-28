@@ -3,7 +3,7 @@ from contextlib import contextmanager
 import json
 import sqlite3
 
-from local_identity import _name
+from local_identity import _name, chosen_name
 from social_query import name_digest
 from player_name_index import find as find_name
 import realm_uids
@@ -77,7 +77,7 @@ def nickname_status(conn,slot,pid,name):
     if name is None:
         return "missing"
     try:
-        _,key=_name(name)
+        _,key=chosen_name(name)
     except ValueError:
         return "invalid"
     reserved=conn.execute("""SELECT 1 FROM authority.profiles WHERE name_key=? AND slot!=?
@@ -114,7 +114,7 @@ def state(conn,slot,pid):
 
 def display(conn,slot,pid):
     current=state(conn,slot,pid)
-    return {"uid":current["alias"] or pid,"nickname":"" if current["pending"] else current["nickname"]}
+    return {"uid":current["alias"] or pid,"nickname":current["nickname"]}
 
 
 def save_state(conn,slot,pid,target):
@@ -127,11 +127,11 @@ def save_state(conn,slot,pid,target):
     conn.execute("UPDATE authority.profiles SET nickname=?,name_key=? WHERE slot=?",
                  (target["nickname"],target["key"],slot))
     conn.execute("UPDATE players SET player_name=? WHERE player_id=?",(target["player_name"],pid))
-    for table,column in (("realm_pending_names","pending"),("realm_named_profiles","named")):
-        if target[column]:
-            conn.execute(f"INSERT OR IGNORE INTO authority.{table}(slot) VALUES(?)",(slot,))
-        else:
-            conn.execute(f"DELETE FROM authority.{table} WHERE slot=?",(slot,))
+    conn.execute("DELETE FROM authority.realm_pending_names WHERE slot=?",(slot,))
+    if target["named"]:
+        conn.execute("INSERT OR IGNORE INTO authority.realm_named_profiles(slot) VALUES(?)",(slot,))
+    else:
+        conn.execute("DELETE FROM authority.realm_named_profiles WHERE slot=?",(slot,))
 
 
 def apply(conn,slot,pid,source,selected):

@@ -114,7 +114,7 @@ def remove(session, req, rsp):
             return pb.StatusCode_CANT_HANDING_MORE
         db.conn.execute("INSERT INTO realm_hand_furniture VALUES(?,?,?)",(session.player_id,req.furniture_id,details.furniture_item_id))
     from private_garden_residents import clear_furniture
-    clear_furniture(session,req.furniture_id)
+    clear_furniture(session,req.furniture_id,details.furniture_item_id)
     if details.furniture_item_id==5044010:
         from private_gomoku import remove_table
         remove_table(session.channel_id,req.furniture_id)

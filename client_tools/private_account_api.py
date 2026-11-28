@@ -375,6 +375,15 @@ def handle(inp):
     if (doc.get("realm")!=PRIVATE_REALM or not re.fullmatch(r"ofp_[a-f0-9]{32}",str(doc.get("slot",""))) or
         not isinstance(doc.get("ticket"),str) or not doc["ticket"] or not isinstance(doc.get("nickname"),str)):
         raise ValueError("私服账号服务返回的数据格式不匹配。")
+    if action in ("register","bind"):
+        # All released OF_SF servers return 201 for creation. A compatible server may
+        # explicitly confirm creation on 200. A generic login ticket proves no creation.
+        confirmed=doc.get("created",code==201)
+        requested=form["nickname"]
+        from unicodedata import normalize
+        if (confirmed is not True or not isinstance(requested,str) or
+                (requested.strip() and normalize("NFC",requested.strip())!=doc["nickname"])):
+            return {"ok":False,"code":"registration_unconfirmed","message":"区服未确认创建该角色，请先登录核对现有账号。"}
     # Only the launching WinForms process gets this receipt over anonymous pipes.
     # The private server, not the channel SDK, may attach it to the exact game PID.
     return {"ok":True,"nickname":doc["nickname"],"slot":doc["slot"],"ticket":doc["ticket"],

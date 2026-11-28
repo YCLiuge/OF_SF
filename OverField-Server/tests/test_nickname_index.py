@@ -30,10 +30,8 @@ def run(root):
             assert names.find(db,name_digest("☕"),friends=True) is None
             assert names.played_by_other(db,"own","fee") and names.played_by_other(db,"own","☕")
             assert names.blocks_rename(db,6,"fee")
-            for candidate in ("after","free"):
-                try:names.blocks_rename(db,8,candidate)
-                except ValueError:pass
-                else:raise AssertionError("Legacy malformed earlier nickname must retain native BAD_REQ")
+            assert names.blocks_rename(db,8,"after")
+            assert not names.blocks_rename(db,8,"free")
         check(manager)
         check(external)
         with external:

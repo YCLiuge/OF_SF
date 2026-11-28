@@ -110,9 +110,9 @@ def run(root,resources):
         assert apply(winner,again)[0]==200
         pending=register("identity.pending")
         keep=preview(pending,data)
-        assert apply(pending,keep,{"uid_mode":"new","nickname_mode":"local"})[1]["identity"]["nickname"]==""
-        assert relog("identity.pending")["nickname"]==""
-        assert http("import-undo",import_ticket=pending["import_ticket"])[1]["identity"]["nickname"]==""
+        assert apply(pending,keep,{"uid_mode":"new","nickname_mode":"local"})[1]["identity"]["nickname"]==pending["nickname"]
+        assert relog("identity.pending")["nickname"]==pending["nickname"]
+        assert http("import-undo",import_ticket=pending["import_ticket"])[1]["identity"]["nickname"]==pending["nickname"]
         with service.lock,db.conn:
             legacy=db.conn.execute("SELECT player_id FROM private_slots WHERE slot=?",(pending["slot"],)).fetchone()[0]
             previous=realm_uids.next_uid(db.conn)
@@ -121,12 +121,12 @@ def run(root,resources):
         another=deepcopy(data)
         another["identity"]={"uid":high-1}
         fresh=preview(pending,another)
-        assert apply(pending,fresh)[1]["identity"]=={"uid":high-1,"nickname":""}
+        assert apply(pending,fresh)[1]["identity"]=={"uid":high-1,"nickname":pending["nickname"]}
         another["identity"]={"uid":previous,"nickname":"\x01"}
         earlier=preview(blocked,another)["identity"]
         assert earlier["uid_status"]=="taken" and earlier["nickname_status"]=="invalid" and not earlier["nickname"]
         assert realm_uids.next_uid(db.conn)>previous
-        assert http("import-undo",import_ticket=pending["import_ticket"])[1]["identity"]=={"uid":previous,"nickname":""}
+        assert http("import-undo",import_ticket=pending["import_ticket"])[1]["identity"]=={"uid":previous,"nickname":pending["nickname"]}
         assert realm_uids.local_uid(previous)==legacy and realm_uids.next_uid(db.conn)>previous
         restored=realm_uids.outgoing(pb.PlayerMainDataRsp(player_id=legacy,player_label=legacy,channel_id=previous))
         assert (restored.player_id,restored.player_label,restored.channel_id)==(previous,previous,previous)

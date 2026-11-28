@@ -57,8 +57,66 @@ def check_login_rename(root):
     assert password_login(authority,old)["nickname"]==wanted
 
 
+def verify_registration(root):
+    from realm_accounts import initialize,register,login as signin
+    root.mkdir()
+    identity=LocalIdentity(root/"identity.sqlite3")
+    initialize(identity)
+    credentials={"username":"name.test","password":"local-name-fixture"}
+    first=register(identity,dict(credentials,nickname="曙光Ａ"),False)
+    assert first["created"] is True
+    for next_name in ("曙光Ａ","另外的名字"):
+        try:register(identity,dict(credentials,nickname=next_name),False)
+        except AccountError as exc:assert (exc.status,exc.code)==(409,"username_taken")
+        else:raise AssertionError("Duplicate registration succeeded")
+    for invalid in ("\u2800","\u0301","角色\n","\u200b名字","甲"*17):
+        try:register(identity,dict(credentials,username="other.name",nickname=invalid),False)
+        except AccountError as exc:assert (exc.status,exc.code)==(400,"invalid_nickname")
+        else:raise AssertionError("Invisible or invalid nickname reserved")
+    try:register(identity,dict(credentials,username="other.name",nickname="曙光a"),False)
+    except AccountError as exc:assert (exc.status,exc.code)==(409,"nickname_taken")
+    else:raise AssertionError("Normalized nickname reused")
+    again=signin(identity,credentials)
+    assert again["slot"]==first["slot"] and again["nickname"]=="曙光Ａ" and "created" not in again
+    empty=register(identity,dict(credentials,username="empty.user",nickname="   "),False)
+    assert empty["nickname"].startswith("队长")
+    historical=register(identity,dict(credentials,username="old.pending"),False)
+    with identity._write() as conn:
+        conn.execute("INSERT INTO realm_pending_names VALUES(?)",(historical["slot"],))
+        conn.execute("DELETE FROM realm_naming_revisions")
+        conn.execute("UPDATE profiles SET nickname=?,name_key=? WHERE slot=?",("\u2800","\u2800",empty["slot"]))
+    with closing(sqlite3.connect(root/"game.sqlite")) as game,game:
+        game.execute("CREATE TABLE private_slots (slot TEXT PRIMARY KEY,player_id INTEGER)")
+        game.execute("CREATE TABLE players (player_id INTEGER PRIMARY KEY,player_name TEXT)")
+        game.execute("INSERT INTO private_slots VALUES(?,9)",(empty["slot"],))
+        game.execute("INSERT INTO players VALUES(9,?)",("存档队长",))
+    initialize(identity)
+    assert signin(identity,dict(credentials,username="old.pending"))["nickname"]==historical["nickname"]
+    recovered=signin(identity,dict(credentials,username="empty.user"))
+    assert recovered["nickname"]=="存档队长" and recovered["slot"]==empty["slot"]
+    with identity._write() as conn:
+        assert conn.execute("SELECT count(*) FROM realm_pending_names").fetchone()==(0,)
+        rows=conn.execute("SELECT salt,verifier,n,r,p FROM realm_accounts").fetchall()
+        assert len(rows)==3 and len({r[0] for r in rows})==len({r[1] for r in rows})==3
+        assert all(len(salt)==16 and len(digest)==32 and (n,r,p)==(32768,8,1) for salt,digest,n,r,p in rows)
+    import secrets
+    real_hex=secrets.token_hex
+    names=iter((historical["nickname"][2:],"ffffffffffff"))
+    with patch("realm_accounts.secrets.token_hex",side_effect=lambda count:next(names) if count==6 else real_hex(count)):
+        collision=register(identity,dict(credentials,username="collision.test"),False)
+    assert collision["nickname"]=="队长ffffffffffff"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        def create(name):
+            try:return register(identity,dict(credentials,username="retry.test",nickname=name),False)["nickname"]
+            except AccountError as exc:return exc.code
+        results=list(pool.map(create,("并发甲","并发乙")))
+    assert results.count("username_taken")==1
+    assert signin(identity,dict(credentials,username="retry.test"))["nickname"] in results
+
+
 def run(root,resources):
     check_login_rename(root)
+    verify_registration(root / "name-checks")
     identity=LocalIdentity(root/"identity.sqlite3")
     legacy=identity.create_profile("此前角色")
     game=LocalGameService(identity,root,resources,port=0)
@@ -96,7 +154,7 @@ def run(root,resources):
             assert post("bind",bind)==(409,{"error":"profile_already_bound"})
             autolabel={"username":"native.slot","password":"private-slot-password"}
             code,pending=post("register",autolabel)
-            assert code==201 and pending["nickname"]==""
+            assert code==201 and pending["nickname"].startswith("队长")
             from local_game_wire import encode,receive
             from network.msg_id import MsgId
             import socket
@@ -110,12 +168,17 @@ def run(root,resources):
                     raise AssertionError(expected)
                 v=rpc(MsgId.VerifyLoginTokenReq,pb.VerifyLoginTokenReq(login_token=pending["ticket"]),"VerifyLoginTokenRsp")
                 assert v.status==pb.StatusCode_OK
-                assert rpc(MsgId.PlayerLoginReq,pb.PlayerLoginReq(),"PlayerLoginRsp").player_name==""
-                assert rpc(MsgId.PlayerMainDataReq,pb.PlayerMainDataReq(),"PlayerMainDataRsp").status==pb.StatusCode_BAD_REQ
+                assert rpc(MsgId.PlayerLoginReq,pb.PlayerLoginReq(),"PlayerLoginRsp").player_name==pending["nickname"]
+                assert rpc(MsgId.PlayerMainDataReq,pb.PlayerMainDataReq(),"PlayerMainDataRsp").player_name==pending["nickname"]
                 assert rpc(MsgId.ChangeNickNameReq,pb.ChangeNickNameReq(nick_name="新月"),"ChangeNickNameRsp").status==pb.StatusCode_DUPLICATED_NAME
-                assert rpc(MsgId.ChangeNickNameReq,pb.ChangeNickNameReq(nick_name="萌芽",birthday="2001-4-2"),"ChangeNickNameRsp").status==pb.StatusCode_OK
-                assert rpc(MsgId.PlayerMainDataReq,pb.PlayerMainDataReq(),"PlayerMainDataRsp").player_name=="萌芽"
-            assert post("login",autolabel)[1]["nickname"]=="萌芽"
+                renamed=rpc(MsgId.ChangeNickNameReq,pb.ChangeNickNameReq(nick_name="萌芽",birthday="2001-4-2"),"ChangeNickNameRsp")
+                assert renamed.status==pb.StatusCode_OK and renamed.nick_name=="萌芽"
+            code,again=post("login",autolabel)
+            assert code==200 and again["nickname"]=="萌芽"
+            reconnect,info,_=login(game.port,again["ticket"])
+            with reconnect:
+                main,_=join(reconnect)
+                assert info.player_name==main.player_name=="萌芽"
             with ThreadPoolExecutor(max_workers=2) as pool:
                 results=list(pool.map(lambda u:post("register",dict(register,username=u,nickname="同时注册")),("race.one","race.two")))
             assert sorted(n for n,_ in results)==[201,409]

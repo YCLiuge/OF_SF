@@ -39,14 +39,13 @@ def run(root, resources):
             second = dict(first,username="other.intro",nickname="独立队长")
             post = lambda op, body: request(http, "POST", "/local/v1/accounts/"+op, body)
             status, registered = post("register", first)
-            assert status == 201 and registered["nickname"] == ""
+            assert status == 201 and registered["nickname"].startswith("队长")
             with socket.create_connection(("127.0.0.1",game.port), timeout=8) as sock:
                 verified = call(sock,"VerifyLoginToken",1,login_token=registered["ticket"])
                 assert verified.status == pb.StatusCode_OK
                 pid = verified.user_id
                 signin = call(sock,"PlayerLogin",2)
-                assert not signin.player_name and signin.scene_id == 100
-                assert call(sock,"PlayerMainData",3).status == pb.StatusCode_BAD_REQ
+                assert signin.player_name == registered["nickname"] and signin.scene_id == 100
                 assert call(sock,"ChangeNickName",4,nick_name="风车队长").status == pb.StatusCode_OK
                 main, notice = join(sock)
                 assert main.scene_id == notice.data.scene_id == 100 and not main.quest_detail.quests
