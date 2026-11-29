@@ -567,6 +567,10 @@ class LocalGameService:
         account=db.conn.execute("SELECT player_name FROM players WHERE player_id=?",(pid,)).fetchone()
         if account is None:
             db.init_player(pid)
+            profile = db.conn.execute("SELECT birthday FROM authority.realm_first_profiles WHERE slot=?", (slot,)).fetchone()
+            if profile and profile[0]:
+                db.conn.execute("UPDATE players SET birthday=? WHERE player_id=?", (profile[0], pid))
+            db.conn.execute("DELETE FROM authority.realm_first_profiles WHERE slot=?", (slot,))
             db.conn.execute("INSERT INTO player_kv(player_id,ns,k,v) VALUES(?,'profile','bottle_intro','active')",(pid,))
             db.conn.execute("INSERT OR IGNORE INTO private_locations(player_id,scene,channel) VALUES(?,?,?)",
                             (pid,self.initial_scene,self.realm_rules.public_min))

@@ -79,6 +79,19 @@ def initialize(identity):
                 display,key=recover_name(identity,db,slot)
                 db.execute("UPDATE profiles SET nickname=?,name_key=? WHERE slot=?",(display,key,slot))
 
+        db.execute("""CREATE TABLE IF NOT EXISTS realm_first_profiles(
+            slot TEXT PRIMARY KEY REFERENCES profiles(slot) ON DELETE CASCADE, birthday TEXT NOT NULL) WITHOUT ROWID""")
+        if db.execute("INSERT OR IGNORE INTO realm_naming_revisions VALUES(2)").rowcount:
+            # Only registrations without a game character can still be in pre-tutorial setup.
+            played = set()
+            game = identity.path.parent / "game.sqlite"
+            if game.is_file():
+                with closing(sqlite3.connect(game.as_uri() + "?mode=ro", uri=True)) as conn:
+                    if conn.execute("SELECT 1 FROM sqlite_schema WHERE name='private_slots'").fetchone():
+                        played.update(slot for slot, in conn.execute("SELECT slot FROM private_slots"))
+            pending = ((slot,) for slot, in db.execute("SELECT slot FROM realm_accounts") if slot not in played)
+            db.executemany("INSERT OR IGNORE INTO realm_first_profiles VALUES(?,'')", pending)
+
 
 def username_spelling(value):
     if not isinstance(value,str) or not 3 <= len(value) <= 40:
@@ -208,7 +221,10 @@ def register(identity,body,bind):
             db.execute("INSERT INTO profiles(slot,secret_hash,nickname,name_key) VALUES(?,?,?,?)",
                        (slot,hashlib.sha256(secrets.token_bytes(32)).digest(),display,key))
         db.execute("INSERT INTO realm_accounts VALUES(?,?,?,?,?,?,?)",(user,slot,salt,verifier,N,R,P))
+        if not bind:
+            db.execute("INSERT INTO realm_first_profiles VALUES(?,'')",(slot,))
         result=ticket(identity,db,slot,display)
+        result["first_profile_required"]=not bind
         result["created"]=True
         return result
 
@@ -242,7 +258,7 @@ def change_password(identity,body):
 
 
 def login(identity,body):
-    if set(body)!={"username","password"}:
+    if set(body) not in ({"username","password"}, {"username","password","first_profile"}):
         raise AccountError(400,"invalid_request")
     user,password=credentials(body)
     slot,previous=verify_password(identity,user,password)
@@ -251,7 +267,31 @@ def login(identity,body):
                            (user,slot,previous)).fetchone()
         if not current:
             raise AccountError(401,"invalid_credentials")
-        return ticket(identity,db,slot,current[0])
+        name = current[0]
+        row = db.execute("SELECT birthday FROM realm_first_profiles WHERE slot=?",(slot,)).fetchone()
+        required = row == ("",)
+        if "first_profile" in body:
+            data = body["first_profile"]
+            if not isinstance(data,dict) or set(data)!={"nickname","birthday"}:
+                raise AccountError(400,"invalid_request")
+            name,key = nickname(data["nickname"])
+            from player_birthday import normalize
+            try:
+                birthday = normalize(data["birthday"])
+            except ValueError:
+                raise AccountError(400,"invalid_birthday") from None
+            if not required:
+                if current[0]!=name or row!=(birthday,):
+                    raise AccountError(409,"first_profile_closed")
+            else:
+                if name_taken(identity,db,slot,key):
+                    raise AccountError(409,"nickname_taken")
+                db.execute("UPDATE profiles SET nickname=?,name_key=? WHERE slot=?",(name,key,slot))
+                db.execute("UPDATE realm_first_profiles SET birthday=? WHERE slot=?",(birthday,slot))
+                required = False
+        result = ticket(identity,db,slot,name)
+        result["first_profile_required"] = required
+        return result
 
 
 def issue_epoch(conn,slot,login_ticket):

@@ -368,6 +368,8 @@ def handle(inp):
         form.update({k:inp[k] for k in ("challenge_id","answer","account_proof") if inp.get(k)})
     if action in ("register","bind"):
         form["nickname"]=inp.get("nickname","")
+    if action=="login" and "first_profile" in inp:
+        form["first_profile"] = inp["first_profile"]
     if action=="bind":form.update(proof(inp.get("profile","")))
     code,doc=request(config,"POST",OPERATIONS[action],form)
     if code not in (200,201):
@@ -387,6 +389,7 @@ def handle(inp):
     # Only the launching WinForms process gets this receipt over anonymous pipes.
     # The private server, not the channel SDK, may attach it to the exact game PID.
     return {"ok":True,"nickname":doc["nickname"],"slot":doc["slot"],"ticket":doc["ticket"],
+            "first_profile_required":doc.get("first_profile_required") is True,
             "expires_in":doc.get("expires_in",0),**(gift_receipt(doc) if "gift_ticket" in doc else {}),
             **(import_receipt(doc) if "import_ticket" in doc else {})}
 

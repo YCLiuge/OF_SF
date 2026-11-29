@@ -84,6 +84,7 @@ def verify_registration(root):
     with identity._write() as conn:
         conn.execute("INSERT INTO realm_pending_names VALUES(?)",(historical["slot"],))
         conn.execute("DELETE FROM realm_naming_revisions")
+        conn.execute("DELETE FROM realm_first_profiles")
         conn.execute("UPDATE profiles SET nickname=?,name_key=? WHERE slot=?",("\u2800","\u2800",empty["slot"]))
     with closing(sqlite3.connect(root/"game.sqlite")) as game,game:
         game.execute("CREATE TABLE private_slots (slot TEXT PRIMARY KEY,player_id INTEGER)")
@@ -93,7 +94,8 @@ def verify_registration(root):
     initialize(identity)
     assert signin(identity,dict(credentials,username="old.pending"))["nickname"]==historical["nickname"]
     recovered=signin(identity,dict(credentials,username="empty.user"))
-    assert recovered["nickname"]=="存档队长" and recovered["slot"]==empty["slot"]
+    assert recovered["nickname"]=="存档队长" and recovered["slot"]==empty["slot"] and not recovered["first_profile_required"]
+    assert signin(identity,dict(credentials,username="old.pending"))["first_profile_required"]
     with identity._write() as conn:
         assert conn.execute("SELECT count(*) FROM realm_pending_names").fetchone()==(0,)
         rows=conn.execute("SELECT salt,verifier,n,r,p FROM realm_accounts").fetchall()
@@ -136,10 +138,21 @@ def run(root,resources):
             assert post("register",dict(other,password="too"))[0]==400
             code,more=post("register",other)
             assert code==201 and more["slot"]!=auth["slot"]
+            assert auth["first_profile_required"] and more["first_profile_required"]
+            signin={"username":register["username"],"password":register["password"]}
+            setup={"nickname":register["nickname"],"birthday":"2000-02-29"}
+            for update,expected in (({"birthday":"2001-02-29"},"invalid_birthday"),({"nickname":other["nickname"]},"nickname_taken")):
+                assert post("login",dict(signin,first_profile=dict(setup,**update)))[1]["error"]==expected
+            assert post("login",signin)[1]["first_profile_required"]
+            assert post("login",dict(signin,password="wrong-pass",first_profile=setup))[0]==401
+            code,auth=post("login",dict(signin,first_profile=setup))
+            assert code==200 and auth["first_profile_required"] is False
+            assert post("login",dict(signin,first_profile=setup))[0]==200
             c,_,pid=login(game.port,auth["ticket"])
             with c:
                 main,_=join(c)
-                assert main.player_name==register["nickname"]
+                assert main.player_name==register["nickname"] and main.birthday=="2000-02-29"
+                assert post("login",dict(signin,first_profile=dict(setup,birthday="2000-05-09")))[1]["error"]=="first_profile_closed"
                 assert call(c,"ChangeNickName",nick_name=other["nickname"]).status==pb.StatusCode_DUPLICATED_NAME
                 assert call(c,"ChangeNickName",nick_name="新月",birthday="2002-05-06").nick_name=="新月"
             assert login(game.port,auth["ticket"]) is None
@@ -174,7 +187,7 @@ def run(root,resources):
                 renamed=rpc(MsgId.ChangeNickNameReq,pb.ChangeNickNameReq(nick_name="萌芽",birthday="2001-4-2"),"ChangeNickNameRsp")
                 assert renamed.status==pb.StatusCode_OK and renamed.nick_name=="萌芽"
             code,again=post("login",autolabel)
-            assert code==200 and again["nickname"]=="萌芽"
+            assert code==200 and again["nickname"]=="萌芽" and not again["first_profile_required"]
             reconnect,info,_=login(game.port,again["ticket"])
             with reconnect:
                 main,_=join(reconnect)
