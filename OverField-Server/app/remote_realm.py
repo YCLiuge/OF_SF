@@ -169,7 +169,8 @@ class RemotePlayer:
         self.stream=stream
         self.slot=slot
         self.player_id=player_id
-        self.resume_needed=False
+        # The realm has accepted this session before the client receives its first reply.
+        self.resume_needed=True
 
     def play(self,client,host):
         stream=self.stream
@@ -201,7 +202,6 @@ class RemotePlayer:
             raise ValueError("Remote private player login rejected")
         login.DiscardUnknownFields()
         client.sendall(encode(h.msg_id,login.SerializeToString(),h.packet_id))
-        self.resume_needed=True
         client.settimeout(120)
         stream.settimeout(120)
         social=SocialGameFields()

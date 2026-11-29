@@ -182,6 +182,19 @@ def run(root,resources):
                 assert submit("launch",{"slot":proof["slot"],"ticket":proof["ticket"]})[0]==401
                 assert submit("launch",{"slot":proof["slot"],"ticket":grant.ticket})[0]==401
                 disconnected=Event()
+                if index==1:
+                    # A confirmed socket can drop before Unity sends PlayerLoginReq.
+                    seats.grant=replace(grant,on_disconnect=disconnected.set)
+                    with socket.create_connection(("127.0.0.1",game.port),timeout=5) as early:
+                        req=pb.VerifyLoginTokenReq(sdk_uid="development-uid",login_token="development-proof")
+                        early.sendall(encode(MsgId.VerifyLoginTokenReq,req.SerializeToString(),1))
+                        assert pb.VerifyLoginTokenRsp.FromString(receive(early)[1]).user_id==1000000+index
+                    assert disconnected.wait(4)
+                    previous_grant=grant
+                    grant=proxy.resume(previous_grant)
+                    assert grant.slot==previous_grant.slot and grant.resume_token!=previous_grant.resume_token
+                    assert submit("launch",{"slot":grant.slot,"resume":previous_grant.resume_token})[0]==401
+                    disconnected.clear()
                 seats.grant=replace(grant,on_disconnect=disconnected.set)
                 with socket.create_connection(("127.0.0.1",game.port),timeout=5) as c:
                     c.sendall(encode(MsgId.VerifyLoginTokenReq,pb.VerifyLoginTokenReq(sdk_uid="development-uid",login_token="development-proof").SerializeToString(),1))
