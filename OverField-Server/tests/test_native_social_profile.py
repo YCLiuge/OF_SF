@@ -45,6 +45,15 @@ def run(root, resources):
         a, owner, _ = connect(0)
         b, peer, _ = connect(1)
         with a, b:
+            assert info(b, owner).other_info.birthday == ""
+            from private_chat import NEAR
+            def edit(value, seq):
+                return call(a,"SendChatMsg",seq,type=NEAR,text="/生日 " + value)
+            assert edit("2-29", 181).status == pb.StatusCode_OK
+            assert info(b, owner).other_info.birthday == "2000-02-29"
+            assert not info(a, peer).other_info.birthday
+            assert edit("02-30", 182).status == pb.StatusCode_BAD_REQ
+            assert info(b, owner).other_info.birthday == "2000-02-29"
             with host.lock, db.conn:
                 for column, value in (("sign","测试签名"),("birthday","2000-03-15"),("account_type",3)):
                     db.set_players_info(owner,column,value)

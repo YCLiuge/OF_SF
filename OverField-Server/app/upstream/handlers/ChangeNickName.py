@@ -1,6 +1,6 @@
 """Update the realm's name reservation and live character from the native name panel."""
-import re
-from datetime import date
+from player_birthday import normalize
+from utils.pb_create import update_birthday
 import sqlite3
 
 from local_identity import chosen_name
@@ -18,12 +18,7 @@ class Handler(PacketHandler):
         rsp=pb.ChangeNickNameRsp()
         try:
             name,key=chosen_name(req.nick_name)
-            birthday=""
-            if req.birthday:
-                match=re.fullmatch(r"([0-9]{4})-([0-9]{1,2})-([0-9]{1,2})",req.birthday)
-                if not match:
-                    raise ValueError("invalid birthday")
-                birthday=date(*map(int,match.groups())).isoformat()
+            birthday = normalize(req.birthday) if req.birthday else ""
             # The identity index reserves names for played and as-yet unplayed accounts.
             occupied=db.conn.execute("""SELECT 1 FROM authority.profiles WHERE name_key=? AND slot!=?
                 UNION ALL SELECT 1 FROM authority.realm_import_name_reservations WHERE name_key=? AND slot!=? LIMIT 1""",
@@ -33,8 +28,10 @@ class Handler(PacketHandler):
             else:
                 db.conn.execute("UPDATE authority.profiles SET nickname=?,name_key=? WHERE slot=?",(name,key,session.slot))
                 db.conn.execute("INSERT OR IGNORE INTO authority.realm_named_profiles VALUES(?)",(session.slot,))
-                db.conn.execute("UPDATE players SET player_name=?,birthday=CASE WHEN COALESCE(birthday,'')='' AND ?!='' THEN ? ELSE birthday END WHERE player_id=?",
-                                (name,birthday,birthday,session.player_id))
+                db.conn.execute("UPDATE players SET player_name=?,birthday=COALESCE(NULLIF(?,''), birthday) WHERE player_id=?",
+                                (name,birthday,session.player_id))
+                if birthday:
+                    update_birthday(session)
                 db.conn.execute("DELETE FROM authority.realm_pending_names WHERE slot=?",(session.slot,))
                 rsp.nick_name=session.player_name=session.scene_player.player_name=name
                 rsp.status=pb.StatusCode_OK

@@ -26,6 +26,26 @@ def visibility(session, req, rsp):
     return pb.StatusCode_OK
 
 
+def edit_birthday(session, text, rsp):
+    from player_birthday import normalize
+    parts = text.split()
+    try:
+        if len(parts) != 2:
+            raise ValueError("expected month-day")
+        # The retail profile displays only month/day. Use a leap year so February 29 is valid.
+        value = normalize("2000-" + parts[1])
+    except ValueError:
+        rsp.text = "请输入 /生日 月-日，例如 /生日 01-16"
+        status = pb.StatusCode_BAD_REQ
+    else:
+        db.set_players_info(session.player_id, "birthday", value)
+        update_birthday(session)
+        rsp.text = f"生日已设为 {value[5:7]} 月 {value[8:]} 日，重新登录后可在个人主页查看。"
+        status = pb.StatusCode_OK
+    session.send(MsgId.GmNotice, pb.GmNotice(status=pb.StatusCode_OK, notice=[rsp.text]), 0)
+    return status
+
+
 def birthday(session, req, rsp):
     old, = db.get_players_info(session.player_id, "is_hide_birthday")
     db.set_players_info(session.player_id, "is_hide_birthday", int(not old))

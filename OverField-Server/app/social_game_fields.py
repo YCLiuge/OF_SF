@@ -60,11 +60,11 @@ class SocialGameFields:
             clean(msg)
             msg.search_args=value
         elif isinstance(msg,pb.ChangeNickNameReq):
-            from datetime import date
+            from player_birthday import normalize
             from local_identity import _name
             try:
                 name,_=_name(msg.nick_name)
-                birthday=msg.birthday if msg.birthday and date.fromisoformat(msg.birthday).isoformat()==msg.birthday else ""
+                birthday=normalize(msg.birthday) if msg.birthday else ""
             except ValueError:
                 name,birthday="",""
             clean(msg)

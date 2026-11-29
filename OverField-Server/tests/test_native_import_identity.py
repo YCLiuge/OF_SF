@@ -24,9 +24,11 @@ def run(root,resources):
     original=raw["decoded"]["main"]["frames"][0]["decoded"]
     internal=7123456
     original.update(player_id=internal,player_label=high,player_name="星庭旧名")
+    original["birthday"] = "2000-1-16"
     raw["account"]={"playerId":internal,"playerLabel":high,"playerName":"星庭旧名","uid":"private-channel-id","username":"private-login"}
     data=project(raw)
     assert data["identity"]=={"uid":high,"nickname":"星庭旧名"}
+    assert data["profile_birthday"] == {"date":"2000-01-16","hidden":False}
     conflict=deepcopy(raw)
     conflict["account"].update(playerLabel=high-1,playerName="相异")
     assert project(conflict)["identity"]=={"uid":0,"nickname":""}
@@ -96,6 +98,7 @@ def run(root,resources):
             raise AssertionError("A legacy profile claimed the reserved original name")
         # No membership or grants moved from another slot. No hidden low ID resolves to the imported player.
         pid=db.conn.execute("SELECT player_id FROM private_slots WHERE slot=?",(winner["slot"],)).fetchone()[0]
+        assert tuple(db.get_players_info(pid,"birthday,is_hide_birthday")) == ("2000-01-16",0)
         assert pid!=high and realm_uids.local_uid(high)==pid and realm_uids.local_uid(pid)==realm_uids.INVALID
         assert not db.conn.execute("SELECT 1 FROM gm_grants WHERE slot=?",(winner["slot"],)).fetchone()
         invalid=deepcopy(data);invalid["identity"]={"uid":1,"nickname":""}
@@ -103,6 +106,7 @@ def run(root,resources):
         assert missing["uid_status"]==missing["nickname_status"]=="invalid"
         assert preview(blocked,project(old))["identity"]=={"uid":None,"nickname":"","uid_status":"missing","nickname_status":"missing"}
         un=http("import-undo",import_ticket=winner["import_ticket"])
+        assert tuple(db.get_players_info(pid,"birthday,is_hide_birthday")) == ("",0)
         assert un[0]==200 and un[1]["identity"]=={"uid":pid,"nickname":prior_name}
         assert realm_uids.local_uid(pid)==pid and not db.conn.execute("SELECT 1 FROM realm_public_uids WHERE uid=?",(high,)).fetchone()
         assert relog(winner_user)["nickname"]==prior_name

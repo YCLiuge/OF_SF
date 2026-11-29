@@ -94,7 +94,7 @@ def import_backup(action, inp, config):
         except (OSError,KeyError,ValueError,TypeError,RuntimeError,zipfile.BadZipFile):
             return {"ok":False,"code":"invalid_backup","message":"无法读取全进度备份。请选择结果 ZIP、snapshot.json 或结果目录。"}
         data=form["data"]
-        if "profile_sign" in data or "pets" in data or "field_progress" in data or "fishing_rods" in data or "badge_tree" in data or "uid" in data.get("identity", {}):
+        if "profile_birthday" in data or "profile_sign" in data or "pets" in data or "field_progress" in data or "fishing_rods" in data or "badge_tree" in data or "uid" in data.get("identity", {}):
             status,region=request(config,"GET","/local/v1/region",max_bytes=32768)
             if status!=200 or region.get("realm")!=PRIVATE_REALM:
                 return {"ok":False,"code":"import_capabilities_unavailable","message":"无法读取所选区服的存档导入能力，请重新测试连接。"}
@@ -109,6 +109,10 @@ def import_backup(action, inp, config):
             if "uid" in identity and "public_uid_label" in features:
                 data["identity"] = dict(identity)
                 data["identity"]["public_label"] = data["identity"].pop("uid")
+            if "profile_birthday" in data and "profile_birthday" not in features:
+                data.pop("profile_birthday")
+                omitted["旧服跳过的个人生日"] = 1
+                compatibility.append("该区服版本会跳过个人生日。")
             if "profile_sign" in data and "profile_sign" not in features:
                 data.pop("profile_sign")
                 omitted["旧服跳过的个人签名"]=1

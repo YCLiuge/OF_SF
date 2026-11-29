@@ -127,7 +127,7 @@ def init():
             client_log_server_token TEXT DEFAULT '',
             server_time_zone INTEGER DEFAULT 28800,
             phone_background INTEGER DEFAULT 8000,
-            birthday TEXT DEFAULT '1992-02-25',
+            birthday TEXT DEFAULT '',
             is_hide_birthday INTEGER DEFAULT 0,
             hide_value INTEGER DEFAULT 0,
             account_type INTEGER DEFAULT 9999,
@@ -361,8 +361,8 @@ def init_player(player_id):
 
     db.execute(
         """INSERT OR IGNORE INTO players 
-        (player_id, player_name, register_time, create_time, unlock_functions, team) 
-        VALUES (?, ?, ?, ?, ?, ?)""",
+        (player_id, player_name, register_time, create_time, unlock_functions, team, birthday)
+        VALUES (?, ?, ?, ?, ?, ?, '')""",
         (player_id, player_name, cur_time, cur_time, unlock_funcs, team),
     )
     """

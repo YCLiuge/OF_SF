@@ -223,6 +223,16 @@ def project(snapshot):
           "heroes":[],"quests":[],"chapters":[],"achievements":[],"stacks":[],"outfits":[],"gear":[]}
     tree=source_badge_tree(snapshot,integer(main.get("player_id"),0xffffffff))
     if tree:data["badge_tree"]=tree
+    from player_birthday import normalize
+    dates = [(entry["birthday"], entry.get("is_hide_birthday", False)) for entry in mains
+             if entry.get("birthday") and integer(entry.get("player_id"),0xffffffff) in owners]
+    if dates and len(owners) == 1 and all(row == dates[0] for row in dates) and type(dates[0][1]) is bool:
+        try:
+            value = normalize(dates[0][0])
+        except ValueError:
+            pass
+        else:
+            data["profile_birthday"] = {"date": value, "hidden": dates[0][1]}
     sign=source_signature(mains,owners)
     if sign is not None:data["profile_sign"]=sign
     active_head=integer(main.get("head"))

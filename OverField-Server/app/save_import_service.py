@@ -70,6 +70,7 @@ def snapshot(conn,pid):
             result[table,identifier]=blob
     for table,sql in (("level","SELECT level,exp,world_level,character_id FROM players WHERE player_id=?"),
                       ("head","SELECT head FROM players WHERE player_id=?"),
+                      ("profile_birthday","SELECT birthday,is_hide_birthday FROM players WHERE player_id=?"),
                       ("profile_sign","SELECT sign,coalesce(hide_value,0)&2 FROM players WHERE player_id=?"),
                       ("pet_equipped","SELECT pet_instance_id FROM players WHERE player_id=?"),
                       ("pet_capacity","SELECT v FROM player_kv WHERE player_id=? AND ns='pet_bag' AND k='capacity'"),
@@ -141,6 +142,7 @@ def restore_prior(conn,pid,table,key,value):
         return
     values=json.loads(value)
     if table=="level":conn.execute("UPDATE players SET level=?,exp=?,world_level=?,character_id=? WHERE player_id=?",(*values,pid))
+    elif table=="profile_birthday":conn.execute("UPDATE players SET birthday=?,is_hide_birthday=? WHERE player_id=?",(*values,pid))
     elif table=="profile_sign":conn.execute("UPDATE players SET sign=?,hide_value=(coalesce(hide_value,0)&~2)|? WHERE player_id=?",(*values,pid))
     elif table=="head":conn.execute("UPDATE players SET head=? WHERE player_id=?",(*values,pid))
     elif table=="pet_equipped":conn.execute("UPDATE players SET pet_instance_id=? WHERE player_id=?",(*values,pid))
