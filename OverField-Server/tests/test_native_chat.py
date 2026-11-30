@@ -245,7 +245,9 @@ def run(root,resources):
                 check_history_prefetch(host,a,pa,b,pb_id,send)
                 barrier(b)
                 for sticker, entered, shown in ((622027, "", "[莫 | 真相大白]"), (612031, "", "[此版本无表情图片]"),
-                                                 (622028, "原消息文字", "原消息文字"), (622025, "", "")):
+                                                 (622028, "原消息文字", "原消息文字"), (622025, "", ""),
+                                                 (0, "前[em:622027][em:622025]后", "前[莫 | 真相大白][em:622025]后"),
+                                                 (0, "前[em:612031:a0]后", "前[此版本无表情图片]后")):
                     response=send(a,DM,entered,pb_id,sticker)
                     assert response.status==pb.StatusCode_OK and response.text==shown
                     messages=[pb.ChatMsgNotice.FromString(buf).msg for mid,buf in barrier(b) if mid==MsgId.ChatMsgNotice]

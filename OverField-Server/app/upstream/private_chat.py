@@ -1,6 +1,7 @@
 """Persist the native nearby, world and private chat channels on the selected realm."""
 from collections import OrderedDict
 from contextlib import contextmanager
+import re
 import sqlite3
 from threading import Lock
 import time
@@ -136,10 +137,26 @@ def _transcript_rows(conn, key, limit):
     return conn.execute("SELECT seq,body " + _TRANSCRIPT, (*key, limit)).fetchall()
 
 
+_INLINE_EMOTE = re.compile(r"\[em:([0-9]{1,10})(?::[0-9a-fA-F]+)?\]")
+
+
+def _missing_sprite_text(emote):
+    return CHAT_EMOTES_WITHOUT_SPRITES[emote] or "[此版本无表情图片]"
+
+
+def _display_inline_emote(match):
+    emote = int(match[1])
+    if emote not in CHAT_EMOTES_WITHOUT_SPRITES:
+        return match[0]
+    return _missing_sprite_text(emote)
+
+
 def _display_message(msg):
+    if "[em:" in msg.text:
+        msg.text = _INLINE_EMOTE.sub(_display_inline_emote, msg.text)
     if msg.expression in CHAT_EMOTES_WITHOUT_SPRITES:
         if not msg.text:
-            msg.text = CHAT_EMOTES_WITHOUT_SPRITES[msg.expression] or "[此版本无表情图片]"
+            msg.text = _missing_sprite_text(msg.expression)
         msg.ClearField("expression")
     return msg
 
