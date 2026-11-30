@@ -1,6 +1,7 @@
-const create=(tag,text)=>{
+const create=(tag,text,className)=>{
   const node=document.createElement(tag);
   if(text!==undefined)node.textContent=text;
+  if(className)node.className=className;
   return node;
 };
 function labeled(parent,title,control){
@@ -25,20 +26,23 @@ export const eventKinds={daily:'日常',sign_in:'签到',activity_gift:'活动�
   koi:'锦鲤',event_dialogue:'活动剧情',sakura_fireworks:'樱花烟花'};
 const modes=[['stock','沿用游戏排期'],['on','启用'],['off','停用']];
 const dateRange=row=>[row.opens_at?.slice(0,10)||'不限开始',row.closes_at?.slice(0,10)||'不限结束'].join(' 至 ');
+
 function calendar(group,catalog,current,mark){
   const tree=group==='blessings',key=tree?'trees':'events',all=catalog[key];
   const rows=new Map(current[key].map(row=>[row.id,structuredClone(row)]));
   const entries=new Map(all.map(row=>[row.id,row]));
-  const host=create('div'),tools=create('div'),details=create('div'),status=create('p');
-  tools.className='editor-tools';status.className='hint';details.className='editor-detail';
-  const listing=create('select');listing.size=7;listing.setAttribute('aria-label',tree?'祈愿树期数':'活动期数');listing.className='catalog-list';
+  const host=create('div',undefined,'calendar-layout'), pane=create('div',undefined,'calendar-pane');
+  const tools=create('div',undefined,'editor-tools'), details=create('div',undefined,'editor-detail'), status=create('p',undefined,'hint');
+  const listing=create('select',undefined,'catalog-list');listing.size=12;listing.setAttribute('aria-label',tree?'祈愿树期数':'活动期数');
   const search=input('search','',list);search.placeholder=tree?'搜索树名或开放日期':'搜索活动名、类型或开放日期';search.setAttribute('aria-label',search.placeholder);
   let id=current[key].find(row=>entries.has(row.id))?.id??all[0]?.id;
   const state=id=>!rows.has(id)?'stock':rows.get(id).enabled?'on':'off';
   const filters=choice([['all','全部期数'],['override','已自定义'],['on','已启用'],['off','已停用']],'all',list);
   filters.setAttribute('aria-label','配置筛选');
   const stateName=id=>!rows.has(id)?'原排期':rows.get(id).enabled?'已启用':'已停用';
-  tools.append(search,filters);host.append(tools,status,listing,details);
+  tools.append(search,filters);
+  pane.append(tools,status,listing);
+  host.append(pane,details);
   function list(){
     const term=search.value.trim().toLocaleLowerCase(),scope=filters.value;
     const shown=all.filter(row=>(scope==='all'||(scope==='override'?rows.has(row.id):state(row.id)===scope))&&
@@ -61,7 +65,7 @@ function calendar(group,catalog,current,mark){
     }));
     mode.dataset.control='mode';
     if(!row||!row.enabled)return;
-    const dates=create('div');dates.className='editor-grid';
+    const dates=create('div',undefined,'editor-grid');
     localDate(dates,'自定义开始（留空沿用原排期）',row.opens_at,v=>{row.opens_at=v;mark();});
     localDate(dates,'自定义结束（留空沿用原排期）',row.closes_at,v=>{row.closes_at=v;mark();});
     details.append(dates);
@@ -74,6 +78,7 @@ function calendar(group,catalog,current,mark){
   listing.onchange=()=>{id=Number(listing.value);render();};
   list();return {host,values:()=>({[key]:[...rows.values()]})};
 }
+
 function plaza(catalog,current,mark){
   const host=create('div'),body=create('div'),draft=structuredClone(current);
   let custom=Object.hasOwn(current,'theme');
@@ -83,12 +88,15 @@ function plaza(catalog,current,mark){
   function render(){
     body.replaceChildren();if(!custom)return;
     draft.theme??=catalog.themes[0].id;draft.arcade??=0;draft.activities??=[];
-    labeled(body,'舞台外观',choice(option(catalog.themes),draft.theme,v=>{draft.theme=Number(v);mark();}));
-    labeled(body,'季节街机',choice([[0,'关闭街机'],...option(catalog.arcades)],draft.arcade,v=>{draft.arcade=Number(v);mark();}));
-    const grid=create('div');grid.className='editor-grid';
+    const topGrid=create('div',undefined,'editor-grid');
+    labeled(topGrid,'舞台外观',choice(option(catalog.themes),draft.theme,v=>{draft.theme=Number(v);mark();}));
+    labeled(topGrid,'季节街机',choice([[0,'关闭街机'],...option(catalog.arcades)],draft.arcade,v=>{draft.arcade=Number(v);mark();}));
+    body.append(topGrid);
+    const grid=create('div',undefined,'editor-grid');
     localDate(grid,'开始（北京时间）',draft.opens_at,v=>{draft.opens_at=v;mark();},true);
-    localDate(grid,'结束（北京时间）',draft.closes_at,v=>{draft.closes_at=v;mark();},true);body.append(grid);
-    const set=create('fieldset');set.className='entrances';set.append(create('legend','广场活动入口'));
+    localDate(grid,'结束（北京时间）',draft.closes_at,v=>{draft.closes_at=v;mark();},true);
+    body.append(grid);
+    const set=create('fieldset',undefined,'entrances');set.append(create('legend','广场活动入口'));
     const list=create('div');
     const search=input('search','',()=>showList());search.placeholder='搜索活动入口';search.setAttribute('aria-label',search.placeholder);
     set.append(search,list);body.append(set);
@@ -100,12 +108,13 @@ function plaza(catalog,current,mark){
         box.onchange=()=>{draft.activities=box.checked?[...draft.activities,row.id]:draft.activities.filter(id=>id!==row.id);mark();};
         const label=create('label');label.append(box,document.createTextNode([row.name,row.opens_at?.slice(0,10)].filter(Boolean).join(' · ')));list.append(label);
       }
-      if(!list.childElementCount)list.append(create('p','没有找到活动入口'));
+      if(!list.childElementCount)list.append(create('p','没有找到活动入口','list-empty'));
     }
     showList();
   }
   render();return {host,values:()=>custom?draft:{}};
 }
+
 export const ruleLabels={
   public_min:'公共频道起点',public_max:'公共频道终点',world_min:'世界频道起点',world_max:'世界频道终点',
   uid_start:'角色 UID 起点',game_connections:'同时连接上限',
@@ -129,10 +138,11 @@ function templatePicker(parent,templates,value,change){
   let selected=value;
   let page=0;
   const query=input('search','',()=>{page=0;render();});query.placeholder='按奖励物品名筛选';query.setAttribute('aria-label',query.placeholder);
-  const list=create('select');list.setAttribute('aria-label','选择副本备用奖励组合');list.size=5;
-  const note=create('small'),previous=create('button','上一页'),next=create('button','下一页');
-  for(const control of [previous,next]){control.type='button';control.className='quiet light';}
+  const list=create('select',undefined,'catalog-list');list.setAttribute('aria-label','选择副本备用奖励组合');list.size=5;
+  const note=create('small'),previous=create('button','上一页','quiet light'),next=create('button','下一页','quiet light');
+  for(const control of [previous,next]){control.type='button';}
   previous.onclick=()=>{page--;render();};next.onclick=()=>{page++;render();};
+  const pager=create('div',undefined,'template-pager');pager.append(note,previous,next);
   function render(){
     const needle=query.value.trim().toLocaleLowerCase();
     const matches=templates.filter(row=>(row.name+' '+row.id).toLocaleLowerCase().includes(needle));
@@ -145,13 +155,14 @@ function templatePicker(parent,templates,value,change){
     note.textContent=matches.length?'第 '+(page+1)+' / '+Math.ceil(matches.length/50)+' 页 · '+matches.length+' 种匹配组合':'没有匹配的组合';
   }
   list.onchange=()=>{selected=Number(list.value);change(selected);};
-  const box=create('fieldset');box.append(create('legend',ruleLabels.dungeon_star_reward_id),query,list,previous,note,next);parent.append(box);render();
+  const box=create('fieldset');box.append(create('legend',ruleLabels.dungeon_star_reward_id),query,list,pager);parent.append(box);render();
 }
 function ruleEditor(schema,catalog,current,mark){
   const host=create('div'),changes={};
   function change(key,value){if(current[key]===value)delete changes[key];else changes[key]=value;mark();}
   for(const [heading,keys] of Object.entries(ruleSections)){
-    const section=create('section');section.append(create('h3',heading));const grid=create('div');grid.className='editor-grid';section.append(grid);host.append(section);
+    const section=create('section',undefined,'rule-section');section.append(create('h3',heading));
+    const grid=create('div',undefined,'editor-grid');section.append(grid);host.append(section);
     for(const key of keys){
       const spec=schema.properties[key];if(!spec)continue;
       const title=ruleLabels[key],onChange=v=>change(key,v);

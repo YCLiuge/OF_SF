@@ -7,6 +7,7 @@ ASSETS = {
     path: (media, (_ROOT / filename).read_bytes())
     for path, media, filename in (
         ("/admin/", "text/html", "index.html"),
+        ("/admin/favicon.svg", "image/svg+xml", "favicon.svg"),
         ("/admin/console.css", "text/css", "console.css"),
         ("/admin/reward_picker.js", "text/javascript", "reward_picker.js"),
         ("/admin/mail_editor.js", "text/javascript", "mail_editor.js"),

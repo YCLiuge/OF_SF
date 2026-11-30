@@ -1,11 +1,12 @@
 /* Pick actual realm records. Submit the server key through the normal schema form. */
-function element(tag, text) {
+function element(tag, text, className) {
   const e=document.createElement(tag);
   if(text!==undefined)e.textContent=text;
+  if(className)e.className=className;
   return e;
 }
 function button(text, action) {
-  const b=element('button',text);b.type='button';b.className='quiet light';b.onclick=action;return b;
+  const b=element('button',text,'quiet light');b.type='button';b.onclick=action;return b;
 }
 function date(value) {
   if(!value)return '';
@@ -27,7 +28,7 @@ function recordPicker(name,fields,request,spec) {
   const pick=element('select');
   pick.id=original.id;pick.name=original.name;pick.required=true;pick.dataset.type=original.dataset.type;
   original.replaceWith(search,pick);
-  const hint=element('p');hint.className='hint';hint.setAttribute('role','status');
+  const hint=element('p',undefined,'hint');hint.setAttribute('role','status');
   const more=button('读取更多记录',load);
   wrap.append(hint,more);
   const choices=new Map();
@@ -80,12 +81,14 @@ function recordPicker(name,fields,request,spec) {
 }
 function recipients(fields,request,mail) {
   if(!mail)return;
-  const box=element('div'),toggle=button('通过昵称或 UID 查找玩家',()=>{panel.hidden=!panel.hidden;if(!panel.hidden)term.focus();});
+  const box=element('div',undefined,'recipient-box span-full');
+  const toggle=button('通过昵称或 UID 查找玩家',()=>{panel.hidden=!panel.hidden;if(!panel.hidden)term.focus();});
   const panel=element('fieldset');panel.hidden=true;panel.append(element('legend','查找收件人'));
   const kind=element('select');kind.setAttribute('aria-label','匹配字段');
   for(const [v,n] of [['nickname','游戏昵称'],['uid','公开 UID'],['username','登录账号']])kind.add(new Option(n,v));
   const term=element('input');term.type='search';term.placeholder='输入完整名称或 UID';term.setAttribute('aria-label','收件人查询内容');
-  const results=element('div');results.setAttribute('aria-live','polite');
+  const tools=element('div',undefined,'recipient-tools');
+  const results=element('div',undefined,'recipient-results');results.setAttribute('aria-live','polite');
   let epoch=0;
   async function find(){
     const value=term.value.trim();if(!value)return;
@@ -103,7 +106,8 @@ function recipients(fields,request,mail) {
   }
   term.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();find();}};
   for(const control of [kind,term])control.oninput=()=>{epoch++;results.replaceChildren();};
-  panel.append(kind,term,button('查找玩家',find),results);box.append(toggle,panel);
+  tools.append(kind,term,button('查找玩家',find));
+  panel.append(tools,results);box.append(toggle,panel);
   mail.user.closest('label').after(box);
   const sync=()=>{box.hidden=mail.scope.value!=='account';if(box.hidden){panel.hidden=true;epoch++;results.replaceChildren();}};
   mail.scope.addEventListener('change',sync);sync();

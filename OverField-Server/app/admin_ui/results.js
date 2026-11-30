@@ -84,10 +84,14 @@ const states={running:'运行中',stopping:'正在停服',stopped:'已停止',bu
 const extraRules={public_min:'公共频道起始号', public_max:'公共频道结束号', uid_start:'新角色起始 UID',world_min:'世界聊天起始频道',world_max:'世界聊天结束频道',game_connections:'同时连接上限'};
 const reportCategories=['昵称违规','聊天违规','广告','诈骗','外挂','个性签名','其他','家具','分享照片'];
 const chatChannels=['默认频道','聊天室','私聊','系统','公告','队伍','公会','喇叭'];
-function recordAction(box,label,route,row,key,choose) {
-  if(!choose)return;
-  const button=element('button',label,'quiet light');
-  button.type='button';button.onclick=()=>choose(route,row,key);box.append(button);
+function recordActions(box, items, choose) {
+  if(!choose || !items.length)return;
+  const bar=element('div',undefined,'card-actions');
+  for(const [label,route,row,key] of items){
+    const button=element('button',label,'quiet light');
+    button.type='button';button.onclick=()=>choose(route,row,key);bar.append(button);
+  }
+  box.append(bar);
 }
 function player(name,uid) {
   return name ? name+'（UID '+uid+'）' : 'UID '+uid;
@@ -97,11 +101,11 @@ export function resultsFor(name,data,catalog,choose) {
   switch(name){
   case 'plaza.catalog':{
     const box=element('div');for(const [key,title] of [['themes','舞台主题'],['activities','活动入口'],['arcades','街机']]) {
-      box.append(element('h3',title),records(data[key],r=>r.name,r=>card(r.name,r.opens_at?period(r):''),title));
+      box.append(element('h3',title,'result-section-title'),records(data[key],r=>r.name,r=>card(r.name,r.opens_at?period(r):''),title));
     }return box;
   }
   case 'plaza.get':
-    return !data.theme?element('p','当前使用游戏原排期。'):facts([['舞台主题',named(catalog.themes,data.theme)],['北京时间',period(data)],
+    return !data.theme?element('p','当前使用游戏原排期。','list-empty'):facts([['舞台主题',named(catalog.themes,data.theme)],['北京时间',period(data)],
       ['街机',data.arcade?named(catalog.arcades,data.arcade):'关闭'],['开放入口',data.activities.map(id=>named(catalog.activities,id)).join('、') || '无']]);
   case 'rules.get': {
     const names={...extraRules,...ruleLabels};
@@ -120,37 +124,36 @@ export function resultsFor(name,data,catalog,choose) {
     box.append(facts([['举报类别',reportCategories[r.category]],['举报人',player(r.reporter_name,r.reporter)],
       ['被举报玩家',player(r.target_name,r.target)],['举报内容',r.content],['聊天频道',r.category===1?chatChannels[r.channel]:null],
       ['照片分享码',r.photo_text],['处理状态',r.resolved?'已处理':'待处理']]));
-    if(!r.resolved)recordAction(box,'处理举报','reports.resolve',r,'id',choose);
+    if(!r.resolved)recordActions(box,[['处理举报','reports.resolve',r,'id']],choose);
     return box;
   },'举报','当前条件下没有举报。');
   case 'photos.list':return records(data.photos,r=>[r.author,r.title,r.code_text || r.code].join(' '),r=>{
     const box=card(r.title || '未命名照片',r.author);
     box.append(facts([['发布时间',time(r.posted_ms)],['分享码',r.code_text || r.code]]));
-    recordAction(box,'撤回照片','photos.withdraw',r,'code',choose);return box;
+    recordActions(box,[['撤回照片','photos.withdraw',r,'code']],choose);return box;
   },'照片','暂无已发布的照片。');
   case 'maintenance.list':{
-    const box=element('div');box.append(element('h3','当前登陆器版本'),data.release?releaseInfo(data.release):element('p','尚未发布登陆器。'),element('h3','已发布公告'));
+    const box=element('div');box.append(element('h3','当前登陆器版本','result-section-title'),data.release?releaseInfo(data.release):element('p','尚未发布登陆器。','list-empty'),element('h3','已发布公告','result-section-title'));
     box.append(records(data.notices,r=>r.title+' '+r.content,r=>{
       const n=card(r.title,time(r.published));n.append(element('p',r.content));
       if(r.images?.length)n.append(element('small','附图 '+r.images.length+' 张'));
-      recordAction(n,'编辑公告','notice.edit',r,'id',choose);
-      recordAction(n,'撤回公告','notice.withdraw',r,'id',choose);
+      recordActions(n,[['编辑公告','notice.edit',r,'id'],['撤回公告','notice.withdraw',r,'id']],choose);
       return n;
     },'公告','暂无已发布公告。'));return box;
   }
   case 'rewards.catalog': {
-    const box=element('div');box.append(element('p','共找到 '+number(data.total)+' 种物品。'));
+    const box=element('div');box.append(element('p','共找到 '+number(data.total)+' 种物品。','hint'));
     box.append(records(data.items,r=>r.name,r=>card(r.name,r.group+' · 单次最多 '+number(r.maximum)), '物品','没有符合条件的物品。'));return box;
   }
   case 'release.publish':return releaseInfo(data);
-  case 'reports.resolve':return element('p','已将这条举报标记为已处理。');
-  case 'photos.withdraw':return element('p','照片已从公开照片墙撤回。');
-  case 'codes.withdraw':return element('p','已停用兑换码 '+data.code+'。');
-  case 'notice.publish':return element('p','公告已发布，可在「查看已发布内容」核对。');
-  case 'notice.edit':return element('p','公告修改已保存。');
-  case 'notice.withdraw':return element('p','公告已撤回。');
-  case 'release.withdraw':return element('p','已撤回当前发布的登陆器版本。');
-  case 'realm.stop':return element('p','停服请求已送达，区服正在保存。');
-  default:return element('p','操作已完成。');
+  case 'reports.resolve':return element('p','已将这条举报标记为已处理。','delivery-banner');
+  case 'photos.withdraw':return element('p','照片已从公开照片墙撤回。','delivery-banner');
+  case 'codes.withdraw':return element('p','已停用兑换码 '+data.code+'。','delivery-banner');
+  case 'notice.publish':return element('p','公告已发布，可在「查看已发布内容」核对。','delivery-banner');
+  case 'notice.edit':return element('p','公告修改已保存。','delivery-banner');
+  case 'notice.withdraw':return element('p','公告已撤回。','delivery-banner');
+  case 'release.withdraw':return element('p','已撤回当前发布的登陆器版本。','delivery-banner');
+  case 'realm.stop':return element('p','停服请求已送达，区服正在保存。','delivery-banner');
+  default:return element('p','操作已完成。','delivery-banner');
   }
 }

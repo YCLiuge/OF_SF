@@ -2,21 +2,114 @@
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OF_SF · 区服管理台</title><link rel="stylesheet" href="/admin/console.css">
-<link rel="stylesheet" href="/admin/gacha.css"><link rel="stylesheet" href="/admin/forms.css">
+<title>OF_SF · 区服管理台</title>
+<link rel="icon" type="image/svg+xml" href="/admin/favicon.svg">
+<link rel="stylesheet" href="/admin/console.css">
+<link rel="stylesheet" href="/admin/gacha.css">
+<link rel="stylesheet" href="/admin/forms.css">
 <script type="module" src="/admin/console.js"></script>
-</head><body>
-<header class="top"><strong>OF<span>_</span>SF</strong><span class="divider"></span>区服管理台<button id="logout" class="quiet" hidden>断开连接</button></header>
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 17.5h7M17.5 14v7"/></svg>
+    </span>
+    <strong>OF<span>_</span>SF</strong>
+    <span class="divider" aria-hidden="true"></span>
+    <span class="app-subtitle">区服管理台</span>
+  </div>
+  <div class="top-actions">
+    <button id="live-pill" class="live-pill" type="button" hidden title="点击查看运行总览">
+      <span class="live-dot" aria-hidden="true"></span>
+      <span id="live-pill-text">连接中</span>
+    </button>
+    <button id="theme-toggle" class="quiet icon-toggle" type="button" aria-label="切换浅色或深色主题" title="切换深色/浅色主题">深色</button>
+    <button id="logout" class="quiet" hidden>断开连接</button>
+  </div>
+</header>
+
 <main>
-<section id="connect"><form id="login"><h1>连接管理台</h1><label for="token">服主令牌</label>
-<input id="token" type="password" autocomplete="off" spellcheck="false" required><button>连接区服</button></form></section>
-<section id="workspace" hidden>
-<aside><h2>区服管理</h2><button id="home" class="home-link" type="button">运行总览</button><label class="sr" for="filter">查找管理操作</label><input id="filter" type="search" placeholder="查找管理操作"><nav id="operations" aria-label="管理操作"></nav></aside>
-<div class="desk"><realm-overview></realm-overview><section id="shortcuts"><h2>常用操作</h2><div id="quick" role="navigation" aria-label="常用操作"></div></section>
-<article hidden><header><div><h1 id="title"></h1></div><span id="mode"></span></header>
-<p id="description"></p><form id="operation"><div id="fields"></div><button id="execute"></button></form>
-<span id="route" hidden></span>
-<section id="output" hidden><h2>结果</h2><div id="result" tabindex="-1"></div></section>
-</article></div></section>
-<p id="status" role="status" aria-live="polite"></p></main>
-</body></html>
+  <section id="connect">
+    <form id="login" class="login-card">
+      <div class="login-badge" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+      </div>
+      <h1>连接管理台</h1>
+      <p class="connect-sub">仅监听本机回环地址，使用服主令牌安全鉴权。</p>
+      <label for="token">服主令牌</label>
+      <div class="token-row">
+        <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 OF_ADMIN_TOKEN" required>
+        <button id="toggle-token" type="button" class="quiet light token-eye" aria-label="显示或隐藏令牌">显示</button>
+      </div>
+      <label class="switch remember-row">
+        <input id="remember-token" type="checkbox">
+        <span>在当前标签页记住令牌（刷新页面无需重输）</span>
+      </label>
+      <button type="submit" class="primary-btn">连接区服</button>
+    </form>
+  </section>
+
+  <section id="workspace" hidden>
+    <aside>
+      <div class="aside-head">
+        <h2>区服管理</h2>
+        <button id="home" class="home-link" type="button">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h14V9.5"/></svg>
+          <span>运行总览</span>
+        </button>
+        <label class="sr" for="filter">查找管理操作</label>
+        <div class="search-box">
+          <svg class="search-ico" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="filter" type="search" placeholder="搜索管理操作…">
+          <kbd class="kbd" aria-hidden="true">/</kbd>
+        </div>
+      </div>
+      <nav id="operations" aria-label="管理操作"></nav>
+      <div class="aside-foot" aria-hidden="true">
+        <span><kbd>/</kbd> 快速搜索</span>
+        <span><kbd>Esc</kbd> 返回总览</span>
+      </div>
+    </aside>
+
+    <div class="desk">
+      <realm-overview></realm-overview>
+      <section id="shortcuts">
+        <div class="section-head">
+          <div>
+            <h2>常用操作</h2>
+            <p class="section-sub">高频运维与运营入口，点击即可直接进入</p>
+          </div>
+        </div>
+        <div id="quick" role="navigation" aria-label="常用操作"></div>
+      </section>
+
+      <article hidden>
+        <header>
+          <div class="op-heading">
+            <button id="back-home" class="back-link" type="button">← 返回总览</button>
+            <h1 id="title"></h1>
+          </div>
+          <span id="mode"></span>
+        </header>
+        <p id="description"></p>
+        <form id="operation">
+          <div id="fields"></div>
+          <button id="execute"></button>
+        </form>
+        <span id="route" hidden></span>
+        <section id="output" hidden>
+          <div class="output-head">
+            <h2>结果</h2>
+            <span id="result-meta" class="result-meta"></span>
+          </div>
+          <div id="result" tabindex="-1"></div>
+        </section>
+      </article>
+    </div>
+  </section>
+
+  <p id="status" role="status" aria-live="polite"></p>
+</main>
+</body>
+</html>
