@@ -94,6 +94,26 @@ def run(root, resources):
                     observed_second_pose.append(pose)
                 assert pose==observed_second_pose[0]
                 return team
+            # Peers resolve a gather tool by WeaponConfigure template. Its private
+            # instance is still needed to distinguish two copies with different wear.
+            with realm.lock,db.conn:
+                tool = make_item(1001000,1,pid)
+                instance = tool.main_item.weapon.instance_id
+                assert instance != 1001000
+                db.set_item_detail(pid,tool.SerializeToString(),instance_id=instance)
+            act(owner,"CharacterGatherWeaponUpdate",character_id=cid,weapon_id=instance)
+            assert changed().char1.gather_weapon == 1001000
+            with realm.lock:
+                saved = pb.Character.FromString(db.get_characters(pid,cid)[0])
+                assert saved.gather_weapon == instance
+            late_role = users.create_profile("GatherSnapshot")
+            late,_,_ = login(realm.port,users.issue_ticket(*late_role))
+            clients.enter_context(late)
+            _,snapshot = join_after_intro(late)
+            seen = next(p for p in snapshot.data.players if p.player_id == pid)
+            assert seen.team.char1.gather_weapon == 1001000
+            act(owner,"CharacterGatherWeaponUpdate",character_id=cid,weapon_id=0)
+            assert changed().char1.gather_weapon == 0
             act(owner,"CharacterEquipUpdate",char_id=second,equipment_preset=pb.EquipmentPreset(weapon=spare))
             changed()
             act(owner,"CharacterEquipUpdate",char_id=cid,equipment_preset=pb.EquipmentPreset(posters=[pb.PosterInfo(poster_id=poster)]))

@@ -19,6 +19,7 @@ from concurrent.futures import ThreadPoolExecutor
 from config import Config
 from utils.res_loader import res
 from utils.achievement_schema import repair_achievement_schema
+from utils.inventory_index import setup as setup_inventory_index
 from proto.net_pb2 import (
     Character,
     EEquipType,
@@ -92,8 +93,18 @@ def init():
         conn.execute("PRAGMA synchronous = OFF;")
         conn.commit()
     else:
+        raw_cache_kib = os.environ.get("OF_GAME_DB_CACHE_KIB", "32768")
+        try:
+            cache_kib = int(raw_cache_kib)
+        except ValueError:
+            raise ValueError("OF_GAME_DB_CACHE_KIB must be an integer between 1 and 2147483647 KiB") from None
+        if not 1 <= cache_kib <= 2147483647:
+            raise ValueError("OF_GAME_DB_CACHE_KIB must be an integer between 1 and 2147483647 KiB")
         conn = sqlite3.connect(Config.DB_PATH, check_same_thread=False)
         conn.execute("PRAGMA journal_mode = WAL;")
+        # A successful gameplay receipt acknowledges a durable commit on this file.
+        conn.execute("PRAGMA synchronous = FULL;")
+        conn.execute(f"PRAGMA main.cache_size = -{cache_kib}")
         conn.commit()
 
     db = db_warp(conn)
@@ -342,7 +353,33 @@ def init():
     """
     )
     repair_achievement_schema(conn)
+    setup_inventory_index(conn)
     conn.execute("PRAGMA foreign_keys=ON")
+
+
+_achievement_seed = None
+
+
+def _seed_achievements(player_id):
+    global _achievement_seed
+    source = res["Achieve"]["achieve"]["datas"]
+    if _achievement_seed is None or _achievement_seed[0] is not source:
+        # Each group uses one shared player parameter and two per achievement.
+        # Keep the resource order, including duplicate IDs, for replacement and insert triggers.
+        groups = []
+        for offset in range(0, len(source), 256):
+            values = []
+            for row in source[offset:offset + 256]:
+                aid = row.get("i_d")
+                if aid:
+                    values.extend((aid, Achieve(achieve_id=aid).SerializeToString()))
+            if values:
+                params = ",".join(["(?1,?,?)"] * (len(values) // 2))
+                sql = "INSERT OR REPLACE INTO achieve(player_id,achieve_id,achieve_blob) VALUES " + params
+                groups.append((sql, tuple(values)))
+        _achievement_seed = source, groups
+    for sql, values in _achievement_seed[1]:
+        db.execute(sql, (player_id, *values))
 
 
 def init_player(player_id):
@@ -397,11 +434,7 @@ def init_player(player_id):
         )
 
     # 初始化 Achieve
-    for achieve in res["Achieve"]["achieve"]["datas"]:
-        if achieve.get("i_d", 0):
-            tmp = Achieve()
-            tmp.achieve_id = achieve["i_d"]
-            set_achieve(player_id, achieve["i_d"], tmp.SerializeToString())
+    _seed_achievements(player_id)
 
     # 跳过任务
     if Config.SKIP_QUESTS:

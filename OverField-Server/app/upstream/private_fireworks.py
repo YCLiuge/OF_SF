@@ -32,14 +32,14 @@ def window(instant,raw):
     return None
 
 
-def show(session,instant):
+def show(session,instant,raw=private_events.UNREAD_SETTINGS):
     if (session.scene_id!=HOME or session.dungeon[0] or getattr(session,"mp_room_team",0)
             or not is_public(session.realm_rules,session.channel_id)):
         return None
     hour=show_hour()
     if instant.hour!=hour or instant.minute>=10:
         return None
-    return schedule(instant,private_events.raw_settings())
+    return schedule(instant,private_events.raw_settings() if raw is private_events.UNREAD_SETTINGS else raw)
 
 
 def show_hour():
@@ -71,9 +71,9 @@ def scene_seconds(session,normal,instant=None):
     return normal
 
 
-def update(session,scene=None):
+def update(session,scene=None,*,raw=private_events.UNREAD_SETTINGS):
     instant=shop.now()
-    entry=show(session,instant)
+    entry=show(session,instant,raw)
     current=(session.channel_id,entry.fireworks_start_time,entry.fireworks_duration_time) if entry else None
     previous=getattr(session,"fireworks_show",None)
     session.fireworks_show=current

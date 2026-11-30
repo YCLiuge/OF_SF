@@ -7,6 +7,7 @@ import struct
 
 
 MAX_IMAGE = 2 * 1024 * 1024
+MAX_PIXELS = 4096 * 4096
 PUBLIC = "/private/photos/"
 NATIVE = "/private-game/photos/"
 PHOTO_PATH = re.compile(r"(?:thumb/)?([1-9][0-9]{0,18})\Z")
@@ -45,7 +46,7 @@ def dimensions(data):
         elif kind not in (b"ALPH", b"ICCP", b"XMP ", b"EXIF"):
             raise ValueError("Unexpected photo chunk")
     if (position != len(data) or not shape or canvas and canvas != shape
-            or any(not 1 <= n <= 4096 for n in shape)):
+            or not all(shape) or shape[0] * shape[1] > MAX_PIXELS):
         raise ValueError("Invalid photo dimensions")
     return shape
 

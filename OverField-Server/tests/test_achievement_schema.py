@@ -4,10 +4,41 @@ from contextlib import closing
 import sqlite3
 from pathlib import Path
 import tempfile
+from unittest.mock import patch
 
 from config import Config
 from utils import db
 from utils.achievement_schema import repair_achievement_schema
+
+
+def validate_seed():
+    definitions = [{"i_d": aid} for aid in range(701)] + [{"i_d": 7}, {}]
+    resource = {"Achieve": {"achieve": {"datas": definitions}}}
+    with closing(sqlite3.connect(":memory:")) as conn, patch.object(db, "db", conn), patch.object(db, "res", resource):
+        conn.executescript("""CREATE TABLE achieve(player_id,achieve_id,achieve_blob,PRIMARY KEY(player_id,achieve_id));
+            CREATE TABLE inserted(aid);
+            CREATE TRIGGER record_seed AFTER INSERT ON achieve BEGIN INSERT INTO inserted VALUES(NEW.achieve_id); END;
+            CREATE TRIGGER interrupt_seed BEFORE INSERT ON achieve WHEN NEW.achieve_id=600
+                BEGIN SELECT RAISE(ABORT,'injected failure'); END;""")
+        try:
+            with conn:
+                db._seed_achievements(1)
+        except sqlite3.IntegrityError:
+            pass
+        else:
+            raise AssertionError("Expected the seed transaction to roll back")
+        assert not conn.execute("SELECT 1 FROM achieve").fetchone()
+        assert not conn.execute("SELECT 1 FROM inserted").fetchone()
+        conn.execute("DROP TRIGGER interrupt_seed")
+        with conn:
+            db._seed_achievements(1)
+        assert [r[0] for r in conn.execute("SELECT aid FROM inserted ORDER BY rowid")] == [*range(1, 701), 7]
+        assert all(raw == db.Achieve(achieve_id=aid).SerializeToString()
+                   for aid, raw in conn.execute("SELECT achieve_id,achieve_blob FROM achieve"))
+        resource["Achieve"]["achieve"]["datas"] = [{"i_d": 42}]
+        with conn:
+            db._seed_achievements(2)
+        assert list(conn.execute("SELECT achieve_id FROM achieve WHERE player_id=2")) == [(42,)]
 
 
 def validate():
@@ -73,5 +104,6 @@ if __name__ == "__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--resources")
     parser.parse_args()
+    validate_seed()
     validate()
     print("PASS legacy achievement FK migration, rollback, orphan preservation, custom schema, and fresh game writer.")

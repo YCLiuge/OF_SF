@@ -77,6 +77,19 @@ def scene_beacons(s, data):
         data.m_p_beacons.add().ParseFromString(raw)
 
 
+def scene_beacon_notice(owner, beacon=None):
+    # A populated entry updates a beacon owned by its key. An empty entry
+    # instructs the native scene handler to take it back, including one's own.
+    return pb.SceneMPBeaconNotice(status=pb.StatusCode_OK,
+                                  beacons={owner: beacon if beacon is not None else pb.MPBeacon()})
+
+
+def clear_local_beacon_after_reply(s):
+    notice = scene_beacon_notice(s.player_id)
+    # The pickup callback still refers to the locally carried beacon.
+    s.commit_callbacks.append((s.send, (MsgId.SceneMPBeaconNotice, notice, 0)))
+
+
 def relay_beacon(s, row, beacon, before=None):
     import private_mp_teams as teams
     team = row[0]
@@ -85,9 +98,8 @@ def relay_beacon(s, row, beacon, before=None):
     if before is not None and before != beacon.can_start:
         notice = pb.MPBeaconCanStartNotice(status=pb.StatusCode_OK,team_id=team,can_start=beacon.can_start)
         teams.notify(beacon.members,MsgId.MPBeaconCanStartNotice,notice)
-    notice = pb.SceneMPBeaconNotice(status=pb.StatusCode_OK)
-    # The native scene view discards entries whose key differs from owner_id.
-    notice.beacons[beacon.owner_id].CopyFrom(beacon)
+    visible = None if beacon.status == pb.MPBeaconStatus_UNPLACED else beacon
+    notice = scene_beacon_notice(beacon.owner_id, visible)
     for peer in s.social_rooms.get((beacon.scene_id,beacon.channel_label),()):
         if peer.running:
             peer.send(MsgId.SceneMPBeaconNotice,notice,0)
@@ -138,14 +150,18 @@ def remove_beacon(s,row):
 
 def beacon_action(s,req,rsp):
     import private_mp_teams as teams
+    placing = req.action == pb.MPBeaconAction_PLACE
+    moving = req.action == pb.MPBeaconAction_MOVE
+    retrieving = req.action == pb.MPBeaconAction_RETRIVE
     row,status = teams.leader(s)
-    if not row:return status
+    if not row:
+        if status == pb.StatusCode_MP_NOT_IN_TEAM and (placing or moving or retrieving):
+            clear_local_beacon_after_reply(s)
+        return status
     if in_game(row[0]):return pb.StatusCode_MP_TEAM_GAME_STARTED
     team = rsp.team_id = row[0]
     beacon = beacon_for(team)
     before = bool(beacon and beacon.can_start)
-    placing = req.action == pb.MPBeaconAction_PLACE
-    moving = req.action == pb.MPBeaconAction_MOVE
     picking_up = moving and not req.HasField("position")
     if placing or picking_up:
         if placing and beacon and beacon.status == pb.MPBeaconStatus_PLACED:
@@ -153,9 +169,11 @@ def beacon_action(s,req,rsp):
         if s.scene_id!=9999 or s.dungeon[0]:return pb.StatusCode_NOT_IN_MAIN_CITY
         if beacon is None:
             beacon = pb.MPBeacon(scene_id=s.scene_id,channel_label=s.channel_id)
-    elif not moving and req.action not in (pb.MPBeaconAction_RETRIVE,pb.MPBeaconAction_CALL_IN):
+    elif not moving and not retrieving and req.action != pb.MPBeaconAction_CALL_IN:
         return pb.StatusCode_BAD_REQ
     elif not beacon:
+        if moving or retrieving:
+            clear_local_beacon_after_reply(s)
         return pb.StatusCode_MP_BEACON_NOT_EXIST
     if placing or moving:
         if (s.scene_id,s.channel_id)!=(beacon.scene_id,beacon.channel_label):
@@ -176,7 +194,7 @@ def beacon_action(s,req,rsp):
             if not nearby(s,beacon):return pb.StatusCode_MP_MEMBERS_NOT_AROUND
             beacon.status = pb.MPBeaconStatus_PLACED
         beacon.members.clear()
-    elif req.action == pb.MPBeaconAction_RETRIVE:
+    elif retrieving:
         remove_beacon(s,row)
         beacon.status,beacon.can_start = pb.MPBeaconStatus_UNPLACED,False
         rsp.beacon.CopyFrom(beacon)
@@ -624,3 +642,12 @@ def scene_departed(s,previous):
             populate(row,beacon)
             write_beacon(team,beacon)
             relay_beacon(s,row,beacon,before)
+
+
+def disconnected(s, previous):
+    team, state = round_members(s)
+    if state and not state["start"]:
+        # A player who drops while loading cannot complete this ready barrier.
+        close(s, team)
+    elif previous is not None:
+        scene_departed(s, previous)

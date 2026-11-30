@@ -23,6 +23,22 @@ def load(pid, key, kind):
     return None
 
 
+def selected_tool_instance(player, character_id):
+    rows = db.get_characters(player, character_id) if character_id else ()
+    return pb.Character.FromString(rows[0]).gather_weapon if rows else 0
+
+
+def scene_gather_template(player, instance):
+    if not instance:
+        return 0
+    item = load(player, instance, "weapon")
+    # Early saves may still refer directly to a starter tool's template.
+    template = item.main_item.weapon.weapon_id if item else instance
+    if _table("Weapon", "weapon").get(template, {}).get("new_weapon_system_type") == 6:
+        return template
+    return 0
+
+
 def save(session, changed, costs=None):
     notice = pb.PackNotice(status=pb.StatusCode_OK)
     for key, item in (costs or {}).items():

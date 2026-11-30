@@ -9,7 +9,8 @@ from google.protobuf.message import DecodeError
 import photo_media
 import realm_plaza
 from private_appearance import WEAR_SLOTS, publish
-from private_chat_text import chat_text
+from private_chat_text import message_text
+from player_photo_fields import photo_caption
 from utils.res_loader import res
 from private_gameplay_transaction import Rejected, run
 from private_outfit_dye import outfit, store_outfit, worn
@@ -66,14 +67,14 @@ def quota(player):
 
 
 def clean(session, value, size):
-    result = chat_text(value)
-    if result is None or len(result.encode("utf-16-le")) // 2 > size or not session.chat_guard.allows(result):
+    result = message_text(value, session.chat_guard)
+    if result is None or len(result.encode("utf-16-le")) // 2 > size:
         raise Rejected(pb.StatusCode_BAD_REQ)
     return result
 
 
 def text_fields(s, r):
-    title = clean(s,r.title,limit("Title_Length"))
+    title = photo_caption(r.title, limit("Title_Length"), s.chat_guard)
     if not title:
         raise Rejected(pb.StatusCode_BAD_REQ)
     return (title,clean(s,r.tag1,limit("Label_Length")),
@@ -115,6 +116,11 @@ def detail_for(player, code):
     data = pb.PhotoDetailInfo.FromString(row[0])
     (data.code,data.activity_id,data.title,data.tag1,data.tag2,data.tag3,data.likes_total,
      data.favorite_total,data.dye_download_total) = row[1:10]
+    data.title = photo_caption(data.title, limit("Title_Length")) or data.title
+    if not data.badge:
+        # Older releases saved an uninitialized session field in every published snapshot.
+        row_badge = db.conn.execute("SELECT team_leader_badge FROM players WHERE player_id=?", (data.player_id,)).fetchone()
+        data.badge = row_badge[0] if row_badge and row_badge[0] else 5000
     data.likes_status, data.favorite_status = bool(row[10]), bool(row[11])
     return data
 
@@ -131,9 +137,9 @@ def detail(session, req, rsp):
 def snapshot(s, req, posted):
     make_ScenePlayer(s)
     body = s.scene_player.team.char1
-    head, = db.get_players_info(s.player_id, "head")
+    head, badge = db.get_players_info(s.player_id, "head,team_leader_badge")
     result = pb.PhotoDetailInfo(player_id=s.player_id,player_label=s.player_id,player_name=s.player_name,
-        head=head,badge=s.badge_id,upload_time=posted//1000,character_id=body.char_id,
+        head=head,badge=badge or 5000,upload_time=posted//1000,character_id=body.char_id,
         weapon_id=body.weapon_id,status=pb.AuditStatus_SUCCESS)
     if req.HasField("camera_param"):
         result.camera_param.CopyFrom(req.camera_param)
@@ -301,7 +307,7 @@ def search(s, req, rsp):
     for code,owner,activity,title,likes,liked,blob in db.conn.execute(sql,(*params,end-start,start)):
         summary = pb.PhotoDetailInfo.FromString(blob)
         result.add(code=code,player_id=owner,player_label=owner,player_name=summary.player_name,head=summary.head,
-                   activity_id=activity,title=title,likes_total=likes,likes_status=bool(liked),status=pb.AuditStatus_SUCCESS)
+                   activity_id=activity,title=photo_caption(title, limit("Title_Length")) or title,likes_total=likes,likes_status=bool(liked),status=pb.AuditStatus_SUCCESS)
     rsp.end_index = end
     return pb.StatusCode_OK
 

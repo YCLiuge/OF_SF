@@ -1,4 +1,6 @@
-"""Player-scoped in-game preferences. Called inside the realm gameplay transaction."""
+"""Player-scoped in-game preferences with committed reads and transactional updates."""
+import sqlite3
+
 from utils import db
 
 MAX_KEYS = 1024
@@ -17,20 +19,33 @@ def _ensure_table():
     """)
 
 
-def get_value(player_id, key):
+def _execute(statement, params, reader=None):
+    if reader is not None:
+        return reader.execute(statement, params)
+    try:
+        return db.conn.execute(statement, params)
+    except sqlite3.OperationalError as exc:
+        if str(exc) != "no such table: private_archive":
+            raise
+        # Older saves create this table on first use. A rolled-back creation
+        # or an externally restored database takes the same path on the next call.
+        _ensure_table()
+        return db.conn.execute(statement, params)
+
+
+def get_value(player_id, key, reader=None):
     if len(key.encode("utf-8")) > MAX_KEY_BYTES:
         raise ValueError("Archive key too long")
-    _ensure_table()
-    row = db.conn.execute(
-        "SELECT value FROM private_archive WHERE player_id = ? AND key = ?", (player_id, key)
-    ).fetchone()
-    if row is not None:
-        return row[0]
-    # Earlier community builds used the same role's player_kv archive namespace.
-    old = db.conn.execute("SELECT v FROM player_kv WHERE player_id=? AND ns='archive' AND k=?",
-                          (player_id, key)).fetchone()
-    if old:
-        value = old[0]
+    # Both formats are read from one SQLite snapshot. An empty modern value
+    # overrides a legacy entry, and only the legacy format accepts UTF-8 blobs.
+    current, value = _execute("""
+        SELECT a.value, CASE WHEN a.value IS NULL THEN
+            (SELECT v FROM player_kv WHERE player_id=?1 AND ns='archive' AND k=?2) END
+        FROM (SELECT 1) LEFT JOIN private_archive a ON a.player_id=?1 AND a.key=?2
+        """, (player_id, key), reader).fetchone()
+    if current is not None:
+        return current
+    if value is not None:
         if isinstance(value, bytes) and len(value) <= MAX_VALUE_BYTES:
             try:
                 value = value.decode("utf-8")
@@ -44,8 +59,7 @@ def get_value(player_id, key):
 def set_value(player_id, key, value):
     if len(key.encode("utf-8")) > MAX_KEY_BYTES or len(value.encode("utf-8")) > MAX_VALUE_BYTES:
         raise ValueError("Archive key or value too long")
-    _ensure_table()
-    changed = db.conn.execute(
+    changed = _execute(
         "UPDATE private_archive SET value = ? WHERE player_id = ? AND key = ?", (value, player_id, key)
     ).rowcount
     if changed:

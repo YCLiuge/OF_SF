@@ -29,6 +29,9 @@ def maximum(owner):
 
 def setup():
     conn = db.conn
+    # Initial grants and public placement limits look up an owner across channels.
+    conn.execute("CREATE INDEX IF NOT EXISTS furniture_owner_scene_channel "
+                 "ON furnitures(player_id,scene_id,channel_id,furniture_id)")
     conn.create_function("private_home_item", 1, lambda raw:
                          pb.FurnitureDetailsInfo.FromString(raw).furniture_item_id, deterministic=True)
     conn.create_function("private_home_weight", 1, points, deterministic=True)

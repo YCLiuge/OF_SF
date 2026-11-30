@@ -1,17 +1,23 @@
 """Original seven-day newcomer tasks, real outfit/potion actions, tier claims and date gates."""
 import argparse
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from local_game_service import LocalGameService, pb
 from local_identity import LocalIdentity
+import private_newcomer as newcomer
+from private_gacha import setup as setup_gacha
 from private_shop import CN, balance
+from realm_database import open_game_database
 from realm_events import NEWCOMER, available, configure
 from test_game_realm import login
 from test_native_events import DAILY, GOAL, rpc, toggled
-from utils import db
+from utils import db, res_loader
 from utils.pb_create import make_item
 
 
@@ -102,8 +108,82 @@ def run(root, resources):
     print("PASS native newcomer 7 days, 70 tasks, 7 tiers, verified outfit and potion actions, age gates, unsupported goals uncredited, saved receipts and role isolation.")
 
 
+def check_progress_sources(root, resources):
+    res_loader.init(resources)
+    open_game_database(LocalIdentity(root / "identity.sqlite3"), root)
+    try:
+        setup_gacha()
+        messages = []
+        pid = 1
+        session = SimpleNamespace(player_id=pid, active_event_ids={newcomer.NEWCOMER},
+                                  send=lambda kind, msg, packet: messages.append(msg))
+        now = datetime(2026, 11, 28, 12, tzinfo=CN)
+
+        def tick():
+            session.newcomer_checked = float("-inf")
+            messages.clear()
+            newcomer.heartbeat(session, now)
+            return session.newcomer_counts
+
+        def saved(key):
+            raw = db.get_achieve(pid, key)
+            return pb.Achieve.FromString(raw).count if raw else 0
+
+        with db.conn:
+            db.conn.execute("INSERT INTO players(player_id,player_name) VALUES(1,'progress')")
+            db.set_players_info(pid, "team", [])
+        path = next(name for _, database, name in db.conn.execute("PRAGMA database_list") if database == "main")
+        with closing(sqlite3.connect(path)) as writer:
+            assert tick()[80100302] == 0
+            assert tick() is session.newcomer_snapshot.counts and not messages
+            stable = session.newcomer_snapshot
+            with writer:
+                writer.execute("INSERT INTO players(player_id,player_name) VALUES(2,'other')")
+                writer.execute("INSERT INTO gacha_record(player_id,gacha_id,item_id,gacha_time) VALUES(2,1,1,0)")
+            assert tick() is stable.counts and not messages
+            for count in (2, 1):
+                raw = pb.Achieve(achieve_id=80100302, count=count).SerializeToString()
+                with writer:
+                    writer.execute("INSERT OR REPLACE INTO achieve VALUES(?,?,?)", (pid, 80100302, raw))
+                assert tick()[80100302] == count
+                assert [(a.achieve_id, a.count) for m in messages for a in m.achieves] == [(80100302, count)]
+
+            # All derived sources must remain observable even with unchanged achievement rows.
+            actor = pb.Character(character_id=101001, level=30, star=3)
+            quest = pb.Quest(quest_id=101097, status=pb.QuestStatus_Finish)
+            with writer:
+                writer.execute("INSERT INTO characters VALUES(?,?,?)", (pid, actor.character_id, actor.SerializeToString()))
+                writer.execute("INSERT INTO quests VALUES(?,?,?)", (pid, quest.quest_id, quest.SerializeToString()))
+                writer.execute("INSERT INTO gacha_record(player_id,gacha_id,item_id,gacha_time) VALUES(1,1,1,0)")
+                writer.execute("INSERT INTO player_kv VALUES(1,'life_book',?,2)", (f"{pb.LIFE_TYPE_Handicraft}:17",))
+            with db.conn:
+                db.set_players_info(pid, "team", [101001, 101002])
+            expected = {80100301: 1, 80100703: 1, 80100305: 1, 80100203: 1, 80100706: 2, 80100104: 2}
+            db.conn.execute("BEGIN")
+            first = tick()
+            assert all(first[k] == v and saved(k) == v for k, v in expected.items())
+            db.conn.rollback()
+            assert all(saved(k) == 0 for k in expected)
+            with db.conn:
+                retry = tick()
+                assert all(retry[k] == v and saved(k) == v for k, v in expected.items())
+            assert tick() is session.newcomer_snapshot.counts and not messages
+
+            # A large imported character with an unknown length-delimited protobuf field stays readable.
+            large = actor.SerializeToString() + b"\xfa\x7f\x80\x80\x01" + bytes(16384)
+            with writer:
+                writer.execute("UPDATE characters SET character_blob=? WHERE player_id=?", (large, pid))
+            assert tick() == retry and session.newcomer_snapshot is None
+    finally:
+        db.exit()
+    print("PASS exact newcomer sources, external reductions, role and quest changes, rolled-back progress and large saves.")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--resources", required=True, type=Path)
+    resources = parser.parse_args().resources
     with TemporaryDirectory() as tmp:
-        run(Path(tmp), parser.parse_args().resources)
+        run(Path(tmp), resources)
+    with TemporaryDirectory() as tmp:
+        check_progress_sources(Path(tmp), resources)

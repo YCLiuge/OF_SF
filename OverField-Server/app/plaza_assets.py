@@ -20,6 +20,30 @@ SHEETS_EVENING = {"BlessingTree":(11267716,19948), "Scene":(10083472,21245), "Ac
                   "ActivityFashionShow":(719004,186)}
 KNOWN_BUNDLES = {STOCK_BUNDLE:(SHEETS,b"39ae3d4a",0xb04965e4), NOVEMBER_BUNDLE:(SHEETS_NOVEMBER,b"af6e22c5",0xbad7850d),
                  EVENING_BUNDLE:(SHEETS_EVENING,b"cd728b48",0x41ded439)}
+# These stock UI TextAssets were verified against both content digests.
+ITEM_ICON_SHEETS = {STOCK_BUNDLE: (5437228, 1140537), EVENING_BUNDLE: (5511884, 1144065)}
+# Dungeon and Abyss TextAssets in each verified national PC package.
+ABYSS_SHEETS = {
+    STOCK_BUNDLE: ((7668024, 50396), (8056280, 18080)),
+    EVENING_BUNDLE: ((7750832, 50396), (8139136, 18080)),
+}
+_GIFT = b"Texture/Item/Item/Libao/"
+_CHEST = b"Texture/Item/Item/item_baoxiang_03"
+_NOSE = b"Texture/Item/Facejewelry/Fashion_31"
+_PET = b"Texture/Item/Pet/Item/"
+ITEM_ICONS = {
+    key: ((_GIFT + f"{'item' if key == 6023110 else 'Item'}_libao_{key}".encode(), _GIFT, _GIFT),
+          (_CHEST, _CHEST, _GIFT))
+    for key in (6021000, 6021010, 6021020, 6021030, 6023110)
+}
+ITEM_ICONS.update({
+    4200314: ((b"Texture/Item/Jewelry/Fashion_31", b"Texture/Item/Jewelry/",
+               b"Texture/Item/Jewelry/xiangqing_Fashion_31"),
+              (_NOSE, b"Texture/Item/Jewelry/", _NOSE)),
+    200100000: ((_PET + b"Icon_BackpackExpansion", _PET, _PET),
+                (b"Texture/Icon/icon_beibaorongliang_01", _PET, _PET)),
+})
+
 # The 11/25 table rescheduled rows 45–58. Each replacement refers to the identical prefab path.
 NOVEMBER_THEME_ROWS={45:22,46:23,47:20,49:21,50:4,51:5,52:6,53:7,54:8,55:9,56:10,57:11,58:23}
 OFF_START, OFF_END = "2000-01-01 00:00:00", "2000-01-01 00:00:01"
@@ -83,6 +107,115 @@ def _fields(data, pos, end):
             raise ValueError("Unsupported field in the selected native config row")
 
 
+
+def _field_prefix(field, size):
+    prefix = bytearray((field << 3 | 2,))
+    while size >= 128:
+        prefix.append((size & 127) | 128)
+        size >>= 7
+    prefix.append(size)
+    return prefix
+
+
+def _replace_field(data, field, begin, end, payload):
+    before = _field_prefix(field, end - begin)
+    start = begin - len(before)
+    if data[start:begin] != before:
+        raise ValueError("Unexpected native icon field prefix")
+    data[start:end] = _field_prefix(field, len(payload)) + payload
+
+
+def _edit_icons(node, offset, size):
+    if struct.unpack_from("<I", node, offset-4)[0] != size:
+        raise ValueError("Unexpected UI TextAsset length")
+    sheet = bytearray(node[offset:offset+size])
+    group_begin, group_end = next((a,b) for field,a,b in _fields(sheet,0,len(sheet)) if field == 1)
+    group = bytearray(sheet[group_begin:group_end])
+    seen = set()
+    # Reverse traversal keeps the original offsets valid as individual rows resize.
+    for field, left, right in reversed(list(_fields(group,0,len(group)))):
+        if field != 1 or right is None:
+            continue
+        row = bytearray(group[left:right])
+        ident = next(_fields(row,0,len(row)))
+        if ident[0] != 1 or ident[2] is not None or ident[1] not in ITEM_ICONS:
+            continue
+        item = ident[1]
+        if item in seen:
+            raise ValueError("Duplicate native icon row")
+        seen.add(item)
+        expected, replacements = ITEM_ICONS[item]
+        slots = [(a,b) for number,a,b in _fields(row,0,len(row)) if number == 2]
+        if tuple(row[a:b] for a,b in slots) != expected:
+            raise ValueError("Unexpected stock icon paths")
+        for (a,b), path in reversed(list(zip(slots,replacements))):
+            if row[a:b] != path:
+                _replace_field(row,2,a,b,path)
+        _replace_field(group,1,left,right,row)
+    if seen != ITEM_ICONS.keys():
+        raise ValueError("Missing native icon row")
+    _replace_field(sheet,1,group_begin,group_end,group)
+    if len(sheet) != size:
+        raise ValueError("Item icon changes must preserve the Unity TextAsset size")
+    node[offset:offset+size] = sheet
+
+
+def _open_rotating_abyss(node, dungeon_sheet, abyss_sheet):
+    def groups(sheet):
+        offset, size = sheet
+        if struct.unpack_from("<I", node, offset - 4)[0] != size:
+            raise ValueError("Unexpected Abyss or Dungeon TextAsset length")
+        return {field: (a, b) for field, a, b in _fields(node, offset, offset + size)}
+
+    def rows(group):
+        return ((a, b) for field, a, b in _fields(node, *group) if field == 1)
+
+    def clear_id(begin, end, value):
+        # Keep Unity's serialized object offsets. Protobuf varints have variable width.
+        decoded, stop = _varint(node, begin)
+        if decoded != value or stop != end:
+            raise ValueError("Unexpected Abyss prerequisite encoding")
+        node[begin:end] = b"\x80" * (end - begin - 1) + b"\x00"
+
+    abyss = groups(abyss_sheet)
+    rotating_groups = set()
+    for left, right in rows(abyss[1]):
+        season = {field: value for field, value, _ in _fields(node, left, right)}
+        if 2 not in season or 3 not in season:
+            continue
+        rotating_groups.add(season[4])
+        if season.get(7):
+            # unlock_dungeon_i_d is the final (seventh) field of AbyssSeasonConfigure.
+            width = (season[7].bit_length() + 6) // 7
+            if node[right - width - 1] != 7 << 3:
+                raise ValueError("Unexpected Abyss season prerequisite")
+            clear_id(right - width, right, season[7])
+
+    rotating_stages = set()
+    for left, right in rows(abyss[2]):
+        for field, a, b in _fields(node, left, right):
+            if field == 1 and a not in rotating_groups:
+                break
+            if field == 2:
+                rotating_stages.add(next(value for n, value, _ in _fields(node, a, b) if n == 3))
+
+    seen = set()
+    for left, right in rows(groups(dungeon_sheet)[1]):
+        tag, pos = _varint(node, left)
+        dungeon_id, pos = _varint(node, pos)
+        if tag != 8 or dungeon_id not in rotating_stages:
+            continue
+        seen.add(dungeon_id)
+        tag, pos = _varint(node, pos)
+        if tag == 2 << 3:
+            previous, end = _varint(node, pos)
+            if previous not in rotating_stages:
+                raise ValueError("Unexpected rotating area prerequisite")
+            clear_id(pos, end, previous)
+    if not rotating_stages or seen != rotating_stages:
+        raise ValueError("Rotating Abyss areas missing from Dungeon TextAsset")
+
+
 def edit_dates(node, sheets, sheet, group, start_field, rows):
     offset, size = sheets[sheet]
     if struct.unpack_from("<I", node, offset-4)[0] != size:
@@ -124,7 +257,8 @@ def _stage_dates(node, config, sheets):
 
 
 def updated_bundle(blob, config):
-    layout = KNOWN_BUNDLES.get(hashlib.md5(blob).hexdigest())
+    digest = hashlib.md5(blob).hexdigest()
+    layout = KNOWN_BUNDLES.get(digest)
     if layout is None:
         raise ValueError("Unexpected national config bundle")
     header = blob.index(b"\0",blob.index(b"\0",12)+1)+1
@@ -147,6 +281,10 @@ def updated_bundle(blob, config):
     if cursor != len(blob):
         raise ValueError("Invalid UnityFS data end")
     original = bytes(node)
+    if digest in ABYSS_SHEETS:
+        _open_rotating_abyss(node, *ABYSS_SHEETS[digest])
+    if digest in ITEM_ICON_SHEETS:
+        _edit_icons(node, *ITEM_ICON_SHEETS[digest])
     if "theme" in config:
         _stage_dates(node, config, layout[0])
     if config.get("blessings"):

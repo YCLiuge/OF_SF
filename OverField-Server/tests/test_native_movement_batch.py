@@ -8,6 +8,7 @@ import sqlite3
 import struct
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
 import time
 from types import SimpleNamespace
 from unittest import TestCase
@@ -47,6 +48,42 @@ def fence(sock, removals=None):
         if head.msg_id == MsgId.ServerSceneSyncDataNotice:
             for player in pb.ServerSceneSyncDataNotice.FromString(body).data:
                 actions.extend((player.player_id, act.action_type) for act in player.server_data)
+
+
+def check_periodic_checkpoint(host, actor, observer, uid, stored):
+    def expect_movement(x):
+        for sock in (actor, observer):
+            notice = next_msg(sock, MsgId.PlayerSceneSyncDataNotice, pb.PlayerSceneSyncDataNotice)
+            record, = notice.data
+            assert record.player_id == uid and record.data[0].char_recorder_data_lst[0].pos.x == x
+
+    for fail, start in ((False, 71), (True, 81)):
+        writing, resume = Event(), Event()
+        def pause():
+            writing.set()
+            assert resume.wait(5)
+            return int(fail)
+
+        movement(actor, pos=start)
+        expect_movement(start)
+        previous = stored(uid)
+        with host.lock:
+            db.conn.create_function("pause_checkpoint", 0, pause)
+            db.conn.execute("""CREATE TEMP TRIGGER pause_pose BEFORE INSERT ON private_poses
+                WHEN pause_checkpoint() BEGIN SELECT RAISE(ABORT,'checkpoint test'); END""")
+            host.next_pose_flush = 0
+        try:
+            assert writing.wait(5)
+            movement(actor, pos=start+1)
+            expect_movement(start+1)
+            assert stored(uid) == previous
+        finally:
+            resume.set()
+        with host.lock:
+            db.conn.execute("DROP TRIGGER pause_pose")
+            assert stored(uid) == (previous if fail else (start, 82))
+            host._flush_poses()
+        assert stored(uid) == (start+1, 82)
 
 
 def check_fanout():
@@ -172,6 +209,7 @@ def run(root, resources):
             with host.lock:
                 live.pos.x, live.rot.y = 40, 82
 
+            check_periodic_checkpoint(host, a, b, uid, stored)
             movement(a, pos=41)
             switch(a, 2)
             assert stored(uid) == (41, 82)

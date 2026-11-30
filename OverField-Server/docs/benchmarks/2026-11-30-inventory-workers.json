@@ -1,0 +1,2418 @@
+{
+  "title": "《开放空间》同一原生 TCP 区服的背包分页读进程实测",
+  "date_local": "2026-11-30",
+  "timezone": "Asia/Tokyo",
+  "environment": {
+    "os": "Windows-11-10.0.22631-SP0",
+    "cpu": "Intel Core i9-13900H",
+    "logical_cpus": 20,
+    "physical_memory_bytes": 16788230144,
+    "python": "3.12.13 | packaged by Anaconda, Inc. | (main, Jul  9 2026, 14:26:47) [MSC v.1942 64 bit (AMD64)]",
+    "sqlite": "3.50.4",
+    "topology": "One Windows host. A native TCP realm server and a separate client harness use loopback. Optional worker subprocesses read the same WAL database. Timing is from the client."
+  },
+  "snapshot_hash_definition": "SHA-256 of the concatenation, in lexicographic POSIX relative-path order, of each UTF-8 path under app ending in .py, a NUL, its lowercase ASCII SHA-256 file hash, and LF. Hashes cover exact bytes including line endings.",
+  "snapshots": {
+    "previous_release_route": {
+      "app_python_files": 501,
+      "app_tree_sha256": "293dab4f6c9950471ea370a7980af0206676b7ebf4b18dfe40c7a3882fc136f5",
+      "file_sha256": {
+        "local_game_service.py": "a89444fc3be5acd88e8ead182db75e3f4f9bb1c5247b86c762482f6bab48d557",
+        "inventory_read_workers.py": null,
+        "realm_database.py": "96fe30a1e1abb3abf5c5ae882cc581bd11100a562173b96d3a4e24a24511aad7",
+        "upstream/private_inventory.py": "68ee0885907658f0ed38fee762bd0c03b8dac27f279877093a8d1f711bb2171c",
+        "upstream/utils/inventory_index.py": "c129d19d6931241309d3e7cad045f53d682b49de2f30a53092f0adb288a266ad"
+      }
+    },
+    "worker_before_backoff": {
+      "app_python_files": 502,
+      "app_tree_sha256": "075d0116e6c2c5cbf65ca445bc86ff61efb970d5d505a21e90fd76e3971b750e",
+      "file_sha256": {
+        "local_game_service.py": "bb5c1762c7b65d5ead35d6a6bce799993951a9f250a4f8452bf616de1fcb0e87",
+        "inventory_read_workers.py": "f112df97d17b32da7552df115fbccde288889532a0e5acc6329e2ccdf0a1d1aa",
+        "realm_database.py": "96fe30a1e1abb3abf5c5ae882cc581bd11100a562173b96d3a4e24a24511aad7",
+        "upstream/private_inventory.py": "10098ac2f2ba6ca7f8a6714d672eeac155573730c0b6d8effca50aaad8e03ee7",
+        "upstream/utils/inventory_index.py": "0eb4ffc8587db0d34b672adcfba1cca9dbd3aeeea332128f0021decbfe22f64c"
+      }
+    },
+    "worker_with_50ms_backoff": {
+      "app_python_files": 502,
+      "app_tree_sha256": "729ffdd73ae6a9f27ff6cc53eec368a721e8591945b125a833f55d9cf6683cfc",
+      "file_sha256": {
+        "local_game_service.py": "4e52655c9ba8d2b4b02bcc0919dd5afc224183f0eda69be58090cec3f8209329",
+        "inventory_read_workers.py": "d26ac98b7d3b4358b5de7e452c4327a9ed48d2de5a1feeef621d97369b964207",
+        "realm_database.py": "96fe30a1e1abb3abf5c5ae882cc581bd11100a562173b96d3a4e24a24511aad7",
+        "upstream/private_inventory.py": "10098ac2f2ba6ca7f8a6714d672eeac155573730c0b6d8effca50aaad8e03ee7",
+        "upstream/utils/inventory_index.py": "0eb4ffc8587db0d34b672adcfba1cca9dbd3aeeea332128f0021decbfe22f64c"
+      }
+    }
+  },
+  "protocol_and_reproduction": {
+    "realm_setup": "Use an isolated temporary realm per run. Start LocalGameService on a random TCP port. Create eight local identities in a fresh state directory, issue native tickets, perform test_game_realm.login and join_after_intro for each. Close the first realm, keep starter gear, seed items, and copy this same seed to each measured realm. Each measured client logs in and joins the public plaza. Enable TCP_NODELAY and complete a native ping fence on every socket.",
+    "worker_setting": "Set OF_INVENTORY_READ_WORKERS in the server environment to 0, 2 or 4. Include app, app/upstream, vendor/common, vendor/win64 and the same resources. Check read-only worker ready state and successful published replies in a separate diagnostic run.",
+    "data": "For each of 8 accounts create 5200 protobuf ItemDetail records, 1300 per kind in repeating order weapon, armor, poster, pet. For role i (0-based) and item sequence n (0..5199), items_s.instance_id = 20000000 + 10000*i + n. Select template in collection order from each corresponding resources/data/<Kind>.json at (n//4) modulo template count. Set main_item.item_id and submessage instance_id, item_id and level 1+n%7 where defined. Preserve starter equipment. Fetch expected values from authoritative items_s ordered by instance_id and compute filtered totals and windows independent of the index.",
+    "wire_checks": "Before timing check all eight roles, four kinds, weapon/armor template-system filters 0/1/2/99, bounded windows (0,20),(23,43), empty window (20,20), reversed (45,30), unbounded end (0,0), and out-of-range start (9000,0). Then check an external committed edit, the prior state of a 256-row page during another connection’s uncommitted write and the new state immediately after commit. Total 483 asserted compatibility cases per run, then warm one bounded 256-row weapon page per player.",
+    "operations": "Native GetWeaponReq, GetArmorReq, GetPosterReq, GetPetReq with explicit end. For read-only role i on operation n, kind rotates as (n+i)%4. start=(23*n)%(available-width+1). In width=20 weapon/armor attempt filter (1,2,0)[n%3] and revert to 0 if fewer than 20 match. Width=256 uses 0 filter. Pure phase has eight readers. In mixed phase four read, two alternate native LockEquipReq on their own first seeded weapon and read its exact state in a full-width immediately following page, and two issue PlayerSceneRecordReq with unique positions. Each mixed operation sequence returns writers to their starting state.",
+    "measurement": "Closed loop, one outstanding native operation per player. Prebuild request frames and expected responses. Start eight client threads and release a nine-party barrier. Time from immediately before release to the last finished client call. For each call use perf_counter_ns before sendall and after receiving, validating and matching the wire reply or sender movement echo. Every expected page is compared byte for byte; decode and count broadcasts during reads. Native Ping fences, complete fan-out comparison, PackNotice counts and final durable equipment checks follow outside the timed window. Throughput counts all completed operations. P95/P99 use nearest rank per run; report medians of per-run values. Client and server share host CPU. Uninstrumented phase timings exclude independent route-count runs.",
+    "initial_grid": "192 requests per connection per phase. Run pure20, mixed20, pure256, mixed256 in that order. Each phase has 1536 operations. Mixed phases contain 960 pages, 192 real gear writes, 384 moves and require 3072 distinct movement deliveries. Ordering of every mode appears in raw_runs.",
+    "final_grid": "384 requests per connection per phase, pure256 then mixed256. Each phase has 3072 operations. Mixed has 1920 pages, 384 equipment writes, 768 moves, and requires 6144 distinct movement deliveries. Compare three modes in rotating order and retain comparable complete rounds.",
+    "asset_sha256": {
+      "data/Weapon.json": "590410422b23c77165549e81066bc3781e438a4da2be1e5d1a51dd454c0f0e14",
+      "data/Armor.json": "dfe98e6873957f94522157e548021bf727246dea5615cbb347c6c3cd7d54b255",
+      "data/Poster.json": "a522dcfad197941625458d0afc9611e0015f82e10fc8dec9077e3541426ac390",
+      "data/Pet.json": "b0cdd8bbf6697bccc7558b3afe38731767380b683e4720604f408c454fd599d9"
+    },
+    "existing_helpers": [
+      "OverField-Server/tests/test_game_realm.py (login, join_after_intro)",
+      "OverField-Server/tests/test_native_chat.py (barrier)",
+      "OverField-Server/app/local_game_wire.py (encode, receive)"
+    ],
+    "temporary_harness_source_sha256": {
+      "probe.py": "c40cb3b5767e1db1b57382b20319b09bc69ae1d4b766a269431fa2869214c1b9",
+      "heavy_only.py": "bf7ef7c991557111a6c54242f5ede6c0580930c6ae8f598eb3467742545fee13",
+      "formal.py": "b234e67e32114cfcdb15f420bd2f2a2cf7f2b5c3a555407cb30c719945dadbd4",
+      "backoff.py": "d3cd729c630ca8d4727e5e2fba91b4c8957504b2a3647254f81ad2831221fe09",
+      "replacement.py": "b0389f2945514fc02235dcb9d3ec70e87f09b156b278243d7de2fae07bda2d95"
+    }
+  },
+  "routing": "Worker eligibility requires an enabled worker pool, a logged-in unfrozen session, a recognized equipment page with zero system filter, and an explicit width 128..512. Missing or dirty indexes, busy or unavailable slots, invalid worker responses, a changed outgoing UID revision, and a changed SQLite data_version cause original gameplay handling. The final route suspends attempts for 50ms on an observed data_version change.",
+  "initial_tcp_grid": {
+    "mode_keys": {
+      "prev": "previous_release_route / 0",
+      "0": "worker_before_backoff / 0",
+      "2": "worker_before_backoff / 2",
+      "4": "worker_before_backoff / 4"
+    },
+    "raw_runs": [
+      {
+        "sequence": 1,
+        "round": 1,
+        "mode": "prev",
+        "retained": true,
+        "stages": {
+          "pure20": {
+            "throughput_ops_s": 2756.35,
+            "wall_ms": 557.26,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 2.883,
+                "p95": 3.587,
+                "p99": 4.454
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed20": {
+            "throughput_ops_s": 2382.83,
+            "wall_ms": 644.61,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 3.212,
+                "p95": 4.489,
+                "p99": 5.203
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 3.036,
+                "p95": 4.132,
+                "p99": 18.827
+              },
+              "move": {
+                "count": 384,
+                "p50": 0.781,
+                "p95": 1.851,
+                "p99": 3.44
+              }
+            },
+            "checked_movement_deliveries": 3072
+          },
+          "pure256": {
+            "throughput_ops_s": 1362.46,
+            "wall_ms": 1127.37,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 5.628,
+                "p95": 7.407,
+                "p99": 10.176
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1644.81,
+            "wall_ms": 933.85,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 4.899,
+                "p95": 6.426,
+                "p99": 7.295
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 4.441,
+                "p95": 6.262,
+                "p99": 8.043
+              },
+              "move": {
+                "count": 384,
+                "p50": 1.005,
+                "p95": 2.115,
+                "p99": 2.861
+              }
+            },
+            "checked_movement_deliveries": 3072
+          }
+        }
+      },
+      {
+        "sequence": 2,
+        "round": 1,
+        "mode": "0",
+        "retained": true,
+        "stages": {
+          "pure20": {
+            "throughput_ops_s": 2415.08,
+            "wall_ms": 636.0,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 3.281,
+                "p95": 4.472,
+                "p99": 5.138
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed20": {
+            "throughput_ops_s": 2425.72,
+            "wall_ms": 633.21,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 3.082,
+                "p95": 4.764,
+                "p99": 6.413
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 2.914,
+                "p95": 4.661,
+                "p99": 19.187
+              },
+              "move": {
+                "count": 384,
+                "p50": 0.823,
+                "p95": 1.786,
+                "p99": 3.301
+              }
+            },
+            "checked_movement_deliveries": 3072
+          },
+          "pure256": {
+            "throughput_ops_s": 1499.51,
+            "wall_ms": 1024.34,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 5.235,
+                "p95": 6.134,
+                "p99": 7.428
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1654.42,
+            "wall_ms": 928.42,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 4.856,
+                "p95": 6.784,
+                "p99": 7.35
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 4.357,
+                "p95": 6.061,
+                "p99": 6.631
+              },
+              "move": {
+                "count": 384,
+                "p50": 0.992,
+                "p95": 2.353,
+                "p99": 4.074
+              }
+            },
+            "checked_movement_deliveries": 3072
+          }
+        }
+      },
+      {
+        "sequence": 3,
+        "round": 1,
+        "mode": "2",
+        "retained": true,
+        "stages": {
+          "pure20": {
+            "throughput_ops_s": 2580.71,
+            "wall_ms": 595.19,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 3.089,
+                "p95": 3.927,
+                "p99": 4.383
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed20": {
+            "throughput_ops_s": 2224.0,
+            "wall_ms": 690.65,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 3.396,
+                "p95": 4.847,
+                "p99": 6.866
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 3.192,
+                "p95": 4.434,
+                "p99": 27.442
+              },
+              "move": {
+                "count": 384,
+                "p50": 0.874,
+                "p95": 1.915,
+                "p99": 3.366
+              }
+            },
+            "checked_movement_deliveries": 3072
+          },
+          "pure256": {
+            "throughput_ops_s": 2396.67,
+            "wall_ms": 640.89,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 2.293,
+                "p95": 6.658,
+                "p99": 7.344
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1580.69,
+            "wall_ms": 971.73,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 5.36,
+                "p95": 7.923,
+                "p99": 9.323
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 4.446,
+                "p95": 6.091,
+                "p99": 7.038
+              },
+              "move": {
+                "count": 384,
+                "p50": 1.211,
+                "p95": 2.662,
+                "p99": 3.713
+              }
+            },
+            "checked_movement_deliveries": 3072
+          }
+        }
+      },
+      {
+        "sequence": 4,
+        "round": 1,
+        "mode": "4",
+        "retained": true,
+        "stages": {
+          "pure20": {
+            "throughput_ops_s": 2488.27,
+            "wall_ms": 617.3,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 3.094,
+                "p95": 4.415,
+                "p99": 7.153
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed20": {
+            "throughput_ops_s": 2183.37,
+            "wall_ms": 703.5,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 3.4,
+                "p95": 5.194,
+                "p99": 6.827
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 3.159,
+                "p95": 5.114,
+                "p99": 23.312
+              },
+              "move": {
+                "count": 384,
+                "p50": 0.951,
+                "p95": 2.382,
+                "p99": 3.762
+              }
+            },
+            "checked_movement_deliveries": 3072
+          },
+          "pure256": {
+            "throughput_ops_s": 2802.3,
+            "wall_ms": 548.12,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 2.208,
+                "p95": 5.498,
+                "p99": 6.267
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1459.66,
+            "wall_ms": 1052.3,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 5.708,
+                "p95": 9.552,
+                "p99": 11.563
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 4.787,
+                "p95": 7.24,
+                "p99": 7.994
+              },
+              "move": {
+                "count": 384,
+                "p50": 1.421,
+                "p95": 2.885,
+                "p99": 3.619
+              }
+            },
+            "checked_movement_deliveries": 3072
+          }
+        }
+      },
+      {
+        "sequence": 5,
+        "round": 2,
+        "mode": "4",
+        "retained": true,
+        "stages": {
+          "pure20": {
+            "throughput_ops_s": 2503.31,
+            "wall_ms": 613.59,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 3.097,
+                "p95": 4.286,
+                "p99": 5.478
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed20": {
+            "throughput_ops_s": 2028.5,
+            "wall_ms": 757.21,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 3.634,
+                "p95": 5.72,
+                "p99": 7.012
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 3.408,
+                "p95": 5.517,
+                "p99": 24.113
+              },
+              "move": {
+                "count": 384,
+                "p50": 1.127,
+                "p95": 2.116,
+                "p99": 4.285
+              }
+            },
+            "checked_movement_deliveries": 3072
+          },
+          "pure256": {
+            "throughput_ops_s": 2541.67,
+            "wall_ms": 604.33,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 2.368,
+                "p95": 6.442,
+                "p99": 8.079
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1263.92,
+            "wall_ms": 1215.27,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 6.719,
+                "p95": 9.842,
+                "p99": 11.31
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 5.743,
+                "p95": 7.927,
+                "p99": 9.986
+              },
+              "move": {
+                "count": 384,
+                "p50": 1.332,
+                "p95": 2.8,
+                "p99": 3.857
+              }
+            },
+            "checked_movement_deliveries": 3072
+          }
+        }
+      },
+      {
+        "sequence": 6,
+        "round": 2,
+        "mode": "2",
+        "retained": true,
+        "stages": {
+          "pure20": {
+            "throughput_ops_s": 2685.46,
+            "wall_ms": 571.97,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 2.879,
+                "p95": 4.03,
+                "p99": 5.063
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed20": {
+            "throughput_ops_s": 2450.73,
+            "wall_ms": 626.75,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 3.13,
+                "p95": 4.47,
+                "p99": 5.338
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 2.988,
+                "p95": 4.398,
+                "p99": 18.558
+              },
+              "move": {
+                "count": 384,
+                "p50": 0.791,
+                "p95": 1.752,
+                "p99": 3.163
+              }
+            },
+            "checked_movement_deliveries": 3072
+          },
+          "pure256": {
+            "throughput_ops_s": 2228.14,
+            "wall_ms": 689.36,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 2.388,
+                "p95": 7.353,
+                "p99": 8.913
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1445.02,
+            "wall_ms": 1062.96,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 5.523,
+                "p95": 10.15,
+                "p99": 12.123
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 4.774,
+                "p95": 7.817,
+                "p99": 9.109
+              },
+              "move": {
+                "count": 384,
+                "p50": 1.571,
+                "p95": 2.834,
+                "p99": 4.078
+              }
+            },
+            "checked_movement_deliveries": 3072
+          }
+        }
+      },
+      {
+        "sequence": 7,
+        "round": 2,
+        "mode": "0",
+        "retained": true,
+        "stages": {
+          "pure20": {
+            "throughput_ops_s": 2644.04,
+            "wall_ms": 580.93,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 2.983,
+                "p95": 3.914,
+                "p99": 4.468
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed20": {
+            "throughput_ops_s": 2308.44,
+            "wall_ms": 665.38,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 3.295,
+                "p95": 4.596,
+                "p99": 5.22
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 3.092,
+                "p95": 4.459,
+                "p99": 20.744
+              },
+              "move": {
+                "count": 384,
+                "p50": 0.983,
+                "p95": 1.789,
+                "p99": 3.113
+              }
+            },
+            "checked_movement_deliveries": 3072
+          },
+          "pure256": {
+            "throughput_ops_s": 1134.38,
+            "wall_ms": 1354.05,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 6.811,
+                "p95": 9.289,
+                "p99": 10.45
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1332.25,
+            "wall_ms": 1152.94,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 5.653,
+                "p95": 9.514,
+                "p99": 12.155
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 5.1,
+                "p95": 8.94,
+                "p99": 11.438
+              },
+              "move": {
+                "count": 384,
+                "p50": 1.459,
+                "p95": 2.801,
+                "p99": 4.455
+              }
+            },
+            "checked_movement_deliveries": 3072
+          }
+        }
+      },
+      {
+        "sequence": 8,
+        "round": 2,
+        "mode": "prev",
+        "retained": true,
+        "stages": {
+          "pure20": {
+            "throughput_ops_s": 2412.93,
+            "wall_ms": 636.57,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 3.224,
+                "p95": 4.542,
+                "p99": 5.4
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed20": {
+            "throughput_ops_s": 2218.28,
+            "wall_ms": 692.43,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 3.337,
+                "p95": 5.396,
+                "p99": 6.586
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 3.161,
+                "p95": 5.43,
+                "p99": 19.428
+              },
+              "move": {
+                "count": 384,
+                "p50": 1.038,
+                "p95": 1.86,
+                "p99": 3.171
+              }
+            },
+            "checked_movement_deliveries": 3072
+          },
+          "pure256": {
+            "throughput_ops_s": 1499.13,
+            "wall_ms": 1024.59,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 5.215,
+                "p95": 6.225,
+                "p99": 7.729
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1613.82,
+            "wall_ms": 951.78,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 4.848,
+                "p95": 7.2,
+                "p99": 8.445
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 4.406,
+                "p95": 6.595,
+                "p99": 8.057
+              },
+              "move": {
+                "count": 384,
+                "p50": 1.058,
+                "p95": 2.226,
+                "p99": 3.267
+              }
+            },
+            "checked_movement_deliveries": 3072
+          }
+        }
+      },
+      {
+        "sequence": 9,
+        "round": 3,
+        "mode": "2",
+        "retained": true,
+        "stages": {
+          "pure20": {
+            "throughput_ops_s": 2610.47,
+            "wall_ms": 588.4,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 2.96,
+                "p95": 4.044,
+                "p99": 4.847
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed20": {
+            "throughput_ops_s": 2338.84,
+            "wall_ms": 656.74,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 3.279,
+                "p95": 4.679,
+                "p99": 6.093
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 3.084,
+                "p95": 4.737,
+                "p99": 17.991
+              },
+              "move": {
+                "count": 384,
+                "p50": 1.027,
+                "p95": 2.276,
+                "p99": 3.538
+              }
+            },
+            "checked_movement_deliveries": 3072
+          },
+          "pure256": {
+            "throughput_ops_s": 2290.38,
+            "wall_ms": 670.63,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 2.316,
+                "p95": 7.007,
+                "p99": 7.707
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1404.92,
+            "wall_ms": 1093.3,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 5.951,
+                "p95": 9.305,
+                "p99": 10.251
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 5.196,
+                "p95": 6.834,
+                "p99": 7.715
+              },
+              "move": {
+                "count": 384,
+                "p50": 1.396,
+                "p95": 2.652,
+                "p99": 3.497
+              }
+            },
+            "checked_movement_deliveries": 3072
+          }
+        }
+      },
+      {
+        "sequence": 10,
+        "round": 3,
+        "mode": "prev",
+        "retained": true,
+        "stages": {
+          "pure20": {
+            "throughput_ops_s": 2585.4,
+            "wall_ms": 594.1,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 3.067,
+                "p95": 3.819,
+                "p99": 4.194
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed20": {
+            "throughput_ops_s": 2394.7,
+            "wall_ms": 641.42,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 3.181,
+                "p95": 4.486,
+                "p99": 8.369
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 2.941,
+                "p95": 4.166,
+                "p99": 20.099
+              },
+              "move": {
+                "count": 384,
+                "p50": 0.939,
+                "p95": 1.932,
+                "p99": 3.385
+              }
+            },
+            "checked_movement_deliveries": 3072
+          },
+          "pure256": {
+            "throughput_ops_s": 1343.94,
+            "wall_ms": 1142.91,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 5.765,
+                "p95": 7.412,
+                "p99": 8.393
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1565.12,
+            "wall_ms": 981.4,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 4.816,
+                "p95": 7.737,
+                "p99": 12.978
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 4.332,
+                "p95": 7.285,
+                "p99": 12.806
+              },
+              "move": {
+                "count": 384,
+                "p50": 1.146,
+                "p95": 2.616,
+                "p99": 4.044
+              }
+            },
+            "checked_movement_deliveries": 3072
+          }
+        }
+      },
+      {
+        "sequence": 11,
+        "round": 3,
+        "mode": "4",
+        "retained": true,
+        "stages": {
+          "pure20": {
+            "throughput_ops_s": 2524.19,
+            "wall_ms": 608.51,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 3.103,
+                "p95": 4.248,
+                "p99": 5.255
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed20": {
+            "throughput_ops_s": 2223.95,
+            "wall_ms": 690.66,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 3.243,
+                "p95": 5.495,
+                "p99": 7.974
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 3.091,
+                "p95": 5.142,
+                "p99": 21.581
+              },
+              "move": {
+                "count": 384,
+                "p50": 1.095,
+                "p95": 1.912,
+                "p99": 3.221
+              }
+            },
+            "checked_movement_deliveries": 3072
+          },
+          "pure256": {
+            "throughput_ops_s": 2653.02,
+            "wall_ms": 578.96,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 2.294,
+                "p95": 6.071,
+                "p99": 7.492
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1400.7,
+            "wall_ms": 1096.6,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 6.087,
+                "p95": 9.311,
+                "p99": 10.932
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 5.074,
+                "p95": 7.558,
+                "p99": 8.722
+              },
+              "move": {
+                "count": 384,
+                "p50": 1.304,
+                "p95": 2.407,
+                "p99": 3.569
+              }
+            },
+            "checked_movement_deliveries": 3072
+          }
+        }
+      },
+      {
+        "sequence": 12,
+        "round": 3,
+        "mode": "0",
+        "retained": true,
+        "stages": {
+          "pure20": {
+            "throughput_ops_s": 2171.96,
+            "wall_ms": 707.2,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 3.631,
+                "p95": 4.978,
+                "p99": 6.12
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed20": {
+            "throughput_ops_s": 2211.86,
+            "wall_ms": 694.44,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 3.323,
+                "p95": 5.558,
+                "p99": 6.688
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 3.144,
+                "p95": 5.259,
+                "p99": 20.248
+              },
+              "move": {
+                "count": 384,
+                "p50": 1.168,
+                "p95": 2.144,
+                "p99": 3.493
+              }
+            },
+            "checked_movement_deliveries": 3072
+          },
+          "pure256": {
+            "throughput_ops_s": 1241.91,
+            "wall_ms": 1236.81,
+            "latency_ms": {
+              "page": {
+                "count": 1536,
+                "p50": 6.124,
+                "p95": 8.844,
+                "p99": 10.701
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1589.39,
+            "wall_ms": 966.41,
+            "latency_ms": {
+              "page": {
+                "count": 960,
+                "p50": 4.968,
+                "p95": 6.677,
+                "p99": 8.396
+              },
+              "gear_write": {
+                "count": 192,
+                "p50": 4.522,
+                "p95": 6.017,
+                "p99": 6.677
+              },
+              "move": {
+                "count": 384,
+                "p50": 1.043,
+                "p95": 2.228,
+                "p99": 3.046
+              }
+            },
+            "checked_movement_deliveries": 3072
+          }
+        }
+      }
+    ],
+    "compatibility_cases_per_run": 483,
+    "common_compatibility_sha256": "37cb0202f46c0b5ca84cffba501b2659d3e54ca6a701b3e8ca9ad0b1e05afbad",
+    "common_expected_response_sha256_by_stage": {
+      "pure20": "9d7b16d5cf5a720f0930ad1c7433703c559786debadb38cfd692c17532258461",
+      "mixed20": "293871cbabc9477378a5d94dd4ee0e5ad452315d628c9ddb46935623b0cb7306",
+      "pure256": "0d2e3b3ebc1bf7ae1902fba1019f08040158049f2181ce6f3eb11cebcfc3994e",
+      "mixed256": "2e730aa8ac946229a150a2bd0bacc6aebbc9fe035c79e1d74577934fa4a59e75"
+    },
+    "all_round_medians": {
+      "prev": {
+        "pure20": {
+          "throughput_ops_s": 2585.4,
+          "latency_ms": {
+            "page": {
+              "p95": 3.819,
+              "p99": 4.454
+            }
+          }
+        },
+        "mixed20": {
+          "throughput_ops_s": 2382.83,
+          "latency_ms": {
+            "page": {
+              "p95": 4.489,
+              "p99": 6.586
+            },
+            "gear_write": {
+              "p95": 4.166,
+              "p99": 19.428
+            },
+            "move": {
+              "p95": 1.86,
+              "p99": 3.385
+            }
+          }
+        },
+        "pure256": {
+          "throughput_ops_s": 1362.46,
+          "latency_ms": {
+            "page": {
+              "p95": 7.407,
+              "p99": 8.393
+            }
+          }
+        },
+        "mixed256": {
+          "throughput_ops_s": 1613.82,
+          "latency_ms": {
+            "page": {
+              "p95": 7.2,
+              "p99": 8.445
+            },
+            "gear_write": {
+              "p95": 6.595,
+              "p99": 8.057
+            },
+            "move": {
+              "p95": 2.226,
+              "p99": 3.267
+            }
+          }
+        }
+      },
+      "0": {
+        "pure20": {
+          "throughput_ops_s": 2415.08,
+          "latency_ms": {
+            "page": {
+              "p95": 4.472,
+              "p99": 5.138
+            }
+          }
+        },
+        "mixed20": {
+          "throughput_ops_s": 2308.44,
+          "latency_ms": {
+            "page": {
+              "p95": 4.764,
+              "p99": 6.413
+            },
+            "gear_write": {
+              "p95": 4.661,
+              "p99": 20.248
+            },
+            "move": {
+              "p95": 1.789,
+              "p99": 3.301
+            }
+          }
+        },
+        "pure256": {
+          "throughput_ops_s": 1241.91,
+          "latency_ms": {
+            "page": {
+              "p95": 8.844,
+              "p99": 10.45
+            }
+          }
+        },
+        "mixed256": {
+          "throughput_ops_s": 1589.39,
+          "latency_ms": {
+            "page": {
+              "p95": 6.784,
+              "p99": 8.396
+            },
+            "gear_write": {
+              "p95": 6.061,
+              "p99": 6.677
+            },
+            "move": {
+              "p95": 2.353,
+              "p99": 4.074
+            }
+          }
+        }
+      },
+      "2": {
+        "pure20": {
+          "throughput_ops_s": 2610.47,
+          "latency_ms": {
+            "page": {
+              "p95": 4.03,
+              "p99": 4.847
+            }
+          }
+        },
+        "mixed20": {
+          "throughput_ops_s": 2338.84,
+          "latency_ms": {
+            "page": {
+              "p95": 4.679,
+              "p99": 6.093
+            },
+            "gear_write": {
+              "p95": 4.434,
+              "p99": 18.558
+            },
+            "move": {
+              "p95": 1.915,
+              "p99": 3.366
+            }
+          }
+        },
+        "pure256": {
+          "throughput_ops_s": 2290.38,
+          "latency_ms": {
+            "page": {
+              "p95": 7.007,
+              "p99": 7.707
+            }
+          }
+        },
+        "mixed256": {
+          "throughput_ops_s": 1445.02,
+          "latency_ms": {
+            "page": {
+              "p95": 9.305,
+              "p99": 10.251
+            },
+            "gear_write": {
+              "p95": 6.834,
+              "p99": 7.715
+            },
+            "move": {
+              "p95": 2.662,
+              "p99": 3.713
+            }
+          }
+        }
+      },
+      "4": {
+        "pure20": {
+          "throughput_ops_s": 2503.31,
+          "latency_ms": {
+            "page": {
+              "p95": 4.286,
+              "p99": 5.478
+            }
+          }
+        },
+        "mixed20": {
+          "throughput_ops_s": 2183.37,
+          "latency_ms": {
+            "page": {
+              "p95": 5.495,
+              "p99": 7.012
+            },
+            "gear_write": {
+              "p95": 5.142,
+              "p99": 23.312
+            },
+            "move": {
+              "p95": 2.116,
+              "p99": 3.762
+            }
+          }
+        },
+        "pure256": {
+          "throughput_ops_s": 2653.02,
+          "latency_ms": {
+            "page": {
+              "p95": 6.071,
+              "p99": 7.492
+            }
+          }
+        },
+        "mixed256": {
+          "throughput_ops_s": 1400.7,
+          "latency_ms": {
+            "page": {
+              "p95": 9.552,
+              "p99": 11.31
+            },
+            "gear_write": {
+              "p95": 7.558,
+              "p99": 8.722
+            },
+            "move": {
+              "p95": 2.8,
+              "p99": 3.619
+            }
+          }
+        }
+      }
+    },
+    "retained_rounds": [
+      1,
+      2,
+      3
+    ],
+    "retained_round_medians": {
+      "prev": {
+        "pure20": {
+          "throughput_ops_s": 2585.4,
+          "latency_ms": {
+            "page": {
+              "p95": 3.819,
+              "p99": 4.454
+            }
+          }
+        },
+        "mixed20": {
+          "throughput_ops_s": 2382.83,
+          "latency_ms": {
+            "page": {
+              "p95": 4.489,
+              "p99": 6.586
+            },
+            "gear_write": {
+              "p95": 4.166,
+              "p99": 19.428
+            },
+            "move": {
+              "p95": 1.86,
+              "p99": 3.385
+            }
+          }
+        },
+        "pure256": {
+          "throughput_ops_s": 1362.46,
+          "latency_ms": {
+            "page": {
+              "p95": 7.407,
+              "p99": 8.393
+            }
+          }
+        },
+        "mixed256": {
+          "throughput_ops_s": 1613.82,
+          "latency_ms": {
+            "page": {
+              "p95": 7.2,
+              "p99": 8.445
+            },
+            "gear_write": {
+              "p95": 6.595,
+              "p99": 8.057
+            },
+            "move": {
+              "p95": 2.226,
+              "p99": 3.267
+            }
+          }
+        }
+      },
+      "0": {
+        "pure20": {
+          "throughput_ops_s": 2415.08,
+          "latency_ms": {
+            "page": {
+              "p95": 4.472,
+              "p99": 5.138
+            }
+          }
+        },
+        "mixed20": {
+          "throughput_ops_s": 2308.44,
+          "latency_ms": {
+            "page": {
+              "p95": 4.764,
+              "p99": 6.413
+            },
+            "gear_write": {
+              "p95": 4.661,
+              "p99": 20.248
+            },
+            "move": {
+              "p95": 1.789,
+              "p99": 3.301
+            }
+          }
+        },
+        "pure256": {
+          "throughput_ops_s": 1241.91,
+          "latency_ms": {
+            "page": {
+              "p95": 8.844,
+              "p99": 10.45
+            }
+          }
+        },
+        "mixed256": {
+          "throughput_ops_s": 1589.39,
+          "latency_ms": {
+            "page": {
+              "p95": 6.784,
+              "p99": 8.396
+            },
+            "gear_write": {
+              "p95": 6.061,
+              "p99": 6.677
+            },
+            "move": {
+              "p95": 2.353,
+              "p99": 4.074
+            }
+          }
+        }
+      },
+      "2": {
+        "pure20": {
+          "throughput_ops_s": 2610.47,
+          "latency_ms": {
+            "page": {
+              "p95": 4.03,
+              "p99": 4.847
+            }
+          }
+        },
+        "mixed20": {
+          "throughput_ops_s": 2338.84,
+          "latency_ms": {
+            "page": {
+              "p95": 4.679,
+              "p99": 6.093
+            },
+            "gear_write": {
+              "p95": 4.434,
+              "p99": 18.558
+            },
+            "move": {
+              "p95": 1.915,
+              "p99": 3.366
+            }
+          }
+        },
+        "pure256": {
+          "throughput_ops_s": 2290.38,
+          "latency_ms": {
+            "page": {
+              "p95": 7.007,
+              "p99": 7.707
+            }
+          }
+        },
+        "mixed256": {
+          "throughput_ops_s": 1445.02,
+          "latency_ms": {
+            "page": {
+              "p95": 9.305,
+              "p99": 10.251
+            },
+            "gear_write": {
+              "p95": 6.834,
+              "p99": 7.715
+            },
+            "move": {
+              "p95": 2.662,
+              "p99": 3.713
+            }
+          }
+        }
+      },
+      "4": {
+        "pure20": {
+          "throughput_ops_s": 2503.31,
+          "latency_ms": {
+            "page": {
+              "p95": 4.286,
+              "p99": 5.478
+            }
+          }
+        },
+        "mixed20": {
+          "throughput_ops_s": 2183.37,
+          "latency_ms": {
+            "page": {
+              "p95": 5.495,
+              "p99": 7.012
+            },
+            "gear_write": {
+              "p95": 5.142,
+              "p99": 23.312
+            },
+            "move": {
+              "p95": 2.116,
+              "p99": 3.762
+            }
+          }
+        },
+        "pure256": {
+          "throughput_ops_s": 2653.02,
+          "latency_ms": {
+            "page": {
+              "p95": 6.071,
+              "p99": 7.492
+            }
+          }
+        },
+        "mixed256": {
+          "throughput_ops_s": 1400.7,
+          "latency_ms": {
+            "page": {
+              "p95": 9.552,
+              "p99": 11.31
+            },
+            "gear_write": {
+              "p95": 7.558,
+              "p99": 8.722
+            },
+            "move": {
+              "p95": 2.8,
+              "p99": 3.619
+            }
+          }
+        }
+      }
+    }
+  },
+  "final_tcp_grid": {
+    "mode_keys": {
+      "0": "worker_with_50ms_backoff / 0",
+      "4": "worker_with_50ms_backoff / 4",
+      "prior4": "worker_before_backoff / 4"
+    },
+    "raw_runs": [
+      {
+        "sequence": 1,
+        "round": 1,
+        "mode": "0",
+        "retained": true,
+        "stages": {
+          "pure256": {
+            "throughput_ops_s": 1468.51,
+            "wall_ms": 2091.92,
+            "latency_ms": {
+              "page": {
+                "count": 3072,
+                "p50": 5.352,
+                "p95": 6.211,
+                "p99": 7.112
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1650.46,
+            "wall_ms": 1861.3,
+            "latency_ms": {
+              "page": {
+                "count": 1920,
+                "p50": 4.926,
+                "p95": 6.565,
+                "p99": 8.706
+              },
+              "gear_write": {
+                "count": 384,
+                "p50": 4.349,
+                "p95": 5.992,
+                "p99": 8.95
+              },
+              "move": {
+                "count": 768,
+                "p50": 1.026,
+                "p95": 2.621,
+                "p99": 4.271
+              }
+            },
+            "checked_movement_deliveries": 6144
+          }
+        }
+      },
+      {
+        "sequence": 2,
+        "round": 1,
+        "mode": "prior4",
+        "retained": true,
+        "stages": {
+          "pure256": {
+            "throughput_ops_s": 2749.78,
+            "wall_ms": 1117.18,
+            "latency_ms": {
+              "page": {
+                "count": 3072,
+                "p50": 2.22,
+                "p95": 5.839,
+                "p99": 6.953
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1629.13,
+            "wall_ms": 1885.66,
+            "latency_ms": {
+              "page": {
+                "count": 1920,
+                "p50": 5.26,
+                "p95": 7.987,
+                "p99": 9.326
+              },
+              "gear_write": {
+                "count": 384,
+                "p50": 4.4,
+                "p95": 5.849,
+                "p99": 7.188
+              },
+              "move": {
+                "count": 768,
+                "p50": 1.199,
+                "p95": 2.499,
+                "p99": 3.172
+              }
+            },
+            "checked_movement_deliveries": 6144
+          }
+        }
+      },
+      {
+        "sequence": 3,
+        "round": 1,
+        "mode": "4",
+        "retained": true,
+        "stages": {
+          "pure256": {
+            "throughput_ops_s": 2807.63,
+            "wall_ms": 1094.16,
+            "latency_ms": {
+              "page": {
+                "count": 3072,
+                "p50": 2.188,
+                "p95": 5.717,
+                "p99": 6.367
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1514.38,
+            "wall_ms": 2028.55,
+            "latency_ms": {
+              "page": {
+                "count": 1920,
+                "p50": 5.258,
+                "p95": 7.078,
+                "p99": 8.43
+              },
+              "gear_write": {
+                "count": 384,
+                "p50": 4.782,
+                "p95": 6.426,
+                "p99": 8.653
+              },
+              "move": {
+                "count": 768,
+                "p50": 1.06,
+                "p95": 2.313,
+                "p99": 3.919
+              }
+            },
+            "checked_movement_deliveries": 6144
+          }
+        }
+      },
+      {
+        "sequence": 4,
+        "round": 2,
+        "mode": "4",
+        "retained": false,
+        "stages": {
+          "pure256": {
+            "throughput_ops_s": 2815.87,
+            "wall_ms": 1090.96,
+            "latency_ms": {
+              "page": {
+                "count": 3072,
+                "p50": 2.186,
+                "p95": 5.748,
+                "p99": 6.509
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1523.51,
+            "wall_ms": 2016.4,
+            "latency_ms": {
+              "page": {
+                "count": 1920,
+                "p50": 4.976,
+                "p95": 8.009,
+                "p99": 9.646
+              },
+              "gear_write": {
+                "count": 384,
+                "p50": 4.516,
+                "p95": 7.635,
+                "p99": 9.65
+              },
+              "move": {
+                "count": 768,
+                "p50": 1.288,
+                "p95": 2.382,
+                "p99": 3.046
+              }
+            },
+            "checked_movement_deliveries": 6144
+          }
+        }
+      },
+      {
+        "sequence": 5,
+        "round": 2,
+        "mode": "0",
+        "retained": false,
+        "stages": {
+          "pure256": {
+            "throughput_ops_s": 1004.48,
+            "wall_ms": 3058.29,
+            "latency_ms": {
+              "page": {
+                "count": 3072,
+                "p50": 6.526,
+                "p95": 14.446,
+                "p99": 16.178
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1454.27,
+            "wall_ms": 2112.4,
+            "latency_ms": {
+              "page": {
+                "count": 1920,
+                "p50": 5.168,
+                "p95": 8.365,
+                "p99": 11.199
+              },
+              "gear_write": {
+                "count": 384,
+                "p50": 4.658,
+                "p95": 7.869,
+                "p99": 11.182
+              },
+              "move": {
+                "count": 768,
+                "p50": 1.191,
+                "p95": 2.375,
+                "p99": 3.24
+              }
+            },
+            "checked_movement_deliveries": 6144
+          }
+        }
+      },
+      {
+        "sequence": 6,
+        "round": 2,
+        "mode": "prior4",
+        "retained": false,
+        "stages": {
+          "pure256": {
+            "throughput_ops_s": 2094.87,
+            "wall_ms": 1466.44,
+            "latency_ms": {
+              "page": {
+                "count": 3072,
+                "p50": 2.743,
+                "p95": 8.632,
+                "p99": 10.742
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1396.75,
+            "wall_ms": 2199.4,
+            "latency_ms": {
+              "page": {
+                "count": 1920,
+                "p50": 5.872,
+                "p95": 9.802,
+                "p99": 13.083
+              },
+              "gear_write": {
+                "count": 384,
+                "p50": 5.112,
+                "p95": 7.331,
+                "p99": 14.93
+              },
+              "move": {
+                "count": 768,
+                "p50": 1.456,
+                "p95": 2.878,
+                "p99": 4.814
+              }
+            },
+            "checked_movement_deliveries": 6144
+          }
+        }
+      },
+      {
+        "sequence": 7,
+        "round": 3,
+        "mode": "prior4",
+        "retained": true,
+        "stages": {
+          "pure256": {
+            "throughput_ops_s": 2659.58,
+            "wall_ms": 1155.07,
+            "latency_ms": {
+              "page": {
+                "count": 3072,
+                "p50": 2.31,
+                "p95": 5.929,
+                "p99": 6.876
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1458.1,
+            "wall_ms": 2106.85,
+            "latency_ms": {
+              "page": {
+                "count": 1920,
+                "p50": 5.676,
+                "p95": 9.725,
+                "p99": 11.306
+              },
+              "gear_write": {
+                "count": 384,
+                "p50": 4.828,
+                "p95": 7.521,
+                "p99": 9.358
+              },
+              "move": {
+                "count": 768,
+                "p50": 1.499,
+                "p95": 2.641,
+                "p99": 3.801
+              }
+            },
+            "checked_movement_deliveries": 6144
+          }
+        }
+      },
+      {
+        "sequence": 8,
+        "round": 3,
+        "mode": "4",
+        "retained": true,
+        "stages": {
+          "pure256": {
+            "throughput_ops_s": 2593.72,
+            "wall_ms": 1184.4,
+            "latency_ms": {
+              "page": {
+                "count": 3072,
+                "p50": 2.287,
+                "p95": 6.473,
+                "p99": 7.826
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1577.54,
+            "wall_ms": 1947.34,
+            "latency_ms": {
+              "page": {
+                "count": 1920,
+                "p50": 5.04,
+                "p95": 6.741,
+                "p99": 7.875
+              },
+              "gear_write": {
+                "count": 384,
+                "p50": 4.594,
+                "p95": 6.426,
+                "p99": 7.872
+              },
+              "move": {
+                "count": 768,
+                "p50": 1.1,
+                "p95": 2.342,
+                "p99": 3.566
+              }
+            },
+            "checked_movement_deliveries": 6144
+          }
+        }
+      },
+      {
+        "sequence": 9,
+        "round": 3,
+        "mode": "0",
+        "retained": true,
+        "stages": {
+          "pure256": {
+            "throughput_ops_s": 1416.51,
+            "wall_ms": 2168.71,
+            "latency_ms": {
+              "page": {
+                "count": 3072,
+                "p50": 5.566,
+                "p95": 6.374,
+                "p99": 7.145
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1598.5,
+            "wall_ms": 1921.8,
+            "latency_ms": {
+              "page": {
+                "count": 1920,
+                "p50": 4.959,
+                "p95": 6.902,
+                "p99": 7.673
+              },
+              "gear_write": {
+                "count": 384,
+                "p50": 4.509,
+                "p95": 6.24,
+                "p99": 7.287
+              },
+              "move": {
+                "count": 768,
+                "p50": 1.059,
+                "p95": 2.218,
+                "p99": 3.336
+              }
+            },
+            "checked_movement_deliveries": 6144
+          }
+        }
+      },
+      {
+        "sequence": 10,
+        "round": 4,
+        "mode": "4",
+        "retained": true,
+        "stages": {
+          "pure256": {
+            "throughput_ops_s": 2749.52,
+            "wall_ms": 1117.28,
+            "latency_ms": {
+              "page": {
+                "count": 3072,
+                "p50": 2.199,
+                "p95": 6.003,
+                "p99": 6.903
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1518.99,
+            "wall_ms": 2022.4,
+            "latency_ms": {
+              "page": {
+                "count": 1920,
+                "p50": 5.217,
+                "p95": 6.979,
+                "p99": 8.533
+              },
+              "gear_write": {
+                "count": 384,
+                "p50": 4.74,
+                "p95": 6.346,
+                "p99": 10.897
+              },
+              "move": {
+                "count": 768,
+                "p50": 1.08,
+                "p95": 2.417,
+                "p99": 3.76
+              }
+            },
+            "checked_movement_deliveries": 6144
+          }
+        }
+      },
+      {
+        "sequence": 11,
+        "round": 4,
+        "mode": "0",
+        "retained": true,
+        "stages": {
+          "pure256": {
+            "throughput_ops_s": 1449.79,
+            "wall_ms": 2118.93,
+            "latency_ms": {
+              "page": {
+                "count": 3072,
+                "p50": 5.421,
+                "p95": 6.312,
+                "p99": 9.36
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1508.86,
+            "wall_ms": 2035.98,
+            "latency_ms": {
+              "page": {
+                "count": 1920,
+                "p50": 5.136,
+                "p95": 7.417,
+                "p99": 8.89
+              },
+              "gear_write": {
+                "count": 384,
+                "p50": 4.688,
+                "p95": 6.847,
+                "p99": 9.187
+              },
+              "move": {
+                "count": 768,
+                "p50": 1.105,
+                "p95": 2.423,
+                "p99": 3.305
+              }
+            },
+            "checked_movement_deliveries": 6144
+          }
+        }
+      },
+      {
+        "sequence": 12,
+        "round": 4,
+        "mode": "prior4",
+        "retained": true,
+        "stages": {
+          "pure256": {
+            "throughput_ops_s": 2696.02,
+            "wall_ms": 1139.46,
+            "latency_ms": {
+              "page": {
+                "count": 3072,
+                "p50": 2.262,
+                "p95": 6.06,
+                "p99": 6.989
+              }
+            },
+            "checked_movement_deliveries": 0
+          },
+          "mixed256": {
+            "throughput_ops_s": 1392.08,
+            "wall_ms": 2206.77,
+            "latency_ms": {
+              "page": {
+                "count": 1920,
+                "p50": 5.807,
+                "p95": 10.826,
+                "p99": 13.597
+              },
+              "gear_write": {
+                "count": 384,
+                "p50": 4.974,
+                "p95": 8.463,
+                "p99": 9.615
+              },
+              "move": {
+                "count": 768,
+                "p50": 1.587,
+                "p95": 2.916,
+                "p99": 4.132
+              }
+            },
+            "checked_movement_deliveries": 6144
+          }
+        }
+      }
+    ],
+    "compatibility_cases_per_run": 483,
+    "common_compatibility_sha256": "37cb0202f46c0b5ca84cffba501b2659d3e54ca6a701b3e8ca9ad0b1e05afbad",
+    "common_expected_response_sha256_by_stage": {
+      "pure256": "d1d0f6b239c27637d368a631fadbcaf43587e6882d80ef6750dc4e0d36dd1910",
+      "mixed256": "26e9ce7a9cf701fc1d648d3d1630d75ebb73aa0ac3193d360872a354322978fe"
+    },
+    "all_round_medians": {
+      "0": {
+        "pure256": {
+          "throughput_ops_s": 1433.15,
+          "latency_ms": {
+            "page": {
+              "p95": 6.343,
+              "p99": 8.2525
+            }
+          }
+        },
+        "mixed256": {
+          "throughput_ops_s": 1553.68,
+          "latency_ms": {
+            "page": {
+              "p95": 7.1595,
+              "p99": 8.798
+            },
+            "gear_write": {
+              "p95": 6.5435,
+              "p99": 9.0685
+            },
+            "move": {
+              "p95": 2.399,
+              "p99": 3.3205
+            }
+          }
+        }
+      },
+      "prior4": {
+        "pure256": {
+          "throughput_ops_s": 2677.8,
+          "latency_ms": {
+            "page": {
+              "p95": 5.9945,
+              "p99": 6.971
+            }
+          }
+        },
+        "mixed256": {
+          "throughput_ops_s": 1427.425,
+          "latency_ms": {
+            "page": {
+              "p95": 9.7635,
+              "p99": 12.1945
+            },
+            "gear_write": {
+              "p95": 7.426,
+              "p99": 9.4865
+            },
+            "move": {
+              "p95": 2.7595,
+              "p99": 3.9665
+            }
+          }
+        }
+      },
+      "4": {
+        "pure256": {
+          "throughput_ops_s": 2778.575,
+          "latency_ms": {
+            "page": {
+              "p95": 5.8755,
+              "p99": 6.706
+            }
+          }
+        },
+        "mixed256": {
+          "throughput_ops_s": 1521.25,
+          "latency_ms": {
+            "page": {
+              "p95": 7.0285,
+              "p99": 8.4815
+            },
+            "gear_write": {
+              "p95": 6.426,
+              "p99": 9.1515
+            },
+            "move": {
+              "p95": 2.362,
+              "p99": 3.663
+            }
+          }
+        }
+      }
+    },
+    "retained_rounds": [
+      1,
+      3,
+      4
+    ],
+    "retained_round_medians": {
+      "0": {
+        "pure256": {
+          "throughput_ops_s": 1449.79,
+          "latency_ms": {
+            "page": {
+              "p95": 6.312,
+              "p99": 7.145
+            }
+          }
+        },
+        "mixed256": {
+          "throughput_ops_s": 1598.5,
+          "latency_ms": {
+            "page": {
+              "p95": 6.902,
+              "p99": 8.706
+            },
+            "gear_write": {
+              "p95": 6.24,
+              "p99": 8.95
+            },
+            "move": {
+              "p95": 2.423,
+              "p99": 3.336
+            }
+          }
+        }
+      },
+      "prior4": {
+        "pure256": {
+          "throughput_ops_s": 2696.02,
+          "latency_ms": {
+            "page": {
+              "p95": 5.929,
+              "p99": 6.953
+            }
+          }
+        },
+        "mixed256": {
+          "throughput_ops_s": 1458.1,
+          "latency_ms": {
+            "page": {
+              "p95": 9.725,
+              "p99": 11.306
+            },
+            "gear_write": {
+              "p95": 7.521,
+              "p99": 9.358
+            },
+            "move": {
+              "p95": 2.641,
+              "p99": 3.801
+            }
+          }
+        }
+      },
+      "4": {
+        "pure256": {
+          "throughput_ops_s": 2749.52,
+          "latency_ms": {
+            "page": {
+              "p95": 6.003,
+              "p99": 6.903
+            }
+          }
+        },
+        "mixed256": {
+          "throughput_ops_s": 1518.99,
+          "latency_ms": {
+            "page": {
+              "p95": 6.979,
+              "p99": 8.43
+            },
+            "gear_write": {
+              "p95": 6.426,
+              "p99": 8.653
+            },
+            "move": {
+              "p95": 2.342,
+              "p99": 3.76
+            }
+          }
+        }
+      }
+    }
+  },
+  "independent_route_diagnostics": {
+    "initial_2": {
+      "ready_processes": 2,
+      "original_pids_all_still_ready_at_end": true,
+      "worker_rss_mib_at_end": [
+        35.4,
+        35.1
+      ],
+      "server_rss_mib_at_end": 100.4,
+      "page_route_counts": {
+        "preflight": {
+          "small_or_filter": 481,
+          "published": 9,
+          "worker_empty": 1
+        },
+        "pure20": {
+          "small_or_filter": 1536
+        },
+        "mixed20": {
+          "small_or_filter": 960
+        },
+        "pure256": {
+          "reader_pool_busy": 39,
+          "worker_busy": 539,
+          "published": 956,
+          "changed_before_publication": 2
+        },
+        "mixed256": {
+          "worker_busy": 175,
+          "changed_before_publication": 541,
+          "worker_empty": 121,
+          "published": 123
+        }
+      }
+    },
+    "initial_4": {
+      "ready_processes": 4,
+      "original_pids_all_still_ready_at_end": true,
+      "worker_rss_mib_at_end": [
+        34.7,
+        35.2,
+        35.4,
+        34.8
+      ],
+      "server_rss_mib_at_end": 100.4,
+      "page_route_counts": {
+        "preflight": {
+          "small_or_filter": 481,
+          "published": 9,
+          "worker_empty": 1
+        },
+        "pure20": {
+          "small_or_filter": 1536
+        },
+        "mixed20": {
+          "small_or_filter": 960
+        },
+        "pure256": {
+          "reader_pool_busy": 297,
+          "worker_busy": 145,
+          "published": 1094
+        },
+        "mixed256": {
+          "reader_pool_busy": 2,
+          "changed_before_publication": 569,
+          "worker_empty": 156,
+          "published": 199,
+          "worker_busy": 34
+        }
+      }
+    },
+    "final_4": {
+      "ready_processes": 4,
+      "original_pids_all_still_ready_at_end": true,
+      "worker_rss_mib_at_end": [
+        34.7,
+        34.5,
+        34.9,
+        34.2
+      ],
+      "server_rss_mib_at_end": 100.1,
+      "page_route_counts": {
+        "preflight": {
+          "small_or_filter": 481,
+          "published": 9,
+          "worker_empty": 1
+        },
+        "pure256": {
+          "reader_pool_busy": 590,
+          "published": 2190,
+          "worker_busy": 292
+        },
+        "mixed256": {
+          "reader_pool_busy": 3,
+          "changed_before_publication": 74,
+          "cooldown": 1814,
+          "published": 15,
+          "worker_empty": 12,
+          "worker_busy": 2
+        }
+      }
+    },
+    "notes": "Counts instrument dispatch and IPC outcomes only in separate untimed diagnostic runs. published means the worker result passed checks and was sent. worker_empty counts a completed IPC job without a usable payload. It can include dirty data. The final build explicitly identifies data_version mismatch; the earlier diagnostic also groups the UID/freeze checks in changed_before_publication. This workload keeps UID mapping fixed and does not enter challenge mode. Independent RSS samples are working sets, may include shared pages, and need not equal incremental peak physical memory."
+  },
+  "interference_and_failures": [
+    "All 24 measured runs used genuine native login, TCP sockets and local disposable saves. All 483 semantic cases and the expected response, durable equipment and fan-out assertions passed on every run. IPC load-generator prototype metrics are excluded.",
+    "During final-grid round 2 a separate short local WSL regression suite used CPU. Zero-worker pure throughput fell to 1004.48 from 1468.51 in round 1, and prior-four to 2094.87 from 2749.78. Round 2 is preserved in full. An additional complete round 4 was collected with other CPU tests held. Main comparisons use rounds 1, 3 and 4, with sensitivity via all-four medians.",
+    "The server and client shared one host, had no fixed arrival-rate guarantee, and used short warm saturation phases with one in-flight request per socket. The measurements establish this workload only. The harness CPU-time sampler was too coarse on this Windows installation and its figures are omitted."
+  ],
+  "post_timing_worktree_check": {
+    "production_app_python_files": 502,
+    "production_app_tree_sha256": "6020b2136d026fdf4c312bee2cb69f166db2e8451ff5136b7e884d88edaeaed9",
+    "production_file_sha256": {
+      "local_game_service.py": "11ed0dc2346781347442a141611736d02aafffc65bec235697f324d0b53cdd5c",
+      "inventory_read_workers.py": "d26ac98b7d3b4358b5de7e452c4327a9ed48d2de5a1feeef621d97369b964207",
+      "realm_database.py": "96fe30a1e1abb3abf5c5ae882cc581bd11100a562173b96d3a4e24a24511aad7",
+      "upstream/private_inventory.py": "10098ac2f2ba6ca7f8a6714d672eeac155573730c0b6d8effca50aaad8e03ee7",
+      "upstream/utils/inventory_index.py": "0eb4ffc8587db0d34b672adcfba1cca9dbd3aeeea332128f0021decbfe22f64c"
+    },
+    "verified_difference": {
+      "file": "app/local_game_service.py",
+      "timed_condition": "self.inventory_readers is not None and msg_id in _BAG_PAGES and s.logged_in",
+      "final_condition": "msg_id in _BAG_PAGES and self.inventory_readers is not None and s.logged_in",
+      "reason": "The final dispatcher checks membership in _BAG_PAGES before consulting the optional inventory_readers attribute, preserving lightweight native heartbeat mocks. All four timed pagination kinds are members; the guard order for other traffic changed. This final ordering was not separately timed."
+    },
+    "verification": "Replacing only the final guard with the timed condition in memory yields the identical full 502-file app Python tree digest from worker_with_50ms_backoff. Test-only and documentation changes are outside the production app fingerprint.",
+    "reconstructed_timed_app_sha256": "729ffdd73ae6a9f27ff6cc53eec368a721e8591945b125a833f55d9cf6683cfc"
+  }
+}

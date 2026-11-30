@@ -10,6 +10,7 @@ import ctypes
 from ctypes import wintypes
 import hashlib
 import json
+import os
 from pathlib import Path
 import platform
 import shutil
@@ -42,7 +43,7 @@ def process_memory():
     return [sample.ws,sample.private]
 
 
-def worker(server,state,clients):
+def worker(server,state,clients,*,cache_kib=None,temp_memory=False):
     from local_identity import LocalIdentity
     from local_game_service import LocalGameService,db,pb
     from realm_rules import configure
@@ -63,7 +64,29 @@ def worker(server,state,clients):
                   f"{Path(trace[-1].filename).name}:{trace[-1].lineno}",file=sys.stderr,flush=True)
             raise
     host._handle=checked
-    host.start()
+    if cache_kib or temp_memory:
+        import sqlite3
+        if cache_kib:
+            # Newer versions read the deployment setting during db.init(). The
+            # connection hook below also supports measuring older snapshots.
+            os.environ["OF_GAME_DB_CACHE_KIB"] = str(cache_kib)
+        connect = sqlite3.connect
+        def benchmark_connect(path, *args, **kwargs):
+            conn = connect(path, *args, **kwargs)
+            if str(path) == str((state / "game.sqlite").resolve()):
+                if cache_kib:
+                    conn.execute(f"PRAGMA main.cache_size=-{int(cache_kib)}")
+                if temp_memory:
+                    conn.execute("PRAGMA temp_store=MEMORY")
+            return conn
+        # temp_store must precede creation of the realm's temporary tables and triggers.
+        sqlite3.connect = benchmark_connect
+        try:
+            host.start()
+        finally:
+            sqlite3.connect = connect
+    else:
+        host.start()
     def write(data):
         print(json.dumps(data),flush=True)
     try:
@@ -75,6 +98,10 @@ def worker(server,state,clients):
                 break
             if cmd=="sample":
                 write(process_memory())
+            elif cmd=="sqlite":
+                with host.lock:
+                    write({key: db.conn.execute("PRAGMA "+key).fetchone()[0] for key in
+                           ("main.cache_size","temp_store","main.page_size","main.synchronous","main.journal_mode")})
             elif cmd=="profiles":
                 write([identity.create_profile(f"内存测量{i:02}") for i in range(clients)])
             elif cmd=="tickets":
@@ -114,10 +141,14 @@ def worker(server,state,clients):
 
 
 @contextmanager
-def running(server,state,clients):
+def running(server,state,clients,*,cache_kib=None,temp_memory=False):
     state.mkdir(exist_ok=True)
     cmd=[sys.executable,"-B","-X","utf8",str(Path(__file__).resolve()),"--worker","--server",
          str(server),"--state",str(state),"--clients",str(clients)]
+    if cache_kib:
+        cmd.extend(["--cache-kib", str(cache_kib)])
+    if temp_memory:
+        cmd.append("--temp-memory")
     proc=subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,text=True,encoding="utf8")
     def receive():
         result=proc.stdout.readline()
@@ -258,10 +289,12 @@ if __name__=="__main__":
     ap.add_argument("--output",type=Path)
     ap.add_argument("--worker",action="store_true",help=argparse.SUPPRESS)
     ap.add_argument("--server",type=Path,help=argparse.SUPPRESS)
+    ap.add_argument("--cache-kib",type=int,help=argparse.SUPPRESS)
+    ap.add_argument("--temp-memory",action="store_true",help=argparse.SUPPRESS)
     ap.add_argument("--state",type=Path,help=argparse.SUPPRESS)
     args=ap.parse_args()
     if args.worker:
-        use(args.server);worker(args.server,args.state,args.clients)
+        use(args.server);worker(args.server,args.state,args.clients,cache_kib=args.cache_kib,temp_memory=args.temp_memory)
     else:
         if not (args.a and args.b and args.pairs>0 and args.clients>0):
             ap.error("--a and --b are required, pairs and clients must be positive")

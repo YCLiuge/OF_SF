@@ -10,6 +10,7 @@ import sqlite3
 import threading
 import time
 import unicodedata
+from weakref import WeakValueDictionary
 
 from local_identity import SLOT, PROFILE_KEY, _digest, chosen_name, visible_nickname
 from profile_issuance import authorizes_game_key
@@ -21,7 +22,7 @@ N, R, P = 32768, 8, 1
 SALT_SIZE = 16
 RESUME = re.compile(r"ofr_[A-Za-z0-9_-]{43}\Z", re.ASCII)
 RESUME_TTL = 8 * 3600
-RESUME_GRACE = 120
+RESUME_GRACE = 15 * 60
 # Only a launcher that already consumed a valid password login can obtain this receipt.
 # It cannot authenticate a game connection; the bridge redeems it after channel verification.
 FIRST_LAUNCH_TTL = 3600
@@ -402,8 +403,19 @@ def reserve_native(identity,body):
         return {"realm":"overfield-local-v1","slot":slot,"ticket":value,"expires_in":300,"resume":resume}
 
 
+_end_writers = WeakValueDictionary()
+_end_writers_lock = threading.Lock()
+
+
 def end_native_session(identity,slot,game_digest,*,logout):
-    with identity._write() as db:
+    # Let only one disconnect per file contend for SQLite in this process.
+    # Account operations and other processes still acquire SQLite's own lock.
+    path = getattr(identity, "path", identity)
+    with _end_writers_lock:
+        writer = _end_writers.get(path)
+        if writer is None:
+            writer = _end_writers[path] = threading.Lock()
+    with writer, identity._write() as db:
         if db.execute("SELECT 1 FROM sqlite_schema WHERE name='realm_native_resume'").fetchone():
             if logout:
                 db.execute("""DELETE FROM tickets WHERE ticket_hash=(

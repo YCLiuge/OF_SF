@@ -2,11 +2,42 @@
 import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 from local_game_service import LocalGameService,MsgId,pb
 from local_identity import LocalIdentity
 from test_game_realm import join,login,next_msg
 from test_observed_initialization import call
+
+
+def check_roster_snapshot(conn, owner, friend, other):
+    from private_initial_queries import friends
+    conn.execute("SAVEPOINT roster_test")
+    try:
+        conn.executemany("INSERT INTO friend(player_id,friend_id,friend_status,alias) VALUES(?,?,?,?)",
+                         [(owner,other,pb.FriendStatus_BLACK,"blocked"), (owner,friend,pb.FriendStatus_FRIEND,"known")])
+        conn.execute("UPDATE players SET sign='hidden',birthday='2000-02-29',is_hide_birthday=1,hide_value=? WHERE player_id=?",
+                     (pb.HideType_SIGN_Type | pb.HideType_Account_Type, friend))
+        conn.execute("UPDATE players SET sign='visible',birthday='2004-04-01',is_hide_birthday=0,hide_value=0 WHERE player_id=?", (other,))
+        conn.execute("INSERT OR REPLACE INTO player_kv VALUES(?,'player','phone_case',?)", (friend,b"8103"))
+        queries = []
+        conn.set_trace_callback(queries.append)
+        response = pb.FriendRsp()
+        try:
+            assert friends(SimpleNamespace(player_id=owner), pb.FriendReq(type=0), response) == pb.StatusCode_OK
+        finally:
+            conn.set_trace_callback(None)
+        assert len(queries) == 1 and queries[0].lstrip().upper().startswith("SELECT")
+        first, second = response.info
+        assert [entry.alias for entry in response.info] == ["known", "blocked"]
+        assert first.info.player_id == friend and first.info.is_online and first.info.phone_case == 8103
+        assert not first.info.sign and not first.info.birthday and not first.info.account_type
+        assert second.info.player_id == other and second.info.sign == "visible" and second.info.birthday == "2004-04-01"
+        assert conn.in_transaction
+    finally:
+        conn.execute("ROLLBACK TO roster_test")
+        conn.execute("RELEASE roster_test")
+    assert not conn.execute("SELECT 1 FROM friend WHERE player_id=?", (owner,)).fetchone()
 
 
 def run(root,resources):
@@ -35,6 +66,7 @@ def run(root,resources):
             from utils import db
             fill = list(range(8000000,8000200))
             with host.lock,db.conn:
+                check_roster_snapshot(db.conn, owner, friend, other)
                 db.conn.executemany("INSERT INTO players(player_id) VALUES(?)", [(key,) for key in fill])
                 db.conn.executemany("INSERT INTO friend(player_id,friend_id,friend_status) VALUES(?,?,?)",
                                     [(owner,key,pb.FriendStatus_FRIEND) for key in fill])

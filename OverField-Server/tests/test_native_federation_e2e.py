@@ -139,7 +139,7 @@ def observe(sock, wanted, seconds=7, *, absent=False):
 
 def run(tmp):
     a_uid, b_uid = 1000001, 2000001
-    configs = make_configs(tmp / "certs", ("a","b"), {9999:"a", 1:"b"},
+    configs = make_configs(tmp / "certs", ("a","b"), {9999:["a","b"], 1:"b"},
                            uid_ranges={"a":(a_uid,1999999), "b":(b_uid,2999999)})
     http_a, game_a, http_b, game_b = ports(4)
     with ExitStack() as stack:
@@ -160,7 +160,14 @@ def run(tmp):
         observe(two, ("move",b_uid,-323))
         observe(one, ("move",b_uid,-323), 1.3, absent=True)
 
-        # Scene 1 has the other owner. Both players stay on their original game sockets.
+        # Channel 2 of the same plaza is served by the other presence node.
+        switch(one, 9999, 2)
+        observe(one, ("enter",b_uid,"player-b"))
+        observe(two, ("enter",a_uid,"player-a"))
+        move(one, -722)
+        observe(two, ("move",a_uid,-722))
+
+        # A single-owner scene shares the topology with the sharded plaza.
         switch(one, 1, 1)
         switch(two, 1, 1)
         observe(one, ("enter",b_uid,"player-b"))

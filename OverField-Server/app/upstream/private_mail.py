@@ -20,14 +20,25 @@ CLAIM_ALL = pb.MailOperateType_CLAIM_ALL
 COLLECT = pb.MailOperateType_COLLECT
 INSTANCE_TYPES = {"weapon": pb.EBagItemTag_Weapon, "armor": pb.EBagItemTag_Armor, "poster": pb.EBagItemTag_Poster,
                   "treasure": pb.EBagItemTag_TreasureMap, "pet": pb.EBagItemTag_Pet}
+MAIL_BOUNDS_QUERY = """SELECT coalesce((SELECT last_batch FROM realm_mail_cursor WHERE player_id=?),0),
+    coalesce((SELECT max(id) FROM authority.realm_mail_batches),0)"""
 
 
-def deliver_published(session, *, notify=True):
+def heartbeat_settings(session):
+    """Take one fresh authority snapshot for a ping's calendar, fireworks and due mailbox."""
+    from private_events import SETTINGS_QUERY, raw_settings
+    if time.monotonic() < getattr(session, "mail_poll_at", 0):
+        return raw_settings(), None
+    cursor, last, raw = db.conn.execute(
+        MAIL_BOUNDS_QUERY + ", (" + SETTINGS_QUERY + ")", (session.player_id,)).fetchone()
+    return raw, (cursor, last)
+
+
+def deliver_published(session, *, notify=True, bounds=None):
     """Materialize eligible immutable campaigns and advance the durable cursor in one transaction."""
     from private_wishes import send_mail
     pid = session.player_id
-    cursor, last = db.conn.execute("""SELECT coalesce((SELECT last_batch FROM realm_mail_cursor WHERE player_id=?),0),
-        coalesce((SELECT max(id) FROM authority.realm_mail_batches),0)""", (pid,)).fetchone()
+    cursor, last = bounds if bounds is not None else db.conn.execute(MAIL_BOUNDS_QUERY, (pid,)).fetchone()
     if cursor >= last:
         return
     rows = db.conn.execute("""SELECT id,issued,payload FROM authority.realm_mail_batches
@@ -45,10 +56,10 @@ def deliver_published(session, *, notify=True):
         ON CONFLICT(player_id) DO UPDATE SET last_batch=excluded.last_batch""", (pid,last))
 
 
-def poll(session):
+def poll(session, *, bounds=None):
     now = time.monotonic()
     if now >= getattr(session,"mail_poll_at",0):
-        deliver_published(session)
+        deliver_published(session, bounds=bounds)
         session.mail_poll_at = now + 15
 
 
@@ -138,6 +149,9 @@ def pets_in_mail(mails):
 
 
 def claim(pid, mails, rsp):
+    import private_offer_mail
+    offers = private_offer_mail.selections(pid, mails)
+    gift_notices = []
     receipt = pb.ShopBuyRsp()
     pack = pb.PackNotice(status=pb.StatusCode_OK)
     if not db.conn.in_transaction:
@@ -149,10 +163,23 @@ def claim(pid, mails, rsp):
             rsp.status = pb.StatusCode_PET_GRID_FULL
             return []
         for mail in mails:
-            for item in mail.items:
-                templates(pid, item.item_id, item.num, receipt, pack)
-            for detail in mail.reward:
-                attachment(pid, detail, receipt, pack)
+            if mail.mail_id in offers and mail.sender == private_offer_mail.SENDER:
+                status, grant, inventory, extra = private_offer_mail.settle(pid, mail, offers[mail.mail_id])
+                if status == pb.StatusCode_OK:
+                    receipt.items.extend(grant.items)
+                    pack.items.extend(inventory.items)
+                    gift_notices.extend(extra)
+                elif status in (pb.StatusCode_SHOP_GRID_BUY_NUM_LIMIT, pb.StatusCode_Activity_Close, pb.StatusCode_MAIL_NO_REWARD):
+                    # A different entry point may have exhausted this offer, or its season may have ended.
+                    if rsp.operate_type == CLAIM:
+                        rsp.status = status
+                else:
+                    raise UnsupportedGoods
+            else:
+                for item in mail.items:
+                    templates(pid, item.item_id, item.num, receipt, pack)
+                for detail in mail.reward:
+                    attachment(pid, detail, receipt, pack)
             mail.mail_state = pb.MailState_CLAIMED
             save(pid, mail, rsp)
         rsp.claim_result.extend(receipt.items)
@@ -172,7 +199,7 @@ def claim(pid, mails, rsp):
     notices = [(MsgId.PackNotice, pack)] if pack.items else []
     if level is not None:
         notices.append((MsgId.PlayerLevelExpNotice, level))
-    return notices
+    return notices + gift_notices
 
 
 def operate(session, req, packet_id):

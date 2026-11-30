@@ -2,7 +2,7 @@
 import secrets
 
 from utils.res_loader import res
-from private_gacha_rewards import record
+from private_gacha_rewards import record, total
 from private_shop import in_window,now
 from proto import net_pb2 as pb
 from realm_gacha import FASHION
@@ -61,7 +61,7 @@ def select(s,req,rsp):
         db.conn.execute("""INSERT INTO private_fashion_wishes(player,pool,item) VALUES(?,?,?)
             ON CONFLICT(player) DO UPDATE SET pool=excluded.pool,item=excluded.item,misses=0
             WHERE pool!=excluded.pool OR item!=excluded.item""",(s.player_id,req.poo_id,req.item_id))
-    rsp.info.CopyFrom(info(s.player_id,db.get_total_gacha_num(s.player_id,FASHION)))
+    rsp.info.CopyFrom(info(s.player_id,total(db.conn,s.player_id,FASHION)))
     return pb.StatusCode_OK
 
 
@@ -146,5 +146,5 @@ def draw(s,req,rsp,pending,pool):
     if wished:
         db.conn.execute("UPDATE private_fashion_wishes SET misses=? WHERE player=?",
                         (0 if wished in items else min(100,misses+1),pid))
-    rsp.info.CopyFrom(info(pid,db.get_total_gacha_num(pid,FASHION)))
+    rsp.info.CopyFrom(info(pid,total(db.conn,pid,FASHION)))
     return pb.StatusCode_OK

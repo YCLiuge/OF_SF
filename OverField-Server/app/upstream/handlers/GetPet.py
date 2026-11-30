@@ -1,4 +1,6 @@
-from private_request import handler
-from private_pets import page
+from functools import partial
 
-Handler = handler("GetPet", page)
+from private_inventory import page
+from private_request import handler
+
+Handler = handler("GetPet", partial(page, kind="pet"))

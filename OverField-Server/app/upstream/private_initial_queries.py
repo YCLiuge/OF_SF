@@ -4,7 +4,7 @@ import time
 from dataclasses import dataclass
 from proto import net_pb2 as pb
 from utils import db
-from utils.pb_create import make_PlayerBriefInfo
+from utils.pb_create import friend_briefs, make_PlayerBriefInfo
 from utils.res_loader import res
 
 
@@ -20,11 +20,9 @@ def value(pid, ns, key, default=None):
 def friends(session, req, rsp):
     if req.type not in (0,1,2,3):
         return pb.StatusCode_BAD_REQ
-    rows=db.get_friend_info(session.player_id,None,"friend_id,friend_status,alias,friend_tag,friend_intimacy,friend_background")
-    for friend,state,alias,tag,intimacy,bg in rows:
-        if state and (req.type == 0 or req.type == state):
-            entry=rsp.info.add(alias=alias, friend_tag=tag, friend_intimacy=intimacy, friend_background=bg)
-            make_PlayerBriefInfo(friend,entry.info)
+    for alias, tag, intimacy, background, *profile in friend_briefs(session.player_id, req.type):
+        entry = rsp.info.add(alias=alias, friend_tag=tag, friend_intimacy=intimacy, friend_background=background)
+        make_PlayerBriefInfo(profile[0], entry.info, row=profile)
     return pb.StatusCode_OK
 
 

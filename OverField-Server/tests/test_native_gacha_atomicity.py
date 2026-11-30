@@ -18,6 +18,50 @@ from utils import db
 from utils.pb_create import make_item
 
 
+def check_history_counts():
+    import private_gacha_rewards as ledger
+    for recursive in (0, 1):
+        conn = sqlite3.connect(":memory:")
+        try:
+            conn.execute(f"PRAGMA recursive_triggers={recursive}")
+            conn.execute("CREATE TABLE gacha_record(id INTEGER PRIMARY KEY AUTOINCREMENT,player_id INTEGER,gacha_id INTEGER)")
+            conn.executemany("INSERT INTO gacha_record VALUES(?,?,?)", ((1,1,8),(2,1,8),(3,2,9)))
+            with patch.object(ledger, "MIN_CACHED_DRAWS", 2):
+                ledger.setup(conn)
+                assert conn.execute("SELECT * FROM private_gacha_counts").fetchall() == [(1,8,2)]
+                ledger.learn_total(conn, 2, 9, 1)
+                assert conn.execute("SELECT count(*) FROM private_gacha_counts").fetchone() == (1,)
+            def verify():
+                for player in (1, 2):
+                    for pool in (8, 9):
+                        count, = conn.execute("SELECT count(*) FROM gacha_record WHERE player_id=? AND gacha_id=?",
+                                              (player,pool)).fetchone()
+                        assert ledger.total(conn,player,pool) == count
+                ledger.setup(conn)  # Reopening the current schema preserves all counts.
+            verify()
+            conn.commit()
+            for sql in (
+                "INSERT OR REPLACE INTO gacha_record VALUES(1,2,9)",
+                "INSERT OR IGNORE INTO gacha_record VALUES(2,2,9)",
+                "UPDATE gacha_record SET gacha_id=9 WHERE id=2",
+                "UPDATE OR REPLACE gacha_record SET rowid=2,player_id=1,gacha_id=8 WHERE id=3",
+                "INSERT INTO gacha_record(player_id,gacha_id) VALUES(1,9)",
+                "DELETE FROM gacha_record WHERE player_id=2",
+            ):
+                conn.execute(sql)
+                verify()
+                with patch.object(ledger, "MIN_CACHED_DRAWS", 2):
+                    for player in (1, 2):
+                        for pool in (8, 9):
+                            ledger.learn_total(conn,player,pool,ledger.total(conn,player,pool))
+                verify()
+            conn.rollback()
+            verify()
+            assert ledger.total(conn,1,8) == 2 and ledger.total(conn,2,9) == 1
+        finally:
+            conn.close()
+
+
 def draw(sock, packet_id, single=False, notices=None):
     req = pb.GachaReq(gacha_id=2000, is_single=single)
     sock.sendall(encode(MsgId.GachaReq, req.SerializeToString(), packet_id))
@@ -38,6 +82,8 @@ def snapshot(pid):
              for table in tables}
     state["grants"] = db.conn.execute("""SELECT r.* FROM private_gacha_rewards r
         JOIN gacha_record g ON g.id=r.record_id WHERE g.player_id=? ORDER BY g.id""", (pid,)).fetchall()
+    state["counts"] = db.conn.execute("SELECT pool,pulls FROM private_gacha_counts WHERE player=? ORDER BY pool",
+                                      (pid,)).fetchall()
     return state
 
 
@@ -212,22 +258,29 @@ def outer_commit_rollback(root, resources):
                 baseline = snapshot(pid)
 
             def reject_commit(name, req, packet, check_pending):
-                drain = game._drain_scene_events
+                command = getattr(MsgId, name + "Req")
+                handler = game.handlers[command]
+                handle = handler.handle
 
-                def break_commit():
-                    drain()
-                    assert db.conn.in_transaction and session.commit_callbacks and session.responses
+                def break_commit(*args):
+                    result = handle(*args)
+                    assert db.conn.in_transaction and session.commit_callbacks
+                    assert any(call.args[0] == getattr(MsgId, name + "Rsp") for call in send.call_args_list)
                     check_pending()
                     db.conn.execute("INSERT INTO fk_child VALUES(1)")  # succeeds until COMMIT
+                    return result
 
-                with game.lock, patch.object(game, "_drain_scene_events", break_commit):
+                with (game.lock, patch.object(handler, "handle", break_commit),
+                      patch.object(session, "send", wraps=session.send) as send):
+                    sequence = session.sequence
                     try:
-                        game._handle(session, getattr(MsgId, name + "Req"), packet, req.SerializeToString())
+                        game._handle(session, command, packet, req.SerializeToString())
                     except sqlite3.IntegrityError as failure:
                         assert failure.sqlite_errorcode == sqlite3.SQLITE_CONSTRAINT_FOREIGNKEY
                     else:
                         raise AssertionError("Expected outer COMMIT to fail")
                     assert not db.conn.in_transaction and not session.commit_callbacks and not session.responses
+                    assert session.sequence == sequence
                     assert session not in game.pending_publish
                     assert not db.conn.execute("SELECT 1 FROM fk_child").fetchall()
 
@@ -287,6 +340,7 @@ def outer_commit_rollback(root, resources):
 
 
 if __name__ == "__main__":
+    check_history_counts()
     parser = argparse.ArgumentParser()
     parser.add_argument("--resources", required=True, type=Path)
     with TemporaryDirectory() as tmp:

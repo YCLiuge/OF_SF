@@ -6,7 +6,7 @@ from private_channels import HOME, owner_for
 from proto import net_pb2 as pb
 from realm_uids import public_uid
 from utils import db
-from utils.pb_create import active_outfit, make_SceneCharacterOutfitPreset
+from utils.pb_create import make_SceneCharacterOutfitPreset
 from utils.res_loader import res
 
 
@@ -46,7 +46,7 @@ def character_message(owner,cid,fid,seat):
     raw=db.get_characters(owner,cid)
     if raw:
         char=pb.Character.FromString(raw[0])
-        make_SceneCharacterOutfitPreset(owner,active_outfit(char),result.outfit_preset)
+        make_SceneCharacterOutfitPreset(owner,char,result.outfit_preset)
     return result
 
 

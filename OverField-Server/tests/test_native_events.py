@@ -41,7 +41,29 @@ def toggled(frames, opened):
             for aid in msg.activity_id}
 
 
+def check_shared_calendar():
+    import private_events
+    start = datetime(2026, 11, 24, 5, tzinfo=CN)
+    activities = {
+        1: {"i_d": 1, "new_activity_type": 11},
+        DAILY: {"i_d": DAILY, "opening_time": "2026-11-24 05:01:00",
+                "closing_time": "2026-11-24 05:01:00"},
+    }
+    overrides = {}
+    with patch.object(private_events, "res") as catalog:
+        catalog.index.return_value = activities
+        end, normal, _ = private_events._calendar(start, overrides, False)
+        assert end == start.replace(minute=1) and not normal
+        assert private_events._calendar(start.replace(second=30), overrides, False)[1] is normal
+        assert set(private_events._calendar(start, overrides, True)[1]) == {1}
+        assert set(private_events._calendar(end, overrides, False)[1]) == {DAILY}
+        assert not private_events._calendar(end.replace(second=1), overrides, False)[1]
+        assert not private_events._calendar(end, {DAILY: {"enabled": False}}, False)[1]
+        assert not private_events._calendar(start, overrides, False)[1]
+
+
 def run(root, resources):
+    check_shared_calendar()
     identity = LocalIdentity(root / "identity.sqlite3")
     slots = [identity.create_profile(name) for name in ("每日甲", "每日乙")]
     service = LocalGameService(identity, root, resources, port=0)

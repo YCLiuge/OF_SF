@@ -1,6 +1,15 @@
 """Persist the native nearby, world and private chat channels on the selected realm."""
+from collections import OrderedDict
+from contextlib import contextmanager
+import sqlite3
+from threading import Lock
 import time
+from typing import NamedTuple
 
+from google.protobuf.message import DecodeError
+
+import realm_uids
+from local_game_wire import MAX_BODY, broadcast_frames
 from network.msg_id import MsgId
 from proto import net_pb2 as pb
 from server.scene_data import channel_members, online_session
@@ -10,6 +19,86 @@ from private_chat_text import message_text
 from private_friends import peer_exists,state
 
 NEAR,WORLD,DM=pb.ChatChannel_Default,pb.ChatChannel_ChatRoom,pb.ChatChannel_Private
+_PREFETCH_MESSAGE_LIMIT = 100
+_PREFETCH_ROW_BYTES = 2 * 1024
+_RECENT_HISTORY_KEYS = 16
+_CACHED_HISTORIES = 16
+_CACHED_RESPONSE_BYTES = 64 * 1024
+_TRANSCRIPT = """FROM private_chat_messages WHERE kind=? AND room=? AND subroom=?
+                  ORDER BY seq DESC LIMIT ?"""
+
+
+class PreparedHistory(NamedTuple):
+    peer: int
+    limit: int
+    latest: int | None
+    uid_revision: int
+    payload: bytes
+
+
+class HistoryReaders:
+    """Bound the read connections and responses waiting to enter gameplay."""
+
+    def __init__(self, readers):
+        self._readers = readers
+        self._cache = OrderedDict()
+        self._recent = OrderedDict()
+        self._cache_lock = Lock()
+
+    @contextmanager
+    def prepare(self, player, body):
+        with self._readers.borrow() as reader:
+            prepared = body
+            if reader is not None:
+                try:
+                    prepared = self._prepare_history(reader, player, body)
+                except (sqlite3.Error, DecodeError):
+                    pass  # Let the transactional handler report errors in its normal order.
+            if prepared is not body:
+                yield prepared
+                return
+        yield body
+
+    def _prepare_history(self, reader, player, body):
+        peer = pb.PrivateChatMsgRecordReq.FromString(body).target_player_id
+        limit = global_value("ChatMsgRecordLimit")
+        if not peer or player == peer or not 0 < limit <= _PREFETCH_MESSAGE_LIMIT:
+            return body
+        key = _dm_key(player, peer)
+        cache_key = (key, limit)
+        with self._cache_lock:
+            cached = self._cache.get(cache_key)
+            if cached is not None:
+                self._cache.move_to_end(cache_key)
+            elif cache_key not in self._recent:
+                # Require a repeated access before speculatively reading a cold pair.
+                self._recent[cache_key] = None
+                if len(self._recent) > _RECENT_HISTORY_KEYS:
+                    self._recent.popitem(last=False)
+                return body
+            else:
+                self._recent.move_to_end(cache_key)
+        revision = realm_uids.outgoing_revision()
+        if cached is not None and cached.uid_revision == revision and cached.latest == _latest_sequence(reader, key):
+            # The pair shares a transcript. Each request still names its own recipient.
+            return cached if cached.peer == peer else cached._replace(peer=peer)
+
+        rows = reader.execute("SELECT seq, CASE WHEN length(body)<=? THEN body END " + _TRANSCRIPT,
+                              (_PREFETCH_ROW_BYTES, *key, limit)).fetchall()
+        if any(raw is None for _, raw in rows):
+            return body
+        # The rows and their latest sequence come from the same SQLite snapshot.
+        latest = rows[0][0] if rows else None
+        response = pb.PrivateChatMsgRecordRsp(status=pb.StatusCode_OK, msg_record=_decode_transcript(rows))
+        payload = realm_uids.outgoing(response).SerializeToString()
+        prepared = PreparedHistory(peer, limit, latest, revision, payload)
+        if rows and len(payload) <= _CACHED_RESPONSE_BYTES:
+            with self._cache_lock:
+                self._cache[cache_key] = prepared
+                self._cache.move_to_end(cache_key)
+                if len(self._cache) > _CACHED_HISTORIES:
+                    self._cache.popitem(last=False)
+        return prepared
 
 
 def now():
@@ -26,6 +115,8 @@ def setup():
         CREATE TABLE IF NOT EXISTS private_chat_contacts(
             player INTEGER NOT NULL, peer INTEGER NOT NULL, newest INTEGER NOT NULL, read_to INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY(player,peer));
+        CREATE INDEX IF NOT EXISTS private_chat_recent_contacts
+            ON private_chat_contacts(player,newest DESC,peer,read_to);
     """)
     # Early private builds split nearby history by (scene, channel). Both map to the same actual channel.
     db.conn.execute("UPDATE private_chat_messages SET room=subroom,subroom=0 WHERE kind=? AND room>0 AND subroom>0",(NEAR,))
@@ -40,13 +131,28 @@ def nearby(session):
     return (NEAR,session.channel_id,0)
 
 
+def _transcript_rows(conn, key, limit):
+    return conn.execute("SELECT seq,body " + _TRANSCRIPT, (*key, limit)).fetchall()
+
+
+def _decode_transcript(rows):
+    return [pb.ChatMsgData.FromString(body) for _, body in rows]
+
+
 def transcript(key,newest=False):
-    limit=global_value("ChatMsgRecordLimit")
-    rows=db.conn.execute("""SELECT body FROM private_chat_messages WHERE kind=? AND room=? AND subroom=?
-                            ORDER BY seq DESC LIMIT ?""",(*key,limit)).fetchall()
+    rows = _transcript_rows(db.conn, key, global_value("ChatMsgRecordLimit"))
     if not newest:
         rows.reverse()
-    return [pb.ChatMsgData.FromString(raw) for (raw,) in rows]
+    return _decode_transcript(rows)
+
+
+def _dm_key(player, peer):
+    return (DM, *sorted((player, peer)))
+
+
+def _latest_sequence(conn, key):
+    row = conn.execute("SELECT seq " + _TRANSCRIPT, (*key, 1)).fetchone()
+    return row[0] if row else None
 
 
 def public_history(session,key):
@@ -99,14 +205,30 @@ def unread(player,peer,seq,read):
         (player,peer,seq,seq if read else 0))
 
 
-def history(session,req,rsp):
-    player,peer=session.player_id,req.target_player_id
-    if not peer or player==peer or not peer_exists(peer):
-        return pb.StatusCode_PLAYER_NOT_FOUND
-    key=(DM,*sorted((player,peer)))
-    rsp.msg_record.extend(transcript(key,newest=True))
-    db.conn.execute("UPDATE private_chat_contacts SET read_to=newest WHERE player=? AND peer=?",(player,peer))
-    return pb.StatusCode_OK
+def history(session, peer, prepared=None):
+    player = session.player_id
+    if not peer or player == peer:
+        return pb.PrivateChatMsgRecordRsp(status=pb.StatusCode_PLAYER_NOT_FOUND)
+    key = _dm_key(player, peer)
+    # Validate the committed transcript, recipient identity and receipt together. A
+    # repeated read needs no write transaction, even while other players are writing.
+    state = db.conn.execute("""SELECT c.newest<>c.read_to, (SELECT seq FROM private_chat_messages
+            WHERE kind=? AND room=? AND subroom=? ORDER BY seq DESC LIMIT 1)
+        FROM private_slots s JOIN players p ON p.player_id=s.player_id
+        LEFT JOIN private_chat_contacts c ON c.player=? AND c.peer=s.player_id
+        WHERE s.player_id=?""", (*key, player, peer)).fetchone()
+    if state is None:
+        return pb.PrivateChatMsgRecordRsp(status=pb.StatusCode_PLAYER_NOT_FOUND)
+    unread, latest = state
+    if (prepared is not None and prepared.limit == global_value("ChatMsgRecordLimit")
+            and prepared.latest == latest and prepared.uid_revision == realm_uids.outgoing_revision()):
+        response = prepared.payload
+    else:
+        response = pb.PrivateChatMsgRecordRsp(status=pb.StatusCode_OK, msg_record=transcript(key, newest=True))
+    if unread:
+        db.conn.execute("UPDATE private_chat_contacts SET read_to=newest WHERE player=? AND peer=? AND read_to<>newest",
+                        (player, peer))
+    return response
 
 
 def expression_ok(player,emotion):
@@ -119,41 +241,65 @@ def expression_ok(player,emotion):
     return bool(source and pb.Achieve.FromString(source).count>=cfg.get("count_param",1))
 
 
-def send(session,req,rsp):
-    player=session.player_id
-    kind=req.type
-    if kind not in (NEAR,WORLD,DM):
-        return pb.StatusCode_BAD_REQ
-    text=message_text(req.text,getattr(session,"chat_guard",None))
-    if text is None or not text and not req.expression:
-        return pb.StatusCode_BAD_REQ
-    if req.expression and not expression_ok(player,req.expression):
-        return pb.StatusCode_CFG_NOT_FOUND
-    peer=req.player_id
+class PreparedText(NamedTuple):
+    kind: int
+    peer: int
+    text: str | None
+
+
+class TextResult(NamedTuple):
+    response: pb.SendChatMsgRsp
+    recipients: tuple = ()
+    notice_body: bytes = b""
+
+
+def prepare_text(session, body):
+    """Parse and filter ordinary text against this connection's immutable credential guard."""
+    from private_gm import chat_command
+    try:
+        req = pb.SendChatMsgReq.FromString(body)
+    except DecodeError:
+        return None  # Preserve the handler's action-challenge and decoding order.
+    if (req.expression or req.type not in (NEAR, WORLD, DM) or
+            req.text.lstrip().startswith("/") or chat_command(req.text)):
+        return None
+    return PreparedText(req.type, req.player_id, message_text(req.text, getattr(session, "chat_guard", None)))
+
+
+def _rejected(code):
+    return TextResult(pb.SendChatMsgRsp(status=code))
+
+
+def _append(session, kind, peer, text, expression):
+    player = session.player_id
+    if kind not in (NEAR, WORLD, DM) or text is None or not text and not expression:
+        return _rejected(pb.StatusCode_BAD_REQ)
+    if expression and not expression_ok(player, expression):
+        return _rejected(pb.StatusCode_CFG_NOT_FOUND)
     if kind==DM:
         if not peer or peer==player or not peer_exists(peer):
-            return pb.StatusCode_PLAYER_NOT_FOUND
+            return _rejected(pb.StatusCode_PLAYER_NOT_FOUND)
         if pb.FriendStatus_BLACK in (state(player,peer),state(peer,player)):
-            return pb.StatusCode_FRIEND_BLACK
-        key=(DM,*sorted((player,peer)))
+            return _rejected(pb.StatusCode_FRIEND_BLACK)
+        key=_dm_key(player,peer)
     else:
         key=nearby(session) if kind==NEAR else (WORLD,session.chat_channel_id,0)
     sent=now()
     cfg=next(row for row in res["Chat"]["chat"]["datas"] if row.get("new_channel_type",0)==kind)
     last=db.conn.execute("SELECT MAX(sent) FROM private_chat_messages WHERE author=? AND kind=?",(player,kind)).fetchone()[0]
     if last and sent-last<cfg.get("interval_seconds",0)*1000:
-        return pb.StatusCode_BAD_REQ
+        return _rejected(pb.StatusCode_BAD_REQ)
     if cfg.get("enabled_repeatting") and cfg.get("repeated_times"):
         recent=db.conn.execute("""SELECT body FROM private_chat_messages WHERE author=? AND kind=? AND room=? AND subroom=? AND sent>=?
             ORDER BY seq DESC LIMIT ?""",(player,*key,sent-cfg["repeated_time"]*1000,global_value("ChatMsgRecordLimit")))
         matching=0
         for (raw,) in recent:
             prev=pb.ChatMsgData.FromString(raw)
-            if (prev.text,prev.expression)==(text,req.expression):matching+=1
-        if matching>=cfg["repeated_times"]:return pb.StatusCode_BAD_REQ
+            if (prev.text,prev.expression)==(text,expression):matching+=1
+        if matching>=cfg["repeated_times"]:return _rejected(pb.StatusCode_BAD_REQ)
     name,head,badge,frame=db.get_players_info(player,"player_name,head,team_leader_badge,avatar_frame")
-    msg=pb.ChatMsgData(player_id=player,name=name,head=head,badge=badge,avatar_frame=frame,text=text,expression=req.expression,send_time=sent)
-    if req.expression:
+    msg=pb.ChatMsgData(player_id=player,name=name,head=head,badge=badge,avatar_frame=frame,text=text,expression=expression,send_time=sent)
+    if expression:
         from private_bless_tasks import record as prayer
         prayer(session,74,only=522001)
     seq=db.conn.execute("INSERT INTO private_chat_messages(kind,room,subroom,author,sent,body) VALUES(?,?,?,?,?,?)",
@@ -166,13 +312,42 @@ def send(session,req,rsp):
         unread(player,peer,seq,True)
         unread(peer,player,seq,False)
     notice=pb.ChatMsgNotice(status=pb.StatusCode_OK,type=kind,msg=msg)
-    if kind==DM:
-        destination=online_session(peer)
-        if destination:
-            destination.send(MsgId.ChatMsgNotice,notice,0)
+    if kind == DM:
+        target = online_session(peer)
+        recipients = (target,) if target is not None else ()
     else:
-        for destination in channel_members(key[1], world=kind==WORLD):
-            if destination is not session:  # The sender's client adds its own SendChatMsgRsp.
-                destination.send(MsgId.ChatMsgNotice,notice,0)
-    rsp.text=text
-    return pb.StatusCode_OK
+        recipients = tuple(s for s in channel_members(key[1], world=kind == WORLD) if s is not session)
+    wire = b""
+    if recipients:
+        wire = realm_uids.outgoing(notice).SerializeToString()
+        if len(wire) > MAX_BODY:
+            # Old saves can contain invalid profile strings. The append must still roll back.
+            raise ValueError("response too large")
+    return TextResult(pb.SendChatMsgRsp(status=pb.StatusCode_OK, text=text), recipients, wire)
+
+
+def append_text(session, prepared):
+    """Write one plain message in the caller's transaction. Publication follows commit."""
+    return _append(session, prepared.kind, prepared.peer, prepared.text, 0)
+
+
+def _stage_notice(result):
+    msg_id = MsgId.ChatMsgNotice
+    frames = broadcast_frames(msg_id, result.notice_body) if len(result.recipients) > 1 else None
+    for destination in result.recipients:
+        destination.send(msg_id, result.notice_body, 0, is_bin=True, broadcast=frames)
+
+
+def stage_text(session, packet_id, result):
+    _stage_notice(result)
+    session.send(MsgId.SendChatMsgRsp, result.response, packet_id)
+
+
+def send(session, req, rsp):
+    if req.type not in (NEAR, WORLD, DM):
+        return pb.StatusCode_BAD_REQ
+    text = message_text(req.text, getattr(session, "chat_guard", None))
+    result = _append(session, req.type, req.player_id, text, req.expression)
+    _stage_notice(result)
+    rsp.CopyFrom(result.response)
+    return rsp.status

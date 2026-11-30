@@ -59,6 +59,19 @@ class SceneTest(unittest.TestCase):
                 self.publish("a", invalid, seq=2)
         self.assertEqual(self.read("b","a"), [a])
 
+    def test_public_channels_of_one_scene_have_distinct_owners(self):
+        self.world.owners[10] = ("a", "b")
+        for node, accepted, rejected in (("a", (1, 3), 2), ("b", (2, 4), 3)):
+            self.world.node_id = node
+            self.owner = SceneOwner(self.world, (1, 100), lambda: self.time)
+            actors = [self.actor(3000001 + i, channel) for i, channel in enumerate(accepted)]
+            self.publish("c", actors)
+            self.publish("b", [self.actor(2000001, accepted[0])])
+            self.assertEqual(self.read("b", "c"), actors[:1])
+            with self.assertRaises(ValueError):
+                self.publish("c", [self.actor(3000001, rejected)], seq=2)
+            self.assertEqual(self.read("b", "c"), actors[:1])
+
 
     def test_restart_same_service_reopens_worker_with_fresh_scene(self):
         from contextlib import closing
@@ -69,7 +82,7 @@ class SceneTest(unittest.TestCase):
 
         transport = Mock(node_id="a", owners={10:"a"}, uid_ranges={"a":(1000001,1999999)})
         game = SimpleNamespace(realm_rules=SimpleNamespace(public_min=1, public_max=99, uid_start=1000001),
-                               scene_members={}, lock=RLock(), scene_ids={10})
+                               scene_members={}, scene_lock=RLock(), scene_ids={10})
         bridge = SceneBridge(game, transport)
         with closing(sqlite3.connect(":memory:")) as db:
             db.executescript("CREATE TABLE private_slots (player_id INTEGER); CREATE TABLE players (player_id INTEGER);")

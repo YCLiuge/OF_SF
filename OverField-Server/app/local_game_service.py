@@ -1,6 +1,10 @@
 """Privately hosted of-ps gameplay with distinct realm-local identity."""
 import importlib
+from collections import deque
+from contextlib import ExitStack
+from itertools import islice
 import logging
+import os
 import queue
 from pathlib import Path
 import socket
@@ -8,28 +12,125 @@ import socketserver
 import sqlite3
 import struct
 import sys
-from threading import Condition, Event, Lock, RLock, Thread
+from threading import Condition, Event, Lock, RLock, Thread, local
 import time
 
 UPSTREAM = Path(__file__).resolve().parent / "upstream"
 sys.path.insert(0, str(UPSTREAM))
 
 from google.protobuf.message import DecodeError
-from realm_database import open_game_database
+from realm_database import WalReaders, open_game_database
 from network.msg_id import MsgId
 from proto import net_pb2 as pb
 from server import notice_sync, scene_data
 from utils import db, res_loader
-from local_game_wire import broadcast_frames, encode, receive
+from local_game_wire import (MAX_BODY, NO_FRAME, RealmSenders, SessionWriter, broadcast_frames,
+                             buffered_input, encode, receive, receive_buffered)
 import realm_rules
 import realm_uids
 from online_identity import OnlineIdentity
 from remote_realm import RemoteRealm
 from local_identity import SLOT
-from contextlib import ExitStack
 
 _log = logging.getLogger("overfield.local.game")
 _runtime_owner = Lock()
+
+# These handlers affect the requester's stored data. Their network output and
+# after-commit callbacks may become visible only after the SQLite commit.
+_PLAYER_DATA_REQUESTS = frozenset((
+    MsgId.GachaReq, MsgId.ChooseGachaReq, MsgId.GachaFullPickReq,
+    MsgId.GachaListReq, MsgId.GachaRecordReq,
+))
+_PROFILE_WRITES = frozenset((MsgId.SetArchiveInfoReq, MsgId.ChangeHeadReq, MsgId.ChangeSignReq))
+_BAG_PAGES = {MsgId.GetWeaponReq: "weapon", MsgId.GetArmorReq: "armor",
+              MsgId.GetPosterReq: "poster", MsgId.GetPetReq: "pet"}
+
+
+class _TransactionOutput(local):
+    packets = None
+    writer_wakes = None
+
+
+_transaction_output = _TransactionOutput()
+
+
+class _GameplayLock:
+    """Full access always takes storage before scene. Public movement needs only scene."""
+    def __init__(self, storage, scene):
+        self.storage, self.scene = storage, scene
+
+    def acquire(self):
+        self.storage.acquire()
+        try:
+            self.scene.acquire()
+        except BaseException:
+            self.storage.release()
+            raise
+        return True
+
+    def release(self):
+        self.scene.release()
+        self.storage.release()
+
+    __enter__ = acquire
+
+    def __exit__(self, *_):
+        self.release()
+
+
+class _QueuedWrite:
+    def __init__(self, session, packet_id, request):
+        self.session, self.packet_id, self.request = session, packet_id, request
+        self.ready = None
+        self.finished = False
+        self.error = self.result = None
+
+
+class _WriteQueues:
+    """The first waiting connection commits a bounded FIFO batch without a worker or timer."""
+    def __init__(self):
+        self.lock = Lock()
+        self.rooms = {}
+
+    def submit(self, key, job, storage, commit):
+        with self.lock:
+            room = self.rooms.get(key)
+            if room is None:
+                self.rooms[key] = room = deque()
+            else:
+                job.ready = Event()
+            room.append(job)
+        if job.ready is not None:
+            job.ready.wait()
+        if not job.finished:
+            # A busy room hands leadership to its next sender after a bounded commit.
+            # Keep queued jobs visible while waiting for SQLite so they can share that commit.
+            batch = (job,)
+            try:
+                with storage:
+                    with self.lock:
+                        batch = list(islice(room, 32))
+                    commit(batch)
+            except BaseException as exc:
+                for member in batch:
+                    member.error = exc
+            finally:
+                with self.lock:
+                    for member in batch:
+                        room.popleft()
+                        member.finished = True
+                        if member is not job:
+                            member.ready.set()
+                    if room:
+                        room[0].ready.set()
+                    else:
+                        del self.rooms[key]
+        if job.error is not None:
+            raise job.error
+
+
+class _RetryRemaining(Exception):
+    """A profile handler failed before commit and its group has to roll back."""
 
 
 class _PoseCheckpoint:
@@ -44,6 +145,104 @@ class _PoseCheckpoint:
         if self.visit is None:
             return self.player, self.scene, pos, rot
         return pos, rot, self.player, self.scene, self.visit
+
+
+class GameOutbox(queue.Queue):
+    """Count queued and in-flight bytes, and let the writer collect adjacent frames."""
+    max_bytes = 6 * 1024 * 1024
+    batch_bytes = 64 * 1024
+
+    def __init__(self):
+        super().__init__(maxsize=128)
+        self.outstanding = 0
+        self._batched_extra = 0
+        self.writer = None
+
+    def attach(self, writer):
+        with self.mutex:
+            self.writer = writer
+            if writer is not None and self._qsize():
+                writer.wake()
+
+    def _put(self, frame):
+        idle = not self.queue
+        super()._put(frame)
+        if idle and self.writer is not None:
+            wakes = _transaction_output.writer_wakes
+            if wakes is None:
+                self.writer.wake()
+            else:
+                wakes[self.writer] = None
+
+    def offer(self, frame):
+        with self.not_empty:
+            queued = self._qsize()
+            if queued + self._batched_extra >= self.maxsize or self.outstanding + len(frame) > self.max_bytes:
+                return False
+            self._put(frame)
+            self.outstanding += len(frame)
+            self.unfinished_tasks += 1
+            if not queued:
+                self.not_empty.notify()
+            return True
+
+    def next_write(self, block=True):
+        with self.not_empty:
+            while not self._qsize():
+                if not block:
+                    return NO_FRAME
+                self.not_empty.wait()
+            first = self._get()
+            self.not_full.notify()
+            if first is None or not self._qsize():
+                return first
+            size = len(first)
+            frames = [first]
+            # A sentinel is a FIFO fence for logout. Never wait to fill a write.
+            while self._qsize():
+                following = self.queue[0]
+                if following is None or size + len(following) > self.batch_bytes:
+                    break
+                frames.append(self._get())
+                size += len(following)
+            # The original limit allowed one frame in sendall and 128 waiting.
+            self._batched_extra = len(frames) - 1
+        return b"".join(frames)
+
+    def sent(self, size):
+        with self.mutex:
+            self.outstanding -= size
+            self._batched_extra = 0
+
+
+class _DedicatedWriter:
+    """Original per-connection sender for realms prioritizing burst latency."""
+    def __init__(self, session):
+        self.outbox = session.outbox
+        self.finished = Event()
+        Thread(target=self._run, args=(session,), daemon=True, name="private-game-writer").start()
+
+    def wake(self):
+        try:
+            self.outbox.put_nowait(None)
+        except queue.Full:
+            pass  # A busy sender checks running before its next wait.
+
+    def _run(self, session):
+        try:
+            while session.running:
+                frame = session.outbox.next_write()
+                if frame is None:
+                    break
+                try:
+                    session.sock.sendall(frame)
+                except OSError:
+                    session.disconnect()
+                    break
+                finally:
+                    session.outbox.sent(len(frame))
+        finally:
+            self.finished.set()
 
 
 class Session:
@@ -80,50 +279,33 @@ class Session:
         self.world_view=None
         self.indexed_nearby = self.indexed_world = None
         self.sequence=1
-        self.outbox=queue.Queue(128)
-        self.outstanding=0
-        self.out_lock=Lock()
+        self.outbox=GameOutbox()
         self.writer=None
 
-    def start_sender(self):
-        self.writer=Thread(target=self._send_loop,daemon=True,name="private-game-writer")
-        self.writer.start()
+    @property
+    def outstanding(self):
+        return self.outbox.outstanding
 
-    def _send_loop(self):
-        while self.running:
-            frame = self.outbox.get()
-            if frame is None:
-                break
-            try:self.sock.sendall(frame)
-            except OSError:
-                self.disconnect()
-                break
-            finally:
-                with self.out_lock:self.outstanding-=len(frame)
+    def start_sender(self, senders):
+        if senders is None:
+            self.writer = _DedicatedWriter(self)
+        else:
+            self.writer = SessionWriter(senders, self)
+            self.outbox.attach(self.writer)
 
     def publish(self):
         if self.pending_publish is not None:
             self.pending_publish.discard(self)
         frames,self.responses=self.responses,[]
         for frame in frames:
-            with self.out_lock:
-                if self.outstanding+len(frame)>6*1024*1024:
-                    self.disconnect()
-                    return
-                self.outstanding+=len(frame)
-            try:self.outbox.put_nowait(frame)
-            except queue.Full:
-                with self.out_lock:self.outstanding-=len(frame)
+            if not self.outbox.offer(frame):
                 self.disconnect()
                 return
 
     def disconnect(self):
         self.running=False
-        # Wake an idle writer so the connection slot is available as soon as its worker exits.
-        try:
-            self.outbox.put_nowait(None)
-        except queue.Full:
-            pass  # The writer already has work and observes running before its next wait.
+        if self.writer is not None and not self.writer.finished.is_set():
+            self.writer.wake()
         try:self.sock.shutdown(socket.SHUT_RDWR)
         except OSError:pass
         self.sock.close()
@@ -141,6 +323,18 @@ class Session:
             self.stages.failure(msg_id, message.status)
             self.stages.failed_operation(getattr(self, "diagnostic_request", None), msg_id, message.status)
         data=message if is_bin else realm_uids.outgoing(message).SerializeToString()
+        packets = _transaction_output.packets
+        if packets is not None:
+            target = packets.setdefault(self, [])
+            if len(target) >= 512:
+                raise ValueError("too many responses")
+            if len(data) > MAX_BODY:
+                raise ValueError("response too large")
+            target.append((msg_id, data, packet_id))
+            return
+        self._stage_frame(msg_id, data, packet_id, broadcast)
+
+    def _stage_frame(self, msg_id, data, packet_id, broadcast=None):
         if len(self.responses)>=512:
             raise ValueError("too many responses")
         n=0 if msg_id in (1002,1004,1006,1008) else self.sequence
@@ -210,16 +404,18 @@ class _TCP(socketserver.ThreadingTCPServer):
             self.owner.next_pose_flush = now + self.owner.pose_flush_interval
             if not (self.owner.pending_poses or self.owner.pending_dungeon_poses or self.owner.pending_reclaims):
                 return
-            with self.owner.lock:
+            with self.owner.storage_lock:
                 try:
                     self.owner._flush_poses()
                 except sqlite3.Error:
                     _log.exception("Could not checkpoint player movement, will retry")
-                for pid in tuple(self.owner.pending_reclaims):
-                    try:
-                        self.owner._reclaim_departed(pid)
-                    except Exception:
-                        _log.exception("Could not reclaim disconnected player's furniture, will retry")
+                if self.owner.pending_reclaims:
+                    with self.owner.scene_lock:
+                        for pid in tuple(self.owner.pending_reclaims):
+                            try:
+                                self.owner._reclaim_departed(pid)
+                            except Exception:
+                                _log.exception("Could not reclaim disconnected player's furniture, will retry")
 
     def process_request(self,request,client_address):
         with self.owner.connections_lock:
@@ -275,9 +471,8 @@ class _Connection(socketserver.BaseRequestHandler):
                                 host.remote_password.connect_ticket(slot,req.login_token))
                         reply_uid, reply_account, reply_os = slot, 0, 0
                     else:
-                        slot = host.identity.resolve_ticket(req.login_token)
-                        from local_identity import _digest
-                        private_game_digest=_digest(req.login_token)
+                        from local_identity import consume_game_ticket
+                        slot,private_game_digest=consume_game_ticket(host.identity,req.login_token)
                         if req.sdk_uid and req.sdk_uid != slot:
                             raise ValueError("wrong private profile")
                         reply_uid, reply_account, reply_os = slot, 0, 0
@@ -336,9 +531,13 @@ class _Connection(socketserver.BaseRequestHandler):
                     close_reason = "protocol"
                     return
                 archive_reads += 1
-                with host.lock:
-                    with db.conn:
-                        host.handlers[MsgId.GetArchiveInfoReq].handle(session, body, head.packet_id)
+                response = host._read_archive(session, body)
+                with host.scene_lock if response is not None else host.lock:
+                    if response is None:
+                        with db.conn:
+                            host.handlers[MsgId.GetArchiveInfoReq].handle(session, body, head.packet_id)
+                    else:
+                        session.send(MsgId.GetArchiveInfoRsp, response, head.packet_id)
                     frames, session.responses = session.responses, []
                     host.pending_publish.discard(session)
                 for frame in frames:
@@ -350,16 +549,24 @@ class _Connection(socketserver.BaseRequestHandler):
             # Release r9 omits this field. The retail model matches the server's
             # list against local card IDs, so an unversioned client can receive all editions.
             session.expanded_recruit = resource_build not in ("2026-10-21-14-05-50", "2026-11-07-22-39-35")
-            info = db.get_players_info(session.player_id, "register_time,server_time_zone")
+            with host.storage_lock:
+                info = db.get_players_info(session.player_id, "register_time,server_time_zone")
             login = pb.PlayerLoginRsp(status=pb.StatusCode_OK, server_time_ms=int(time.time()*1000),
                                       region_name="private", player_name=session.player_name,
                                       register_time=info[0], server_time_zone=info[1],
                                       scene_id=session.scene_id, channel_id=realm_uids.wire_channel_id(session.channel_id))
             self.request.sendall(encode(MsgId.PlayerLoginRsp, login.SerializeToString(), head.packet_id))
-            session.start_sender()
-            self.request.settimeout(120)
+            # Winsock's native timed recv waits for a single socket without the
+            # large select() frame per input worker. Linux poll handles high FDs.
+            if sys.platform == "win32" or host.senders is None:
+                self.request.settimeout(120)
+                game_input = buffered_input(self.request)
+            else:
+                self.request.setblocking(False)
+                game_input = buffered_input(self.request, timeout=120)
+            session.start_sender(host.senders)
             while not host.closing.is_set():
-                header,body=receive(self.request)
+                header,body=receive_buffered(game_input)
                 host.stages.message(header.msg_id)
                 if header.msg_id not in host.handlers and (
                         not session.logged_in or header.msg_id not in host.failure_replies):
@@ -374,7 +581,7 @@ class _Connection(socketserver.BaseRequestHandler):
                         # Flush the native reply in FIFO order before normal leave/save cleanup.
                         try:
                             session.outbox.put(None, timeout=1)
-                            session.writer.join(timeout=1)
+                            session.writer.finished.wait(timeout=1)
                         except queue.Full:
                             pass
                         close_reason = "logout"
@@ -411,7 +618,7 @@ class _Connection(socketserver.BaseRequestHandler):
                 if private_game_digest is not None and not session.logout_requested:
                     from realm_accounts import end_native_session
                     end_native_session(host.identity,slot,private_game_digest,logout=False)
-                if session.writer is not None:session.writer.join()
+                if session.writer is not None:session.writer.finished.wait()
 
 
 class LocalGameService:
@@ -453,8 +660,12 @@ class LocalGameService:
         self.port=port
         self.connection_limit = self.realm_rules.game_connections
         self.capacity_update_lock = Lock()
-        self.lock=RLock()
-        self.slot_available=Condition(self.lock)
+        self.storage_lock = RLock()
+        self.scene_lock = RLock()
+        self.lock = _GameplayLock(self.storage_lock, self.scene_lock)
+        self.slot_available=Condition(self.storage_lock)
+        self.chat_rooms = _WriteQueues()
+        self.profile_writes = _WriteQueues()
         self.connections_lock=Condition()
         self.connections=set()
         self.closing=Event()
@@ -467,13 +678,20 @@ class LocalGameService:
         self.pending_reclaims={}
         self.pose_flush_interval=1.0
         self.listener=None
+        self.senders=None
         self.thread=None
         self.handlers={}
+        self.readers = None
+        self.inventory_readers = None
+        self.chat_history_readers = None
         self.failure_replies=status_replies()
         from federated_game import configured as configure_world
         self.world = configure_world(self)
 
     def start(self):
+        sender_mode = os.getenv("OF_GAME_SEND_MODE", "shared")
+        if sender_mode not in ("shared", "dedicated"):
+            raise ValueError("OF_GAME_SEND_MODE must be shared or dedicated")
         if self.listener is not None or not _runtime_owner.acquire(blocking=False):
             raise RuntimeError("A game realm is already running in this process")
         try:
@@ -506,8 +724,10 @@ class LocalGameService:
             setup_intervals()
             from private_friends import setup as setup_friends
             setup_friends()
-            from private_chat import setup as setup_chat
+            from private_chat import HistoryReaders, setup as setup_chat
             setup_chat()
+            self.readers = WalReaders(self.data_dir / "game.sqlite")
+            self.chat_history_readers = HistoryReaders(self.readers)
             with db.conn:
                 realm_uids.initialize(db.conn,self.realm_rules.uid_start)
                 from realm_gm import setup as setup_gm
@@ -543,13 +763,27 @@ class LocalGameService:
             self.port=self.listener.server_address[1]
             if self.world is not None:
                 self.world.start(db.conn)
+            if sender_mode == "shared":
+                self.senders = RealmSenders()
+            from inventory_read_workers import InventoryReadWorkers
+            self.inventory_readers = InventoryReadWorkers.configured(self.data_dir / "game.sqlite", db.conn)
             self.thread=Thread(target=self.listener.serve_forever,daemon=True,name="private-game")
             self.thread.start()
         except BaseException:
+            if self.inventory_readers is not None:
+                self.inventory_readers.close()
+                self.inventory_readers = None
             if self.world is not None:
                 self.world.close()
             if self.listener is not None:
                 self.listener.server_close(); self.listener=None
+            if self.senders is not None:
+                self.senders.close()
+                self.senders = None
+            if self.readers is not None:
+                self.readers.close()
+                self.readers = None
+                self.chat_history_readers = None
             if db.conn is not None:
                 db.conn.close();db.conn=None
             _runtime_owner.release()
@@ -567,10 +801,12 @@ class LocalGameService:
         account=db.conn.execute("SELECT player_name FROM players WHERE player_id=?",(pid,)).fetchone()
         if account is None:
             db.init_player(pid)
-            profile = db.conn.execute("SELECT birthday FROM authority.realm_first_profiles WHERE slot=?", (slot,)).fetchone()
+            # Ticket verification on other connections writes the attached identity
+            # file. Acquire its write lock on first access, before reading the birthday.
+            profile = db.conn.execute("DELETE FROM authority.realm_first_profiles WHERE slot=? RETURNING birthday",
+                                      (slot,)).fetchone()
             if profile and profile[0]:
                 db.conn.execute("UPDATE players SET birthday=? WHERE player_id=?", (profile[0], pid))
-            db.conn.execute("DELETE FROM authority.realm_first_profiles WHERE slot=?", (slot,))
             db.conn.execute("INSERT INTO player_kv(player_id,ns,k,v) VALUES(?,'profile','bottle_intro','active')",(pid,))
             db.conn.execute("INSERT OR IGNORE INTO private_locations(player_id,scene,channel) VALUES(?,?,?)",
                             (pid,self.initial_scene,self.realm_rules.public_min))
@@ -608,14 +844,21 @@ class LocalGameService:
             if row:
                 # A failed disconnect checkpoint must complete before the next session reads its save.
                 self._flush_poses(row[0])
-                self._reclaim_departed(row[0])
+                if row[0] in self.pending_reclaims:
+                    with self.scene_lock:
+                        self._reclaim_departed(row[0])
             with db.conn:
+                # The new session is private until its role is committed. Current
+                # players can keep exchanging positions during admission.
+                imported = db.conn.execute("SELECT state,sealed FROM private_import_receipt WHERE slot=?", (slot,)).fetchone()
+                if imported and not imported[1]:
+                    # Sealing releases a name reservation in the identity file.
+                    db.conn.execute("UPDATE authority.profiles SET nickname=nickname WHERE 0")
                 pid,proposed=self._prepare_role(slot,name,row)
                 if self.world is not None:
                     self.world.check_uid(pid)
                 # Import prepares a role before its first native login. Only a normal new
                 # role (or a reverted import) receives the starter loadout.
-                imported = db.conn.execute("SELECT state FROM private_import_receipt WHERE slot=?", (slot,)).fetchone()
                 if row is None or (imported and imported[0] == "undone"):
                     receipt = db.conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?, 'private_entitlements', 'starter-roster-v1')", (pid,))
                     if receipt.rowcount:
@@ -641,8 +884,9 @@ class LocalGameService:
                 saved=db.conn.execute("SELECT scene,channel FROM private_locations WHERE player_id=?",(pid,)).fetchone()
                 s.valid_scenes=self.scene_ids
                 restore(s,saved,self.scene_ids)
-            self.active[slot]=s
-            scene_data.register_session(s)
+            with self.scene_lock:
+                scene_data.register_session(s)
+                self.active[slot]=s
             return s
 
     def _handle(self,s,msg_id,packet_id,body):
@@ -653,6 +897,26 @@ class LocalGameService:
             return self._dispatch(s,msg_id,packet_id,body)
         finally:
             s.diagnostic_request = None
+
+    def _read_archive(self, session, body):
+        respond = self.handlers[MsgId.GetArchiveInfoReq].response
+        try:
+            # An idle main connection already has the hot pages. Under write
+            # contention a WAL reader can serve the last committed value.
+            if self.storage_lock.acquire(False):
+                try:
+                    if not db.conn.in_transaction:
+                        return respond(session.player_id, body, db.conn)
+                finally:
+                    self.storage_lock.release()
+            with self.readers.borrow() as reader:
+                if reader is not None:
+                    return respond(session.player_id, body, reader)
+        except (sqlite3.Error, DecodeError):
+            # An old save may still need its table created by the writer.
+            # Gameplay applies its ordinary decoding and action-lock rules.
+            pass
+        return None
 
     def _dispatch(self,s,msg_id,packet_id,body):
         if msg_id not in self.handlers:
@@ -670,6 +934,36 @@ class LocalGameService:
         if not s.logged_in and msg_id not in (MsgId.PlayerMainDataReq, MsgId.PlayerPingReq,
                                               MsgId.ChangeNickNameReq, MsgId.GetArchiveInfoReq):
             raise ValueError("Request main data before other gameplay")
+        if msg_id == MsgId.PlayerSceneRecordReq:
+            with self.scene_lock:
+                if (not s.dungeon[0] and s.scene_membership == (s.scene_id, s.channel_id)
+                        and not getattr(s, "action_challenge", False)):
+                    return self._public_movement(s, body, packet_id)
+        if msg_id == MsgId.GetArchiveInfoReq and not getattr(s, "action_challenge", False):
+            response = self._read_archive(s, body)
+            if response is not None:
+                with self.scene_lock:
+                    if not getattr(s, "action_challenge", False):
+                        s.send(MsgId.GetArchiveInfoRsp, response, packet_id)
+                        self._publish_pending()
+                        return
+        if msg_id in _PLAYER_DATA_REQUESTS:
+            return self._dispatch_player_data(s, msg_id, packet_id, body)
+        if (msg_id in _BAG_PAGES and self.inventory_readers is not None and s.logged_in
+                and not getattr(s, "action_challenge", False) and self._read_worker_page(s, msg_id, packet_id, body)):
+            return
+        if msg_id in _PROFILE_WRITES:
+            job = _QueuedWrite(s, packet_id, (msg_id, body))
+            return self.profile_writes.submit(None, job, self.storage_lock, self._commit_profiles)
+        if msg_id == MsgId.SendChatMsgReq and not getattr(s, "action_challenge", False):
+            from private_chat import DM, NEAR, prepare_text
+            text = prepare_text(s, body)
+            if text is not None:
+                if text.kind == DM:
+                    key = (DM, min(s.player_id, text.peer), max(s.player_id, text.peer))
+                else:
+                    key = (text.kind, s.channel_id if text.kind == NEAR else s.chat_channel_id)
+                return self.chat_rooms.submit(key, _QueuedWrite(s, packet_id, text), self.storage_lock, self._commit_chat)
         if msg_id==MsgId.ChangeSceneChannelReq and s.dungeon[0]:
             with self.lock:
                 s.send(MsgId.ChangeSceneChannelRsp,pb.ChangeSceneChannelRsp(status=pb.StatusCode_BAD_REQ),packet_id)
@@ -683,7 +977,207 @@ class LocalGameService:
             with upload_slots:
                 prepared = prepare_upload(body, packet_id)
                 return self._dispatch_gameplay(s, msg_id, packet_id, prepared)
+        if msg_id == MsgId.PrivateChatMsgRecordReq and not getattr(s, "action_challenge", False):
+            with self.chat_history_readers.prepare(s.player_id, body) as prepared:
+                return self._dispatch_player_data(s, msg_id, packet_id, prepared)
+        if msg_id == MsgId.PlayerPingReq and self.senders is not None and _transaction_output.writer_wakes is None:
+            # Enqueue committed responses in order, then wake the socket loop
+            # outside the gameplay locks. Keep disconnect/cancellation immediate.
+            wakes = _transaction_output.writer_wakes = {}
+            try:
+                return self._dispatch_gameplay(s, msg_id, packet_id, body)
+            finally:
+                _transaction_output.writer_wakes = None
+                for writer in wakes:
+                    writer.wake()
         return self._dispatch_gameplay(s, msg_id, packet_id, body)
+
+    def _read_worker_page(self, session, msg_id, packet_id, body):
+        request, reply, reply_id = self.failure_replies[msg_id]
+        try:
+            req = request.FromString(body)
+        except DecodeError:
+            return False
+        if not 128 <= req.end_index - req.start_index <= 512 or getattr(req, "weapon_system_type", 0):
+            return False
+        if time.monotonic() < self.inventory_readers.retry_after:
+            return False
+        with self.readers.borrow() as reader:
+            if reader is None:
+                return False
+            try:
+                version = reader.execute("PRAGMA main.data_version").fetchone()
+                payload = self.inventory_readers.read(session.player_id, _BAG_PAGES[msg_id], req.start_index, req.end_index)
+                if payload is None:
+                    return False
+                uid_revision = realm_uids.outgoing_revision()
+                response = reply.FromString(payload)
+                if response.status != pb.StatusCode_OK:
+                    return False
+                translated = realm_uids.outgoing(response)
+                if translated is not response:
+                    payload = translated.SerializeToString()
+                with self.scene_lock:
+                    if (getattr(session, "action_challenge", False) or len(payload) > MAX_BODY
+                            or uid_revision != realm_uids.outgoing_revision()):
+                        return False
+                    if version != reader.execute("PRAGMA main.data_version").fetchone():
+                        self.inventory_readers.version_changed()
+                        return False
+                    session.send(reply_id, payload, packet_id, is_bin=True)
+                    self._publish_pending()
+                    return True
+            except (sqlite3.Error, DecodeError):
+                return False
+
+    def _public_movement(self, session, body, packet_id):
+        # The public recorder updates an in-memory pose. Checkpointing and dungeon
+        # movement still use both locks and the authoritative database connection.
+        notice_sync.tod_time = int((21600 + time.time() * 50) % 86400)
+        try:
+            result = self.handlers[MsgId.PlayerSceneRecordReq].handle(session, body, packet_id)
+            movement_frames = self._drain_scene_events(prepare_movement=True)
+        except BaseException:
+            self._discard_pending()
+            scene_data._scene_action.clear()
+            scene_data._scene.clear()
+            scene_data._rec_list.clear()
+            raise
+        if result is not None:
+            self._movement(session, result)
+        if movement_frames:
+            # All frames are valid, and the public pose is ready. Writers use the
+            # same FIFO, frame and byte limits as committed gameplay responses.
+            for peer, frame in movement_frames:
+                sequence = peer.sequence
+                if sequence:
+                    peer.sequence = 1 if sequence == 0xffffffff else sequence + 1
+                if peer.running and not peer.outbox.offer(frame):
+                    peer.disconnect()
+        self._publish_pending()
+
+    def _dispatch_player_data(self, session, msg_id, packet_id, body):
+        with self.storage_lock:
+            with db.conn:
+                output = self._capture_player_data(session, msg_id, packet_id, body)
+            with self.scene_lock:
+                notice_sync.tod_time = int((21600 + time.time() * 50) % 86400)
+                self._stage_player_output(output)
+                self._publish_pending()
+
+    def _capture_player_data(self, session, msg_id, packet_id, body):
+        # The caller owns storage. Only movement can overtake this transaction.
+        # Capture serialized payloads on this worker, including nested inventory
+        # notices. Concurrent movement on another worker can use live sequences.
+        packets = {}
+        _transaction_output.packets = packets
+        try:
+            if getattr(session, "action_challenge", False):
+                pair = self.failure_replies.get(msg_id)
+                if pair:
+                    session.send(pair[2], pair[1](status=pb.StatusCode_PLAYER_OPERATION_LOCKED), packet_id)
+            else:
+                self.handlers[msg_id].handle(session, body, packet_id)
+        except BaseException:
+            session.commit_callbacks.clear()
+            raise
+        finally:
+            _transaction_output.packets = None
+        callbacks, session.commit_callbacks = session.commit_callbacks, []
+        return packets, callbacks
+
+    @staticmethod
+    def _stage_player_output(output):
+        packets, callbacks = output
+        for peer, payloads in packets.items():
+            for payload in payloads:
+                peer._stage_frame(*payload)
+        for callback, args in callbacks:
+            callback(*args)
+
+    def _commit_profiles(self, batch):
+        def prepare(job):
+            msg_id, body = job.request
+            return self._capture_player_data(job.session, msg_id, job.packet_id, body)
+        self._commit_group(batch, prepare, lambda job: self._stage_player_output(job.result),
+                           "UPDATE players SET head=head WHERE 0", savepoints=False)
+
+    def _commit_chat(self, batch):
+        import private_chat
+        def prepare(job):
+            if not getattr(job.session, "action_challenge", False):
+                return private_chat.append_text(job.session, job.request)
+            if MsgId.SendChatMsgReq in self.failure_replies:
+                return private_chat.TextResult(pb.SendChatMsgRsp(status=pb.StatusCode_PLAYER_OPERATION_LOCKED))
+        def stage(job):
+            private_chat.stage_text(job.session, job.packet_id, job.result)
+        self._commit_group(batch, prepare, stage, "UPDATE private_chat_messages SET sent=sent WHERE 0")
+
+    @staticmethod
+    def _write_batch(batch, prepare, reserve, savepoints):
+        conn = db.conn
+        grouped = len(batch) > 1
+        isolated = grouped and savepoints
+        with conn:
+            if grouped and not conn.in_transaction:
+                # Reserve the game file before permission/cooldown reads. An
+                # external writer otherwise makes the WAL snapshot unwriteable.
+                # BEGIN IMMEDIATE would also reserve the attached identity DB.
+                conn.execute(reserve)
+            for job in batch:
+                if isolated:
+                    conn.execute("SAVEPOINT player_write")
+                try:
+                    job.result = prepare(job)
+                except Exception as exc:
+                    if not grouped:
+                        raise
+                    job.error = exc
+                    if not isolated:
+                        raise _RetryRemaining from exc
+                    conn.execute("ROLLBACK TO player_write")
+                if isolated:
+                    conn.execute("RELEASE player_write")
+
+    def _commit_group(self, batch, prepare, stage, reserve, *, savepoints=True):
+        try:
+            self._write_batch(batch, prepare, reserve, savepoints)
+        except _RetryRemaining:
+            if db.conn.in_transaction:
+                raise
+            # Short profile writes normally succeed. Pay for per-request SQL
+            # savepoints only on recovery, after the failed transaction rolled back.
+            remaining = [job for job in batch if job.error is None]
+            if remaining:
+                self._commit_group(remaining, prepare, stage, reserve, savepoints=True)
+            return
+        except sqlite3.IntegrityError:
+            if len(batch) == 1 or db.conn.in_transaction:
+                raise
+            # A deferred constraint can fail only at the outer commit. SQLite
+            # has rolled it back. These plain writes have produced no visible
+            # output, so recover unrelated players individually. Never replay an
+            # ambiguous disk error or a currency/reward operation.
+            for job in batch:
+                if job.error is not None:
+                    continue
+                job.result = None
+                try:
+                    self._write_batch((job,), prepare, reserve, False)
+                except Exception as exc:
+                    job.error = exc
+        # Membership, freeze/blacklist changes and competing writes still hold storage.
+        # A movement may have advanced a receiver's native sequence during the disk flush.
+        with self.scene_lock:
+            notice_sync.tod_time = int((21600 + time.time() * 50) % 86400)
+            for job in batch:
+                if job.error is None and job.result is not None:
+                    try:
+                        stage(job)
+                        self._publish_pending()
+                    except Exception as exc:
+                        self._discard_pending()
+                        job.error = exc
 
     def _dispatch_gameplay(self, s, msg_id, packet_id, body):
         # Channel admission is transactional in the scene-switch handler.
@@ -806,40 +1300,55 @@ class LocalGameService:
         snapshot.rotation.CopyFrom(rotation)
 
     def _flush_poses(self,player_id=None):
-        if not self.pending_poses and not self.pending_dungeon_poses:
-            return
-        tables=(
-            (self.pending_poses,"INSERT OR REPLACE INTO private_poses VALUES(?,?,?,?)"),
-            (self.pending_dungeon_poses,"UPDATE private_dungeon_poses SET pos=?,rot=? WHERE player=? AND dungeon=? AND visit=?"),
-        )
-        with db.conn:
-            for pending,sql in tables:
-                if player_id is None and pending:
-                    db.conn.executemany(sql,map(_PoseCheckpoint.parameters,pending.values()))
-                elif player_id in pending:
-                    db.conn.execute(sql,pending[player_id].parameters())
-        for pending,_ in tables:
+        # Callers hold storage. Only take scene long enough to freeze the poses:
+        # the next recorder batch can arrive during the periodic disk write.
+        with self.scene_lock:
+            groups = self.pending_poses, self.pending_dungeon_poses
+            if not any(groups):
+                return
+            batches = groups if player_id is None else tuple(
+                {player_id: group[player_id]} if player_id in group else {} for group in groups)
+            rows = [[pose.parameters() for pose in batch.values()] for batch in batches]
             if player_id is None:
-                pending.clear()
+                self.pending_poses, self.pending_dungeon_poses = {}, {}
             else:
-                pending.pop(player_id,None)
+                for group in groups:
+                    group.pop(player_id, None)
+        try:
+            with db.conn:
+                if rows[0]:
+                    db.conn.executemany("INSERT OR REPLACE INTO private_poses VALUES(?,?,?,?)", rows[0])
+                if rows[1]:
+                    db.conn.executemany("UPDATE private_dungeon_poses SET pos=?,rot=? WHERE player=? AND dungeon=? AND visit=?", rows[1])
+        except BaseException:
+            with self.scene_lock:
+                for pending, failed in zip((self.pending_poses, self.pending_dungeon_poses), batches):
+                    for player, pose in failed.items():
+                        pending.setdefault(player, pose)
+            raise
 
-    def _broadcast_scene(self,key,msg_id,notice,*,room_team=None):
+    def _broadcast_scene(self,key,msg_id,notice,*,room_team=None,prepare_movement=False):
         recipients=self.scene_members.get(key)
         if not recipients:
             return
         data=realm_uids.outgoing(notice).SerializeToString()
         broadcast=broadcast_frames(msg_id,data) if len(recipients)>=4 else None
+        if prepare_movement and broadcast is not None and not any(peer.responses for peer in recipients):
+            return [(peer, broadcast(peer.sequence)) for peer in recipients if peer.running]
         for peer in recipients:
             if peer.running and (room_team is None or getattr(peer,"mp_room_team",0)==room_team):
                 peer.send(msg_id,data,0,is_bin=True,broadcast=broadcast)
 
-    def _drain_scene_events(self):
+    def _drain_scene_events(self, *, prepare_movement=False):
         for sid,channels in scene_data._scene_action.items():
             for channel,events in channels.items():
                 for notice in events:
                     self._broadcast_scene((sid,channel),MsgId.ServerSceneSyncDataNotice,notice)
         scene_data._scene_action.clear()
+        # A single public movement with no staged replies can validate its whole
+        # fan-out before publishing. Other callers stage notifications for commit.
+        prepare_movement = prepare_movement and not self.pending_publish and len(scene_data._rec_list) == 1
+        movement_frames = None
         for sid,ch in scene_data._rec_list:
             channels=scene_data._scene[sid]
             changed=channels.pop(ch)
@@ -848,8 +1357,10 @@ class LocalGameService:
             notice=pb.PlayerSceneSyncDataNotice(status=pb.StatusCode_OK)
             for pid,record in changed.items():
                 item=notice.data.add();item.player_id=pid;item.data.add().CopyFrom(record)
-            self._broadcast_scene((sid,ch),MsgId.PlayerSceneSyncDataNotice,notice)
+            movement_frames = self._broadcast_scene((sid,ch),MsgId.PlayerSceneSyncDataNotice,notice,
+                                                   prepare_movement=prepare_movement)
         scene_data._rec_list.clear()
+        return movement_frames
 
     def _reclaim_departed(self, pid):
         if pid not in self.pending_reclaims:
@@ -889,6 +1400,9 @@ class LocalGameService:
                     with db.conn:
                         touch(s.player_id,private_shop.now(),False)
                         self.gomoku.depart(s.player_id)
+                        if not self.closing.is_set():
+                            from private_mp_rooms import disconnected as leave_mp_room
+                            leave_mp_room(s,previous)
                 except sqlite3.Error:
                     _log.exception("Could not save referral logout time")
                 from private_channels import is_public
@@ -912,6 +1426,12 @@ class LocalGameService:
         if self.world is not None:
             self.world.close()
         self.listener.shutdown()
+        # Idle readers on Winsock can stay in select while a backpressured writer
+        # owns a duplicate handle. Wake both ends before joining connection workers.
+        with self.scene_lock:
+            sessions = tuple(self.active.values())
+        for session in sessions:
+            session.disconnect()
         with self.connections_lock:
             for sock in list(self.connections):
                 try:sock.shutdown(socket.SHUT_RDWR)
@@ -920,12 +1440,21 @@ class LocalGameService:
                 sock.close()
         self.listener.server_close()
         self.thread.join()
+        if self.inventory_readers is not None:
+            self.inventory_readers.close()
+            self.inventory_readers = None
+        if self.senders is not None:
+            self.senders.close()
+            self.senders = None
         with self.lock, ExitStack() as cleanup:
             cleanup.callback(_runtime_owner.release)
             cleanup.callback(setattr,self,"listener",None)
             cleanup.callback(setattr,self,"thread",None)
             cleanup.callback(setattr,db,"conn",None)
             cleanup.callback(db.conn.close)
+            cleanup.callback(setattr,self,"chat_history_readers",None)
+            cleanup.callback(setattr,self,"readers",None)
+            cleanup.callback(self.readers.close)
             cleanup.callback(db.db._executor.shutdown,wait=True,cancel_futures=True)
             scene_data.clear_sessions();scene_data._scene.clear()
             scene_data._scene_action.clear();scene_data._rec_list.clear()

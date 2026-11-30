@@ -246,7 +246,7 @@ class MountedClient(unittest.TestCase):
             s.root=Path(dir_).resolve()
             s.stock=s.root/".of-plaza-stock"
             s.private_copy=True
-            s.plaza_config={}
+            s.plaza_config=None
             s.plaza_versions={}
             staged=s.root/"ManifestFiles"
             staged.mkdir()
@@ -256,6 +256,7 @@ class MountedClient(unittest.TestCase):
             bf.write_bytes(bundle)
             s._meta={manifest_name:(mf,self.series.patches[s.patch][0])}
             s._bundles={bf.name:(bf,len(bundle),stem)}
+            baseline=s.select_plaza({})
             active=s.select_plaza({"theme":55,"activities":[],"arcade":0,"opens_at":"2001-01-01 00:00:00","closes_at":"2099-12-31 23:59:59"})
             for name,content in s.plaza_versions[active].items():
                 (staged/name).write_bytes(content)
@@ -264,7 +265,69 @@ class MountedClient(unittest.TestCase):
             self.assertEqual(_stock_patch(active.encode(),staged,s.stock,True,self.series),original.patch)
             with s.open_stock(manifest_name) as src:self.assertEqual(src.read(),manifest)
             with s.open_stock(bf.name) as src:self.assertEqual(src.read(),bundle)
-            self.assertEqual(s.select_plaza({}),original.patch)
+            self.assertEqual(s.select_plaza({}),baseline)
+
+
+    def test_item_icon_paths_from_stock_package(self):
+        from copy import copy
+        from plaza_assets import ABYSS_SHEETS, ITEM_ICONS, ITEM_ICON_SHEETS, _fields
+        from test_native_blessing_calendar import inspect_bundle
+        assets = copy(self.dispatch.assets)
+        assets.plaza_config = None
+        assets.plaza_versions = {}
+        digest = self.series.patches[assets.patch].plaza_bundle
+        if digest not in ITEM_ICON_SHEETS:
+            self.skipTest("No item icon correction for this stock package")
+        with assets.open_stock(digest + ".bundle") as file:
+            original = inspect_bundle(file.read())
+        version = assets.select_plaza({})
+        self.assertNotEqual(version, assets.patch)
+        files = assets.plaza_versions[version]
+        updated = inspect_bundle(next(data for name, data in files.items() if name.endswith(".bundle")))
+        start, size = ITEM_ICON_SHEETS[digest]
+        end = start + size
+        untouched = 0
+        for offset, length in sorted(((start,size), *ABYSS_SHEETS[digest])):
+            self.assertEqual(original[untouched:offset],updated[untouched:offset])
+            untouched = offset + length
+        self.assertEqual(original[untouched:],updated[untouched:])
+
+        def records(data, span):
+            offset, length = span
+            group = next((a,b) for f,a,b in _fields(data,offset,offset+length) if f==1)
+            return [{n: v if stop is None else data[v:stop] for n,v,stop in _fields(data,a,b)}
+                    for field,a,b in _fields(data,*group) if field==1]
+
+        dungeon, abyss = ABYSS_SHEETS[digest]
+        for span, field, count in ((dungeon,2,141),(abyss,7,48)):
+            before, after = records(original,span), records(updated,span)
+            self.assertEqual(len(before),len(after))
+            changed = [(old,new) for old,new in zip(before,after) if old != new]
+            self.assertEqual(len(changed),count)
+            for old,new in changed:
+                self.assertEqual(new,old | {field:0})
+                if span == dungeon:
+                    self.assertNotIn(old[1],range(99030001,99030013))
+                else:
+                    self.assertIn(2,old)  # Scheduled season, with both dates preserved.
+
+        def rows(data):
+            left, right = next((a, b) for number, a, b in _fields(data, start, end) if number == 1)
+            return {next(_fields(data, a, b))[1]: tuple(data[i:j] for field, i, j in _fields(data, a, b)
+                                                       if field == 2)
+                    for field, a, b in _fields(data, left, right) if field == 1}
+
+        with assets.open_stock(f"{PREFIX}_{assets.patch}.bytes") as file:
+            manifest = file.read().lower()
+        art_root = b"assets/development/arts/ui/atlas/cn/resbundle/"
+        expected = rows(original)
+        for item, (before, after) in ITEM_ICONS.items():
+            self.assertEqual(expected[item], before)
+            for path in set(after) - set(before):
+                self.assertIn(art_root + path.lower() + b".png", manifest)
+            expected[item] = after
+        self.assertEqual(rows(updated), expected)
+        self.assertEqual(assets.select_plaza({}), version)
 
     def test_scheduled_plaza_package(self):
         import struct
@@ -278,6 +341,7 @@ class MountedClient(unittest.TestCase):
             def plaza(self):
                 return plan
         self.dispatch.maintenance = Schedule()
+        baseline = self.dispatch.assets.select_plaza({})
         try:
             with listening(self.dispatch) as port:
                 root = f"/Resources/{self.series.build}/"
@@ -308,8 +372,8 @@ class MountedClient(unittest.TestCase):
                 self.assertEqual(struct.unpack_from("<Q",manifest,p+48)[0],len(bundle))
                 self.assertEqual(http(port,"GET",root+bundle_name+".bundle",headers={"Range":"bytes=3-17"})[2],bundle[3:18])
                 plan.clear()
-                self.assertEqual(package(),stock)
-                self.assertEqual(http(port,"GET",root+PREFIX+".version")[2].decode(),stock)
+                self.assertEqual(package(),baseline)
+                self.assertEqual(http(port,"GET",root+PREFIX+".version")[2].decode(),baseline)
         finally:
             self.dispatch.maintenance = None
 

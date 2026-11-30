@@ -11,7 +11,7 @@ import socket
 import struct
 import threading
 import time
-from realm_accounts import AccountError, FIRST_LAUNCH_TTL, consume_first_launch, prepare_first_launch
+from realm_accounts import AccountError, FIRST_LAUNCH_TTL, RESUME_GRACE, consume_first_launch, prepare_first_launch
 
 
 def connection_pid(sock):
@@ -81,7 +81,7 @@ class NativeAccountSeats:
         self.pending={}
         self.remote=None
         self.picker=None
-        self.last_owner=None
+        self.active_session=None
         self.disconnected_owner=None
         self.reauth_owner=None
         self.resume_grant=None
@@ -126,7 +126,7 @@ class NativeAccountSeats:
                     grant=prepare_first_launch(self.identity,body["ticket"])["pending"]
                     ttl=FIRST_LAUNCH_TTL
                 self.pending[pid]=(born,grant,now+ttl)
-                self.last_owner=self.disconnected_owner=None
+                self.active_session=self.disconnected_owner=None
                 self.reauth_owner=None
                 self.resume_grant=None
         except (ValueError,OSError):
@@ -178,8 +178,9 @@ class NativeAccountSeats:
             else:
                 raise ValueError("No matching private account launch")
             if self.remote and (self.picker or grant.resume_token):
-                self.last_owner=owner
-                return replace(grant,on_disconnect=partial(self._disconnected,owner,grant))
+                session=object()
+                self.active_session=session
+                return replace(grant,on_disconnect=partial(self._disconnected,session,owner,grant))
             return grant
 
     def _request_login(self,sock):
@@ -190,9 +191,10 @@ class NativeAccountSeats:
             except OSError:
                 pass
 
-    def _disconnected(self,owner,grant):
+    def _disconnected(self,session,owner,grant):
         with self.lock:
-            if self.last_owner==owner:
+            if self.active_session is session:
+                self.active_session=None
                 self.disconnected_owner=owner
                 self.resume_grant=grant if grant.resume_token else None
-                self.resume_until=time.monotonic()+120
+                self.resume_until=time.monotonic()+RESUME_GRACE

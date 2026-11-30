@@ -9,6 +9,7 @@ from time import monotonic, time
 from network.msg_id import MsgId
 from private_crafts import base,daily_proficiency,MAX_COUNT
 from private_dungeons import _table,progress
+from private_equipment import selected_tool_instance
 from private_gameplay_transaction import run
 from private_request import set_after_commit
 import private_shop as shop
@@ -71,7 +72,8 @@ def rod(player,requested,scene_team):
     # The picker may send a template. Prefer the currently equipped instance even when
     # exhausted; silently using another copy changes the wrong item's durability.
     lead=scene_team.char1
-    for instance in (lead.gather_weapon,lead.character_appearance.fishing_rod_instance_id):
+    selected = selected_tool_instance(player, lead.char_id)
+    for instance in (selected,lead.character_appearance.fishing_rod_instance_id):
         raw=db.get_item_detail(player,instance_id=instance) if instance else None
         selected=real(pb.ItemDetail.FromString(raw)) if raw else None
         if selected and selected[0]==requested:

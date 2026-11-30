@@ -1,11 +1,14 @@
 """Run the private realm through real TCP frames, a persistent SQLite backend and issued realm tickets."""
 import argparse
 from contextlib import closing
+import os
 from pathlib import Path
 import socket
 import sqlite3
 from tempfile import TemporaryDirectory
+from threading import Thread
 import time
+from unittest.mock import Mock, patch
 
 from local_game_service import LocalGameService, MsgId, pb
 from local_game_wire import encode, receive, decode_snappy, MAX_BODY
@@ -139,7 +142,46 @@ def run(root,res):
         c,info,again=login(service.port,identity.issue_ticket(slot,key))
         with c:
             assert again==pid and info.player_name=="已有名字" and join_after_intro(c)[0].player_name=="已有名字"
+            # Complete an actual overlapped/selector write, then stop while the
+            # native input worker is idle and the client still holds its socket.
+            if service.senders is not None:
+                with service.scene_lock:
+                    session = service.active[slot]
+                    original = session.writer.socket
+                    session.writer.socket = Mock(wraps=original)
+                    session.writer.socket.send.side_effect = lambda frame: original.send(frame[:4])
+            c.sendall(encode(MsgId.PlayerPingReq, pb.PlayerPingReq(client_time_ms=73).SerializeToString(), 23))
+            assert next_msg(c, MsgId.PlayerPingRsp, pb.PlayerPingRsp).client_time_ms == 73
+            if service.senders is not None:
+                assert session.writer.output_socket is not None
+            stopped = Thread(target=service.stop)
+            stopped.start()
+            stopped.join(5)
+            if stopped.is_alive():
+                c.close()
+                stopped.join()
+                raise AssertionError("Stopping an idle connection waited for the native read timeout")
     finally:service.stop()
+    with patch.dict(os.environ, OF_GAME_SEND_MODE="invalid"):
+        try:
+            start()
+        except ValueError as exc:
+            assert "OF_GAME_SEND_MODE" in str(exc)
+        else:
+            service.stop()
+            raise AssertionError("Invalid send mode accepted")
+    with patch.dict(os.environ, OF_GAME_SEND_MODE="dedicated"):
+        start()
+        try:
+            assert service.senders is None
+            c, info, again = login(service.port, identity.issue_ticket(slot, key))
+            with c:
+                assert again == pid and info.player_name == "已有名字"
+                assert join_after_intro(c)[1].data.scene_id == 9999
+                c.sendall(encode(MsgId.PlayerPingReq, pb.PlayerPingReq(client_time_ms=43).SerializeToString(), 7))
+                assert next_msg(c, MsgId.PlayerPingRsp, pb.PlayerPingRsp).client_time_ms == 43
+        finally:
+            service.stop()
     print("PASS: native private ticket/name/login/main-data at guide 100, plaza 9999, ping, pose, sit, restart; blank fixed, existing name preserved.")
 
 

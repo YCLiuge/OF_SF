@@ -27,6 +27,26 @@ from test_remote_realm import free_ports,ObservedSocket
 def resume_lifetime(database):
     import hashlib
     from realm_accounts import AccountError, RESUME_GRACE, RESUME_TTL, end_native_session, initialize, login, register, reserve_native
+    # A write whose commit is unknown, mismatched scene, or missing frame beyond the
+    # bounded window must never be acknowledged to a reconnecting Unity client.
+    from native_recovery import NativeRecovery
+    history=NativeRecovery()
+    history.entered(pb.SceneData(scene_id=100,channel_id=1))
+    retry=pb.PlayerLoginReq(is_reconnect=True,client_seq_id=12,server_seq_id=0)
+    change=pb.PacketHead(packet_id=21,seq_id=12,msg_id=MsgId.ChangeSignReq)
+    history.received(change)
+    history.forwarding(change,MsgId.ChangeSignRsp)
+    assert history.resume(retry,100,1) is None
+    history.confirmed(pb.PacketHead(packet_id=21,msg_id=MsgId.ChangeSignRsp))
+    assert history.resume(retry,100,2) is None
+    assert history.resume(retry,100,1)==(12,0,())
+    for n in range(1,NativeRecovery.LIMIT+2):
+        history.remember(n,b"frame")
+    assert history.resume(retry,100,1) is None
+    retry.server_seq_id=1
+    assert len(history.resume(retry,100,1)[2])==NativeRecovery.LIMIT
+    retry.server_seq_id=NativeRecovery.LIMIT+4
+    assert history.resume(retry,100,1) is None
     now=[1000]
     identity=LocalIdentity(database,clock=lambda:now[0])
     initialize(identity)
@@ -58,8 +78,12 @@ def resume_lifetime(database):
     first=start(initial)
     lose(first)
     denied(lambda:resume(first,"ofp_"+"f"*32))
-    now[0]+=RESUME_GRACE
+    now[0]+=10*60
+    recovered=resume(first)
     denied(lambda:resume(first))
+    lose(recovered)
+    now[0]+=RESUME_GRACE
+    denied(lambda:resume(recovered))
     a=start(login(identity,creds))
     assert identity.resolve_ticket(a["ticket"])==slot
     now[0]+=RESUME_TTL-1
@@ -123,7 +147,7 @@ def resume_lifetime(database):
         original.assert_called_once()
     with patch.object(proxy,"_exchange",side_effect=[SessionStillClosing(),fixture]) as exchange, \
          patch("remote_password.time.sleep") as delay:
-        assert proxy.resume(fixture) is fixture and exchange.call_count==2
+        assert proxy.resume(fixture).recovery is fixture.recovery and exchange.call_count==2
         delay.assert_called_once_with(.2)
 
 
@@ -212,6 +236,13 @@ def run(root,resources):
                         assert call(c,"ChangeSign",14,sign="甲"*61).status==pb.StatusCode_BAD_REQ
                         profile=call(c,"OtherPlayerInfo",15,player_id=main.player_id)
                         assert profile.other_info.sign=="罗塔测试🌙"
+                        change=pb.ChangeSignReq(sign="罗塔测试🌙")
+                        c.sendall(encode(MsgId.ChangeSignReq,change.SerializeToString(),500,17))
+                        while True:
+                            mark,raw=receive(c)
+                            if mark.msg_id==MsgId.ChangeSignRsp and mark.packet_id==500:
+                                assert pb.ChangeSignRsp.FromString(raw).status==pb.StatusCode_OK
+                                break
                         with closing(sqlite3.connect(remote/"game.sqlite")) as saved:
                             assert saved.execute("SELECT sign FROM players WHERE player_id=?", (main.player_id,)).fetchone()==("罗塔测试🌙",)
                     else:
@@ -239,9 +270,17 @@ def run(root,resources):
                 with socket.create_connection(("127.0.0.1",game.port),timeout=5) as again:
                     again.sendall(encode(MsgId.VerifyLoginTokenReq,pb.VerifyLoginTokenReq(sdk_uid="development-uid",login_token="development-proof").SerializeToString(),1))
                     assert pb.VerifyLoginTokenRsp.FromString(receive(again)[1]).user_id==1000000+index
-                    again.sendall(encode(MsgId.PlayerLoginReq,pb.PlayerLoginReq().SerializeToString(),2))
-                    assert pb.PlayerLoginRsp.FromString(receive(again)[1]).player_name==payload["nickname"]
-                    resumed=join(again)[0]
+                    retry=pb.PlayerLoginReq(is_reconnect=True,client_seq_id=17,server_seq_id=mark.seq_id-1)
+                    again.sendall(encode(MsgId.PlayerLoginReq,retry.SerializeToString(),2))
+                    login=pb.PlayerLoginRsp.FromString(receive(again)[1])
+                    assert login.is_reconnect and login.reconnect_success and login.client_seq_id==17
+                    assert login.player_name==payload["nickname"]
+                    resent,raw=receive(again)
+                    assert resent==mark and pb.ChangeSignRsp.FromString(raw).sign=="罗塔测试🌙"
+                    from test_game_realm import next_msg
+                    resumed=next_msg(again,MsgId.PlayerMainDataRsp,pb.PlayerMainDataRsp)
+                    scene=next_msg(again,MsgId.SceneDataNotice,pb.SceneDataNotice)
+                    assert scene.data.scene_id==main.scene_id and resumed.channel_id==main.channel_id
                     assert resumed.player_id==1000000+index and resumed.sign=="罗塔测试🌙"
                     assert call(again,"ChangeSign",16,sign="").status==pb.StatusCode_OK
                     assert call(again,"OtherPlayerInfo",17,player_id=resumed.player_id).other_info.sign==""

@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from local_game_service import LocalGameService,pb
 from local_identity import LocalIdentity
 from test_game_realm import login,join_after_intro
-from test_native_gacha import call
+from test_native_gacha import MsgId, call, encode, receive
 from utils import db
 
 
@@ -26,6 +26,18 @@ def run(root,resources):
 
     def ask(sock,name,**args):
         return call(sock,name,next(seq),**args)
+
+    def read_progress(sock):
+        packet = next(seq)
+        sock.sendall(encode(MsgId.AbyssInfoReq,pb.AbyssInfoReq().SerializeToString(),packet))
+        achieved = {}
+        for _ in range(256):
+            head,raw = receive(sock)
+            if head.msg_id == MsgId.AchieveNotice:
+                achieved.update((a.achieve_id,a.count) for a in pb.AchieveNotice.FromString(raw).achieves)
+            if head.msg_id == MsgId.AbyssInfoRsp and head.packet_id == packet:
+                return achieved,pb.AbyssInfoRsp.FromString(raw)
+        raise AssertionError("Missing AbyssInfo response")
 
     sid,did,aid=9000001,99030001,17010001
     host.start()
@@ -78,7 +90,35 @@ def run(root,resources):
             assert entry.finish_time==timed.consume_time and entry.abyss_teams[0].char1==101001
             world=ask(q,"AbyssAllServerRank",season_id=sid)
             assert not world.rank_list  # National help 1004 ranks rotating areas, separately per difficulty.
-            assert len(ask(q,"AbyssFriendRank",season_id=sid).rank_list)==1
+            assert not ask(q,"AbyssFriendRank",season_id=sid).rank_list
+            with host.lock,db.conn:
+                db.conn.executemany("INSERT INTO friend(player_id,friend_id,friend_status) VALUES(?,?,2)",
+                                    [(pid,qid),(qid,pid)])
+            assert [r.player_info.player_id for r in ask(q,"AbyssFriendRank",season_id=sid).rank_list] == [pid]
+            # One old stage has only a clear count. Another only has a verified score.
+            with host.lock,db.conn:
+                db.conn.execute("DELETE FROM achieve WHERE player_id=? AND achieve_id=?", (pid,aid))
+                saved_dungeon = db.get_dungeon(pid,did)
+                db.conn.execute("DELETE FROM dungeons WHERE player_id=? AND dungeon_id=?", (pid,did))
+                old = pb.DungeonData(dungeon_id=did+1,finish_times=1)
+                db.set_dungeon(pid,old.dungeon_id,old.SerializeToString())
+            clear_counts, state = read_progress(p)
+            assert clear_counts[aid] == clear_counts[aid+1] == 1 and aid+2 not in clear_counts
+            assert state.abyss_info.season_info[sid].dungeon_info[did].finish_time == timed.consume_time
+            assert did+1 not in state.abyss_info.season_info[sid].dungeon_info
+            with host.lock,db.conn:
+                db.set_dungeon(pid,did,saved_dungeon)
+            assert ask(p,"AbyssQuestReward",season_id=sid,condition_id=aid+1).status == pb.StatusCode_OK
+            live = state.in_progress_season_id
+            assert live != 1
+            with host.lock:
+                from private_abyss import windows,stages
+                rotating = [r["dungeon_i_d"] for r in stages(windows()[live])]
+            for stage_id in rotating:
+                assert ask(q,"DungeonEnter",dungeon_id=stage_id,char1=101001).status==pb.StatusCode_OK
+                assert ask(q,"DungeonExit").status==pb.StatusCode_OK
+            assert ask(q,"DungeonEnter",dungeon_id=did+3,char1=101001).status==pb.StatusCode_DungeonUnlock
+            assert ask(q,"DungeonEnter",dungeon_id=stages(windows()[1])[0]["dungeon_i_d"],char1=101001).status==pb.StatusCode_DungeonUnlock
             # Populate archived stage records to check completed-board qualification,
             # challenge exclusion, difficulty isolation and privacy without advancing the live clock.
             with host.lock,db.conn:
@@ -87,7 +127,11 @@ def run(root,resources):
                 sample=pb.Team(char1=101001).SerializeToString()
                 db.conn.executemany("INSERT INTO pc_abyss_scores VALUES(?,?,?,?,?,?,?,NULL)",
                                     [(1,0,pid,x,100,3,sample) for x in stage_ids[:-1]])
+            with host.lock,db.conn:
+                db.conn.executemany("INSERT INTO pc_abyss_scores VALUES(?,?,?,?,?,?,?,NULL)",
+                     [(1,0,pid,888,15,1,sample)]+[(1,0,qid,x,0,0,sample) for x in stage_ids])
             assert not ask(q,"AbyssAllServerRank",season_id=1).rank_list
+            assert [r.player_info.player_id for r in ask(q,"AbyssFriendRank",season_id=1).rank_list] == [pid]
             with host.lock,db.conn:
                 db.conn.execute("INSERT INTO pc_abyss_scores VALUES(?,?,?,?,?,?,?,NULL)",(1,0,pid,stage_ids[-1],100,3,sample))
             assert ask(q,"AbyssAllServerRank",season_id=1).rank_list[0].total_time==100*len(stage_ids)
@@ -95,6 +139,7 @@ def run(root,resources):
             with host.lock,db.conn:
                 db.set_players_info(pid,"hide_value",pb.HideType_Abyss_Rank_Type)
             assert not ask(q,"AbyssAllServerRank",season_id=1).rank_list
+            assert not ask(q,"AbyssFriendRank",season_id=1).rank_list
             # Place a second owned character in the test roster to exercise the original switch.
             double=99030009
             with host.lock,db.conn:
@@ -120,6 +165,8 @@ def run(root,resources):
         with p:
             assert same==pid
             assert ask(p,"DungeonStarReward",dungeon_id=did).status==pb.StatusCode_REPEAT_GET_REWARD
+            progress, _ = read_progress(p)
+            assert progress[aid] == progress[aid+1] == 1
             saved=ask(p,"AbyssInfo").abyss_info.season_info[sid].dungeon_info
             assert saved[did].finish_time==timed.consume_time and len(saved[double].abyss_teams)==2
     finally:

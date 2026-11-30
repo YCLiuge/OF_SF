@@ -24,6 +24,11 @@ def claim(session, req, rsp, pending, *, kind):
         return pb.StatusCode_REDEMPTION_CODE_NOT_EXIST
     row = db.conn.execute("SELECT quota,expiry,rewards FROM authority.realm_reward_codes WHERE code=? AND kind=? AND enabled=1",
                           (code,kind)).fetchone()
+    if kind == "redemption" and not row:
+        from private_offer_mail import CATEGORIES, issue
+        if code in CATEGORIES and not db.conn.execute(
+                "SELECT 1 FROM authority.realm_reward_codes WHERE code=?", (code,)).fetchone():
+            return issue(session, code, pending)
     if not row or row[1] and row[1] < now().strftime("%Y-%m-%d %H:%M:%S"):
         return pb.StatusCode_REDEMPTION_CODE_NOT_EXIST
     pid = session.player_id

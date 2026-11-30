@@ -16,11 +16,16 @@ class Handler(PacketHandler):
         rsp.server_time_ms = int(time.time() * 1000)
 
         session.send(MsgId.PlayerPingRsp, rsp, packet_id)
+        from private_events import UNREAD_SETTINGS, refresh as refresh_events
+        calendar = hasattr(session, "event_calendar")
+        raw, mail_bounds = UNREAD_SETTINGS, None
         if getattr(session, "logged_in", False):
             from private_fireworks import update as fireworks
-            fireworks(session)
-            from private_mail import poll as check_mail
-            check_mail(session)
+            from private_mail import heartbeat_settings, poll as check_mail
+            if calendar:
+                raw, mail_bounds = heartbeat_settings(session)
+            fireworks(session, raw=raw)
+            check_mail(session, bounds=mail_bounds)
             from private_bless_tasks import tick as prayer_tick
             prayer_tick(session)
             from private_field_gathering import tick as gather_tick
@@ -35,6 +40,5 @@ class Handler(PacketHandler):
                 tick(session)
             from private_life_skills import refresh
             refresh(session)
-        if hasattr(session, "event_calendar"):
-            from private_events import refresh
-            refresh(session)
+        if calendar:
+            refresh_events(session, raw=raw)

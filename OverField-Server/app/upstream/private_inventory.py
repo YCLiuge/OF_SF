@@ -2,7 +2,7 @@
 from network.msg_id import MsgId
 from proto import net_pb2 as pb
 from utils.res_loader import res
-from utils import db
+from utils import db, inventory_index
 
 
 def initialize():
@@ -59,7 +59,8 @@ def append_slots(held, item, limit):
     remaining = info.base_item.num if base else 1
     added = []
     def record(index, count):
-        entry = pb.ItemDetail.FromString(item.SerializeToString())
+        entry = pb.ItemDetail()
+        entry.CopyFrom(item)
         entry.pack_type = pb.ItemDetail.PackType_TempPack
         entry.main_item.temp_pack_index = index
         if base:
@@ -84,7 +85,8 @@ def append_slots(held, item, limit):
         if index in held:
             continue
         count = min(remaining, stack_limit) if base else 1
-        held[index] = pb.ItemDetail.FromString(record(index,count).SerializeToString())
+        held[index] = pb.ItemDetail()
+        held[index].CopyFrom(record(index,count))
         remaining -= count
     return None if remaining else added
 
@@ -126,26 +128,30 @@ def receive(session, items, response_items):
     outside = session.dungeon[0] or session.scene_id != 9999
     held = slots(pid)
     direct, acquired = [], []
-    modified = False
+    changed_slots = set()
     for item in items:
-        copy = pb.ItemDetail.FromString(item.SerializeToString())
+        copy = pb.ItemDetail()
+        copy.CopyFrom(item)
         if outside and tags.get(copy.main_item.item_tag, {}).get("in_battle_bag"):
             placed = append_slots(held, copy, capacity())
             if placed is None:
                 return pb.StatusCode_Temp_Pack_Is_Full
             acquired.extend(placed)
-            modified = True
+            changed_slots.update(entry.main_item.temp_pack_index for entry in placed)
         else:
             copy.pack_type = pb.ItemDetail.PackType_Inventory
             direct.append(copy)
             acquired.append(copy)
     notice = [deposit(pid, item) for item in direct]
-    if modified:
-        replace_slots(pid, held)
+    if changed_slots:
+        # Picking up loot only adds or increases stacks. Persist the final value
+        # of each touched slot once, including repeated awards to the same stack.
+        db.conn.executemany("INSERT OR REPLACE INTO private_temp_pack(player_id,slot,detail) VALUES(?,?,?)",
+                            ((pid, index, held[index].SerializeToString()) for index in sorted(changed_slots)))
         notice.extend(held.values())
     response_items.extend(acquired)
     if notice:
-        publish(session, notice, clear=modified)
+        publish(session, notice, clear=bool(changed_slots))
     return pb.StatusCode_OK
 
 
@@ -167,10 +173,13 @@ def store(session, req=None, rsp=None):
 
 
 def sort(session, req, rsp):
-    ordered = sorted(slots(session.player_id).values(), key=lambda item: (
+    held = slots(session.player_id)
+    ordered = sorted(held.values(), key=lambda item: (
         item.main_item.item_id, item.main_item.temp_pack_index))
-    held = compact(ordered)
-    replace_slots(session.player_id, held)
+    if any(held.get(index) is not item or item.main_item.temp_pack_index != index
+           for index, item in enumerate(ordered, 1)):
+        held = compact(ordered)
+        replace_slots(session.player_id, held)
     fill_pack(rsp.temp_pack, held)
     return pb.StatusCode_OK
 
@@ -236,22 +245,24 @@ def wear(session, req, rsp):
     return pb.StatusCode_OK
 
 
-def page(session, req, rsp, kind):
+def page(session, req, rsp, kind, *, reader=None):
     start, end = req.start_index, req.end_index
     if end and start > end:
         return pb.StatusCode_BAD_REQ
     system = getattr(req, "weapon_system_type", 0)
-    entries = []
-    for (data,) in db.conn.execute("SELECT item_detail_blob FROM items_s WHERE player_id=? ORDER BY instance_id", (session.player_id,)):
-        info = pb.ItemDetail.FromString(data).main_item
-        if info.WhichOneof("item") != kind:
-            continue
-        if system and res.index(kind.title(),kind).get(info.item_id,{}).get("new_weapon_system_type",0) != system:
-            continue
-        entries.append(getattr(info,kind))
-    rsp.total_num = len(entries)
-    end = min(end or len(entries), len(entries))
-    values = entries[start:end]
-    rsp.end_index = min(start,len(entries)) + len(values)
-    getattr(rsp, {"weapon":"weapons","armor":"armors","poster":"posters","pet":"pets"}[kind]).extend(values)
+    templates = None
+    if system:
+        templates = tuple(template for template, config in res.index(kind.title(), kind).items()
+                          if config.get("new_weapon_system_type", 0) == system)
+    if reader is None:
+        result = inventory_index.page(db.conn, session.player_id, kind, templates, start, end)
+    else:
+        result = inventory_index.committed_page(reader, session.player_id, kind, templates, start, end)
+        if result is None:
+            return None
+    total, rows = result
+    rsp.total_num = total
+    rsp.end_index = min(start, total) + len(rows)
+    entries = getattr(rsp, {"weapon": "weapons", "armor": "armors", "poster": "posters", "pet": "pets"}[kind])
+    entries.extend(getattr(pb.ItemDetail.FromString(blob).main_item, kind) for blob, in rows)
     return pb.StatusCode_OK
