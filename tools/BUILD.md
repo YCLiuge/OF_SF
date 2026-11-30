@@ -5,8 +5,8 @@
 ## 1. 导入运行时与资源依赖
 
 ```powershell
-# Windows（从已有私服套件目录恢复服务端资源、便携 Python、vendor 与客户端地址模板）
-py -3 tools/hydrate.py --base "D:\OverField\IsolatedInstaller\联网私服"
+# Windows（从已有便携发行包目录恢复服务端资源、便携 Python、vendor 与客户端地址模板）
+py -3 tools/hydrate.py --base "<便携发行包目录>"
 ```
 
 ```sh

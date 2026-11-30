@@ -1,6 +1,6 @@
-# OF_SF · OF 私服服务端
+# OF_SF · OF 服务端
 
-适配 OF PC **1.1.12** 的跨平台私服服务端（Windows x64 / Linux x86-64），基于 Python 3.12+、原生 Protobuf（upb）与 SQLite WAL 构建，配合 [OF_SF_Launcher](https://github.com/YCLiuge/OF_SF_Launcher) 与 [OF_Contracts](https://github.com/YCLiuge/OF_Contracts) 运行。
+适配 OF PC **1.1.12** 的跨平台独立服务端（Windows x64 / Linux x86-64），基于 Python 3.12+、原生 Protobuf（upb）与 SQLite WAL 构建，配合 [OF_SF_Launcher](https://github.com/YCLiuge/OF_SF_Launcher) 与 [OF_Contracts](https://github.com/YCLiuge/OF_Contracts) 运行。
 
 ## 快速开始
 
