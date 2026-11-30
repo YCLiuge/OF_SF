@@ -1,0 +1,1882 @@
+{
+  "title": "Native inventory TCP mixed workload: per-role vs database-wide worker validation",
+  "date_local": "2026-11-30",
+  "timezone": "Asia/Tokyo",
+  "tool": "OF_SF/tools/benchmark_native_inventory_pages.py",
+  "source_hashes": {
+    "whole_revision_test_driver": "ad3821d7b70876a8b8bd1c2457add1194f5c0de4c1e81ca604d0599bb333315f",
+    "matched_and_fixed_and_diagnostic_driver": "517af493b04c396741c4d84a78c3ee594e9a02140f8c3e8202fdb6c49e3a1dd0",
+    "checked_in_driver": "517af493b04c396741c4d84a78c3ee594e9a02140f8c3e8202fdb6c49e3a1dd0"
+  },
+  "environment": {
+    "platform": "Windows-11-10.0.22631-SP0",
+    "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel",
+    "logical_cpus": 20,
+    "python": "3.12.13 | packaged by Anaconda, Inc. | (main, Jul  9 2026, 14:26:47) [MSC v.1942 64 bit (AMD64)]",
+    "sqlite": "3.50.4",
+    "cpu_model": "Intel Core i9-13900H",
+    "physical_memory_bytes": 16788230144
+  },
+  "snapshot_hash_definition": "SHA-256 of sorted UTF-8 relative path + NUL + ASCII file SHA-256 + LF for each app/*.py including descendants.",
+  "tested_snapshots": {
+    "global": {
+      "python_file_count": 502,
+      "app_tree_sha256": "6020b2136d026fdf4c312bee2cb69f166db2e8451ff5136b7e884d88edaeaed9",
+      "file_sha256": {
+        "local_game_service.py": "11ed0dc2346781347442a141611736d02aafffc65bec235697f324d0b53cdd5c",
+        "inventory_read_workers.py": "d26ac98b7d3b4358b5de7e452c4327a9ed48d2de5a1feeef621d97369b964207",
+        "upstream/private_inventory.py": "10098ac2f2ba6ca7f8a6714d672eeac155573730c0b6d8effca50aaad8e03ee7",
+        "upstream/utils/inventory_index.py": "0eb4ffc8587db0d34b672adcfba1cca9dbd3aeeea332128f0021decbfe22f64c"
+      }
+    },
+    "matched-global": {
+      "python_file_count": 503,
+      "app_tree_sha256": "d7cf50e185d6cf8c66616d03fdbc6d06767e0f5c3d13c03c7600e9c9bc2bf6f9",
+      "file_sha256": {
+        "local_game_service.py": "56717e14b392879304d55638991dccf5649a9a09404338113b8d7d397acda864",
+        "inventory_read_workers.py": "d26ac98b7d3b4358b5de7e452c4327a9ed48d2de5a1feeef621d97369b964207",
+        "upstream/private_inventory.py": "10098ac2f2ba6ca7f8a6714d672eeac155573730c0b6d8effca50aaad8e03ee7",
+        "upstream/utils/inventory_index.py": "0eb4ffc8587db0d34b672adcfba1cca9dbd3aeeea332128f0021decbfe22f64c"
+      }
+    },
+    "per-role": {
+      "python_file_count": 503,
+      "app_tree_sha256": "2458c0e90b566c4ca4f8f6475a3c3ff1faf072201c50a9d3705e16e6201fd297",
+      "file_sha256": {
+        "local_game_service.py": "5b32e970866789e6711f8dbc536d7fe97a2b13be6d6cd3fcf3e776a238a7d607",
+        "inventory_read_workers.py": "145eb7c9a4101f5f076e46a47283c05b4024597cb023ae8568aab59eda1fc296",
+        "upstream/private_inventory.py": "53cfc3f5e6b37dd68863372f3b5213cbd5510a5b397ce7a23f6b0548a2a5a6fb",
+        "upstream/utils/inventory_index.py": "86141bf8d4778f8b4ba70705b9939d6964ce970503faae5a9b614e8c75595e09"
+      }
+    }
+  },
+  "snapshot_relationships": {
+    "global": "Unmodified pre-change live source using the global PRAGMA data_version and 50ms backoff.",
+    "per-role": "Unmodified integrated source snapshot including per-role revision and concurrent server work.",
+    "matched-global": "Temporary comparator cloned from per-role; copied inventory_read_workers.py, upstream/private_inventory.py and upstream/utils/inventory_index.py from global and transplanted only LocalGameService._read_worker_page from global. All other Python app bytes match per-role.",
+    "isolated_changed_paths": [
+      "inventory_read_workers.py",
+      "local_game_service.py",
+      "upstream/private_inventory.py",
+      "upstream/utils/inventory_index.py"
+    ],
+    "whole_revision_changed_paths": [
+      "game_performance.py",
+      "inventory_read_workers.py",
+      "local_game_service.py",
+      "upstream/handlers/PlayerPing.py",
+      "upstream/private_fireworks.py",
+      "upstream/private_inventory.py",
+      "upstream/utils/inventory_index.py"
+    ],
+    "worktree_after_measurements": {
+      "python_file_count": 503,
+      "app_tree_sha256": "4556864bc3d1e7f6285cc65a052ccbdb33bae071510ec159ad41edb838066bf4",
+      "file_sha256": {
+        "local_game_service.py": "5b32e970866789e6711f8dbc536d7fe97a2b13be6d6cd3fcf3e776a238a7d607",
+        "inventory_read_workers.py": "96b1c514b8518533e0f1daea29ad4c74f4cb45ed78e4d5bd8cc89b466d3f9f9b",
+        "upstream/private_inventory.py": "53cfc3f5e6b37dd68863372f3b5213cbd5510a5b397ce7a23f6b0548a2a5a6fb",
+        "upstream/utils/inventory_index.py": "86141bf8d4778f8b4ba70705b9939d6964ce970503faae5a9b614e8c75595e09"
+      }
+    },
+    "paths_changed_after_snapshot": [
+      "inventory_read_workers.py"
+    ],
+    "post_measurement_diff": "Final worktree adds a sqlite3.Error handler around inventory revision setup in InventoryReadWorkers.configured. A failed read or trigger installation now logs and uses the gameplay handler. Normal measured WAL initialization and timed paging instructions are unchanged. This startup failure path is not part of the workload."
+  },
+  "workload": [
+    "Disposable local SQLite/WAL state only. Eight native logged-in TCP players in the same plaza, one server in a separate process, loopback, TCP_NODELAY. Each role retains starter equipment plus 1300 deterministic minimal ItemDetail instances in each of four categories. Keep resource and client-helper tree fixed and clone the same seed for every server and worker count within an experiment.",
+    "Reads use finite native 256-record weapon/armor/poster/pet requests and one request in flight per client. In mixed phases four players read, two alternate LockEquip and a read of their own changed item, and two move. With 384 operations/player this is 1920 checked pages, 384 real writes and 768 moves. All 6144 movement deliveries are validated by sender and position after a ping fence.",
+    "Before timing, verify 483 cases against an authoritative items_s scan, including system filters, empty/reversed/open-ended pages, out-of-range offsets, immediate external commits and no dirty reads from an uncommitted update. Each measured reply matches expected native bytes. Validate exact item identity and lock toggle on each PackNotice, final durable state, and per-round response hashes.",
+    "Wall time starts at barrier release and ends at the final completed client call. Timed RTT includes receiving and validating replies and intervening notices; setup, plan preparation, final fences, durable audits and temporary cleanup are excluded. RTT percentiles use nearest rank per run. Report median of per-run measurements; aggregate rate is total operations/s. Fixed-rate sets evenly staggered intended times and separately records scheduling lateness, including delays following a prior outstanding request.",
+    "The initial whole-revision grid used the earlier driver variant. The matched, fixed and diagnostic grids add explicit rejection of duplicate solicited replies and group route counts by player. Original guard checks and expected sequence remain the same. Diagnostics are separate instrumented runs and do not supply benchmark throughput claims. These measurements concern an eight-client loopback inventory workload, not a full public server."
+  ],
+  "reproduce": [
+    "Run from OF_SF with a hydrated OverField-Server (or pass --assets PATH). Supply source trees containing app and vendor/common plus the matching platform vendor directory for worker children. The benchmark creates a new temporary realm for each run and removes it afterwards.",
+    "python tools/benchmark_native_inventory_pages.py --server GLOBAL --server PER_ROLE --workers 0 4 --items-per-kind 1300 --widths 256 --steps 384 --rounds 3 --output full.json",
+    "python tools/benchmark_native_inventory_pages.py --server MATCHED_GLOBAL --server PER_ROLE --workers 4 --items-per-kind 1300 --widths 256 --steps 384 --rounds 3 --output matched.json",
+    "python tools/benchmark_native_inventory_pages.py --server MATCHED_GLOBAL --server PER_ROLE --workers 4 --items-per-kind 1300 --widths 256 --scenarios mixed --rate 1000 --seconds 3.072 --rounds 2 --output fixed.json",
+    "python tools/benchmark_native_inventory_pages.py --server MATCHED_GLOBAL --server PER_ROLE --workers 4 --items-per-kind 1300 --widths 256 --steps 192 --diagnostics --output routes.json"
+  ],
+  "retention": "All 24 complete runs are retained: 12 whole-revision saturation, 6 matched saturation, 4 matched fixed-rate and 2 independent diagnostic runs. One whole-revision/global-4 mixed run reached only about 634 ops/s; its cause was not established, so it is retained. No matched round was discarded.",
+  "diagnostic_mixed_routes_by_role": {
+    "matched-global": {
+      "four_read_only_players": {
+        "published": 11,
+        "fallback": 757
+      },
+      "two_equipment_writers": {
+        "published": 0,
+        "fallback": 192
+      }
+    },
+    "per-role": {
+      "four_read_only_players": {
+        "published": 747,
+        "fallback": 21
+      },
+      "two_equipment_writers": {
+        "published": 0,
+        "fallback": 192
+      }
+    }
+  },
+  "groups": {
+    "whole_revisions": {
+      "parameters": {
+        "server": [
+          "global",
+          "per-role"
+        ],
+        "assets": "same hydrated OverField-Server tree",
+        "workers": [
+          0,
+          4
+        ],
+        "widths": [
+          256
+        ],
+        "scenarios": [
+          "pure",
+          "mixed"
+        ],
+        "clients": 8,
+        "items_per_kind": 1300,
+        "seed": 0,
+        "steps": 384,
+        "rounds": 3,
+        "rate": 0,
+        "seconds": null,
+        "diagnostics": false
+      },
+      "runs": [
+        {
+          "round": 1,
+          "server": "global",
+          "workers": 0,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "190f2cb15dcf1fce1961f2dfc41568651128c6d95f8fc8b78cf5b0f6709c5582"
+          },
+          "stages": {
+            "pure256": {
+              "wall_ms": 2157.792,
+              "ops_s": 1423.68,
+              "rtt_ms": {
+                "page": {
+                  "count": 3072,
+                  "p50": 5.4989,
+                  "p95": 6.5404,
+                  "p99": 7.8045
+                }
+              },
+              "expected_sha256": "e11af2ab2668f119915fa3b8db71aaf693b383afce0a8ba14893aa60e820f2d4",
+              "checked_movement_deliveries": 0
+            },
+            "mixed256": {
+              "wall_ms": 2113.793,
+              "ops_s": 1453.31,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 5.4354,
+                  "p95": 7.1311,
+                  "p99": 8.7765
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 4.9933,
+                  "p95": 6.8956,
+                  "p99": 8.965
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 1.0476,
+                  "p95": 2.2341,
+                  "p99": 2.7888
+                }
+              },
+              "expected_sha256": "be68db18e54272313d98b31c9dc49cdd9695a07b693bc913648f97c492f89b25",
+              "checked_movement_deliveries": 6144
+            }
+          }
+        },
+        {
+          "round": 1,
+          "server": "global",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "190f2cb15dcf1fce1961f2dfc41568651128c6d95f8fc8b78cf5b0f6709c5582"
+          },
+          "stages": {
+            "pure256": {
+              "wall_ms": 1141.601,
+              "ops_s": 2690.96,
+              "rtt_ms": {
+                "page": {
+                  "count": 3072,
+                  "p50": 2.2928,
+                  "p95": 5.899,
+                  "p99": 6.6691
+                }
+              },
+              "expected_sha256": "e11af2ab2668f119915fa3b8db71aaf693b383afce0a8ba14893aa60e820f2d4",
+              "checked_movement_deliveries": 0
+            },
+            "mixed256": {
+              "wall_ms": 2047.744,
+              "ops_s": 1500.19,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 5.3146,
+                  "p95": 7.0568,
+                  "p99": 8.3762
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 4.8267,
+                  "p95": 6.3866,
+                  "p99": 7.67
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 1.0898,
+                  "p95": 2.3861,
+                  "p99": 3.6012
+                }
+              },
+              "expected_sha256": "be68db18e54272313d98b31c9dc49cdd9695a07b693bc913648f97c492f89b25",
+              "checked_movement_deliveries": 6144
+            }
+          }
+        },
+        {
+          "round": 1,
+          "server": "per-role",
+          "workers": 0,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "190f2cb15dcf1fce1961f2dfc41568651128c6d95f8fc8b78cf5b0f6709c5582"
+          },
+          "stages": {
+            "pure256": {
+              "wall_ms": 2360.116,
+              "ops_s": 1301.63,
+              "rtt_ms": {
+                "page": {
+                  "count": 3072,
+                  "p50": 5.9119,
+                  "p95": 7.7788,
+                  "p99": 9.5964
+                }
+              },
+              "expected_sha256": "e11af2ab2668f119915fa3b8db71aaf693b383afce0a8ba14893aa60e820f2d4",
+              "checked_movement_deliveries": 0
+            },
+            "mixed256": {
+              "wall_ms": 2047.315,
+              "ops_s": 1500.5,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 5.1236,
+                  "p95": 7.4614,
+                  "p99": 9.3263
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 4.6507,
+                  "p95": 6.992,
+                  "p99": 11.0827
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 1.1731,
+                  "p95": 2.6354,
+                  "p99": 3.9396
+                }
+              },
+              "expected_sha256": "be68db18e54272313d98b31c9dc49cdd9695a07b693bc913648f97c492f89b25",
+              "checked_movement_deliveries": 6144
+            }
+          }
+        },
+        {
+          "round": 1,
+          "server": "per-role",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "190f2cb15dcf1fce1961f2dfc41568651128c6d95f8fc8b78cf5b0f6709c5582"
+          },
+          "stages": {
+            "pure256": {
+              "wall_ms": 1231.438,
+              "ops_s": 2494.65,
+              "rtt_ms": {
+                "page": {
+                  "count": 3072,
+                  "p50": 2.3378,
+                  "p95": 6.744,
+                  "p99": 8.2076
+                }
+              },
+              "expected_sha256": "e11af2ab2668f119915fa3b8db71aaf693b383afce0a8ba14893aa60e820f2d4",
+              "checked_movement_deliveries": 0
+            },
+            "mixed256": {
+              "wall_ms": 1417.544,
+              "ops_s": 2167.13,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 3.0607,
+                  "p95": 5.3923,
+                  "p99": 7.7358
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 2.9682,
+                  "p95": 5.2111,
+                  "p99": 6.5383
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 2.2319,
+                  "p95": 4.0618,
+                  "p99": 5.8335
+                }
+              },
+              "expected_sha256": "be68db18e54272313d98b31c9dc49cdd9695a07b693bc913648f97c492f89b25",
+              "checked_movement_deliveries": 6144
+            }
+          }
+        },
+        {
+          "round": 2,
+          "server": "global",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "190f2cb15dcf1fce1961f2dfc41568651128c6d95f8fc8b78cf5b0f6709c5582"
+          },
+          "stages": {
+            "pure256": {
+              "wall_ms": 1209.224,
+              "ops_s": 2540.47,
+              "rtt_ms": {
+                "page": {
+                  "count": 3072,
+                  "p50": 2.3672,
+                  "p95": 6.5043,
+                  "p99": 8.5479
+                }
+              },
+              "expected_sha256": "e11af2ab2668f119915fa3b8db71aaf693b383afce0a8ba14893aa60e820f2d4",
+              "checked_movement_deliveries": 0
+            },
+            "mixed256": {
+              "wall_ms": 4842.643,
+              "ops_s": 634.36,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 11.6622,
+                  "p95": 19.2509,
+                  "p99": 24.8082
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 11.3856,
+                  "p95": 18.3786,
+                  "p99": 23.1412
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 1.402,
+                  "p95": 8.6835,
+                  "p99": 12.4138
+                }
+              },
+              "expected_sha256": "be68db18e54272313d98b31c9dc49cdd9695a07b693bc913648f97c492f89b25",
+              "checked_movement_deliveries": 6144
+            }
+          }
+        },
+        {
+          "round": 2,
+          "server": "per-role",
+          "workers": 0,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "190f2cb15dcf1fce1961f2dfc41568651128c6d95f8fc8b78cf5b0f6709c5582"
+          },
+          "stages": {
+            "pure256": {
+              "wall_ms": 2179.014,
+              "ops_s": 1409.81,
+              "rtt_ms": {
+                "page": {
+                  "count": 3072,
+                  "p50": 5.461,
+                  "p95": 6.94,
+                  "p99": 8.5731
+                }
+              },
+              "expected_sha256": "e11af2ab2668f119915fa3b8db71aaf693b383afce0a8ba14893aa60e820f2d4",
+              "checked_movement_deliveries": 0
+            },
+            "mixed256": {
+              "wall_ms": 1923.799,
+              "ops_s": 1596.84,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 4.8258,
+                  "p95": 6.7419,
+                  "p99": 7.8797
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 4.466,
+                  "p95": 6.3956,
+                  "p99": 7.8828
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 1.1383,
+                  "p95": 2.3287,
+                  "p99": 3.4332
+                }
+              },
+              "expected_sha256": "be68db18e54272313d98b31c9dc49cdd9695a07b693bc913648f97c492f89b25",
+              "checked_movement_deliveries": 6144
+            }
+          }
+        },
+        {
+          "round": 2,
+          "server": "per-role",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "190f2cb15dcf1fce1961f2dfc41568651128c6d95f8fc8b78cf5b0f6709c5582"
+          },
+          "stages": {
+            "pure256": {
+              "wall_ms": 1166.867,
+              "ops_s": 2632.69,
+              "rtt_ms": {
+                "page": {
+                  "count": 3072,
+                  "p50": 2.2986,
+                  "p95": 6.5835,
+                  "p99": 7.6224
+                }
+              },
+              "expected_sha256": "e11af2ab2668f119915fa3b8db71aaf693b383afce0a8ba14893aa60e820f2d4",
+              "checked_movement_deliveries": 0
+            },
+            "mixed256": {
+              "wall_ms": 1226.375,
+              "ops_s": 2504.94,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 2.6614,
+                  "p95": 4.7339,
+                  "p99": 6.0097
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 2.7252,
+                  "p95": 4.3548,
+                  "p99": 5.2307
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 1.9011,
+                  "p95": 3.6705,
+                  "p99": 4.8672
+                }
+              },
+              "expected_sha256": "be68db18e54272313d98b31c9dc49cdd9695a07b693bc913648f97c492f89b25",
+              "checked_movement_deliveries": 6144
+            }
+          }
+        },
+        {
+          "round": 2,
+          "server": "global",
+          "workers": 0,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "190f2cb15dcf1fce1961f2dfc41568651128c6d95f8fc8b78cf5b0f6709c5582"
+          },
+          "stages": {
+            "pure256": {
+              "wall_ms": 2392.068,
+              "ops_s": 1284.24,
+              "rtt_ms": {
+                "page": {
+                  "count": 3072,
+                  "p50": 5.9323,
+                  "p95": 8.0631,
+                  "p99": 9.6076
+                }
+              },
+              "expected_sha256": "e11af2ab2668f119915fa3b8db71aaf693b383afce0a8ba14893aa60e820f2d4",
+              "checked_movement_deliveries": 0
+            },
+            "mixed256": {
+              "wall_ms": 2014.795,
+              "ops_s": 1524.72,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 5.2489,
+                  "p95": 6.9597,
+                  "p99": 8.1756
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 4.7262,
+                  "p95": 6.2387,
+                  "p99": 8.7474
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 1.0034,
+                  "p95": 2.5344,
+                  "p99": 3.5965
+                }
+              },
+              "expected_sha256": "be68db18e54272313d98b31c9dc49cdd9695a07b693bc913648f97c492f89b25",
+              "checked_movement_deliveries": 6144
+            }
+          }
+        },
+        {
+          "round": 3,
+          "server": "per-role",
+          "workers": 0,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "190f2cb15dcf1fce1961f2dfc41568651128c6d95f8fc8b78cf5b0f6709c5582"
+          },
+          "stages": {
+            "pure256": {
+              "wall_ms": 2164.835,
+              "ops_s": 1419.05,
+              "rtt_ms": {
+                "page": {
+                  "count": 3072,
+                  "p50": 5.5386,
+                  "p95": 6.4756,
+                  "p99": 7.2608
+                }
+              },
+              "expected_sha256": "e11af2ab2668f119915fa3b8db71aaf693b383afce0a8ba14893aa60e820f2d4",
+              "checked_movement_deliveries": 0
+            },
+            "mixed256": {
+              "wall_ms": 2002.23,
+              "ops_s": 1534.29,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 5.1625,
+                  "p95": 6.8698,
+                  "p99": 7.9257
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 4.7065,
+                  "p95": 6.2937,
+                  "p99": 7.7462
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 1.0432,
+                  "p95": 2.0468,
+                  "p99": 2.7174
+                }
+              },
+              "expected_sha256": "be68db18e54272313d98b31c9dc49cdd9695a07b693bc913648f97c492f89b25",
+              "checked_movement_deliveries": 6144
+            }
+          }
+        },
+        {
+          "round": 3,
+          "server": "per-role",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "190f2cb15dcf1fce1961f2dfc41568651128c6d95f8fc8b78cf5b0f6709c5582"
+          },
+          "stages": {
+            "pure256": {
+              "wall_ms": 1302.976,
+              "ops_s": 2357.68,
+              "rtt_ms": {
+                "page": {
+                  "count": 3072,
+                  "p50": 2.4691,
+                  "p95": 7.6487,
+                  "p99": 12.2085
+                }
+              },
+              "expected_sha256": "e11af2ab2668f119915fa3b8db71aaf693b383afce0a8ba14893aa60e820f2d4",
+              "checked_movement_deliveries": 0
+            },
+            "mixed256": {
+              "wall_ms": 1541.601,
+              "ops_s": 1992.73,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 3.403,
+                  "p95": 5.8367,
+                  "p99": 7.3921
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 3.5315,
+                  "p95": 5.9672,
+                  "p99": 7.3219
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 2.4274,
+                  "p95": 3.9305,
+                  "p99": 4.7779
+                }
+              },
+              "expected_sha256": "be68db18e54272313d98b31c9dc49cdd9695a07b693bc913648f97c492f89b25",
+              "checked_movement_deliveries": 6144
+            }
+          }
+        },
+        {
+          "round": 3,
+          "server": "global",
+          "workers": 0,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "190f2cb15dcf1fce1961f2dfc41568651128c6d95f8fc8b78cf5b0f6709c5582"
+          },
+          "stages": {
+            "pure256": {
+              "wall_ms": 2116.466,
+              "ops_s": 1451.48,
+              "rtt_ms": {
+                "page": {
+                  "count": 3072,
+                  "p50": 5.4145,
+                  "p95": 6.3501,
+                  "p99": 7.1605
+                }
+              },
+              "expected_sha256": "e11af2ab2668f119915fa3b8db71aaf693b383afce0a8ba14893aa60e820f2d4",
+              "checked_movement_deliveries": 0
+            },
+            "mixed256": {
+              "wall_ms": 2119.52,
+              "ops_s": 1449.39,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 5.3759,
+                  "p95": 7.3489,
+                  "p99": 9.0116
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 4.9709,
+                  "p95": 6.7696,
+                  "p99": 7.5914
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 1.0506,
+                  "p95": 2.4269,
+                  "p99": 3.4538
+                }
+              },
+              "expected_sha256": "be68db18e54272313d98b31c9dc49cdd9695a07b693bc913648f97c492f89b25",
+              "checked_movement_deliveries": 6144
+            }
+          }
+        },
+        {
+          "round": 3,
+          "server": "global",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "190f2cb15dcf1fce1961f2dfc41568651128c6d95f8fc8b78cf5b0f6709c5582"
+          },
+          "stages": {
+            "pure256": {
+              "wall_ms": 1146.186,
+              "ops_s": 2680.19,
+              "rtt_ms": {
+                "page": {
+                  "count": 3072,
+                  "p50": 2.2899,
+                  "p95": 5.9869,
+                  "p99": 6.751
+                }
+              },
+              "expected_sha256": "e11af2ab2668f119915fa3b8db71aaf693b383afce0a8ba14893aa60e820f2d4",
+              "checked_movement_deliveries": 0
+            },
+            "mixed256": {
+              "wall_ms": 2216.793,
+              "ops_s": 1385.79,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 5.6693,
+                  "p95": 8.2136,
+                  "p99": 10.2948
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 5.1849,
+                  "p95": 7.4596,
+                  "p99": 9.3491
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 1.0198,
+                  "p95": 2.4356,
+                  "p99": 3.8083
+                }
+              },
+              "expected_sha256": "be68db18e54272313d98b31c9dc49cdd9695a07b693bc913648f97c492f89b25",
+              "checked_movement_deliveries": 6144
+            }
+          }
+        }
+      ],
+      "medians": [
+        {
+          "server": "global",
+          "workers": 0,
+          "stages": {
+            "pure256": {
+              "ops_s": 1423.68,
+              "rtt_ms": {
+                "page": {
+                  "p95": 6.5404,
+                  "p99": 7.8045
+                }
+              }
+            },
+            "mixed256": {
+              "ops_s": 1453.31,
+              "rtt_ms": {
+                "page": {
+                  "p95": 7.1311,
+                  "p99": 8.7765
+                },
+                "gear_write": {
+                  "p95": 6.7696,
+                  "p99": 8.7474
+                },
+                "move": {
+                  "p95": 2.4269,
+                  "p99": 3.4538
+                }
+              }
+            }
+          }
+        },
+        {
+          "server": "global",
+          "workers": 4,
+          "stages": {
+            "pure256": {
+              "ops_s": 2680.19,
+              "rtt_ms": {
+                "page": {
+                  "p95": 5.9869,
+                  "p99": 6.751
+                }
+              }
+            },
+            "mixed256": {
+              "ops_s": 1385.79,
+              "rtt_ms": {
+                "page": {
+                  "p95": 8.2136,
+                  "p99": 10.2948
+                },
+                "gear_write": {
+                  "p95": 7.4596,
+                  "p99": 9.3491
+                },
+                "move": {
+                  "p95": 2.4356,
+                  "p99": 3.8083
+                }
+              }
+            }
+          }
+        },
+        {
+          "server": "per-role",
+          "workers": 0,
+          "stages": {
+            "pure256": {
+              "ops_s": 1409.81,
+              "rtt_ms": {
+                "page": {
+                  "p95": 6.94,
+                  "p99": 8.5731
+                }
+              }
+            },
+            "mixed256": {
+              "ops_s": 1534.29,
+              "rtt_ms": {
+                "page": {
+                  "p95": 6.8698,
+                  "p99": 7.9257
+                },
+                "gear_write": {
+                  "p95": 6.3956,
+                  "p99": 7.8828
+                },
+                "move": {
+                  "p95": 2.3287,
+                  "p99": 3.4332
+                }
+              }
+            }
+          }
+        },
+        {
+          "server": "per-role",
+          "workers": 4,
+          "stages": {
+            "pure256": {
+              "ops_s": 2494.65,
+              "rtt_ms": {
+                "page": {
+                  "p95": 6.744,
+                  "p99": 8.2076
+                }
+              }
+            },
+            "mixed256": {
+              "ops_s": 2167.13,
+              "rtt_ms": {
+                "page": {
+                  "p95": 5.3923,
+                  "p99": 7.3921
+                },
+                "gear_write": {
+                  "p95": 5.2111,
+                  "p99": 6.5383
+                },
+                "move": {
+                  "p95": 3.9305,
+                  "p99": 4.8672
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "isolated_saturation": {
+      "parameters": {
+        "server": [
+          "matched-global",
+          "per-role"
+        ],
+        "assets": "same hydrated OverField-Server tree",
+        "workers": [
+          4
+        ],
+        "widths": [
+          256
+        ],
+        "scenarios": [
+          "pure",
+          "mixed"
+        ],
+        "clients": 8,
+        "items_per_kind": 1300,
+        "seed": 0,
+        "steps": 384,
+        "rounds": 3,
+        "rate": 0,
+        "seconds": null,
+        "diagnostics": false
+      },
+      "runs": [
+        {
+          "round": 1,
+          "server": "matched-global",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "d19962a41f495473f1c5b47fbb5c6182677417ad3cdbbd45af761810dacacbca"
+          },
+          "stages": {
+            "pure256": {
+              "wall_ms": 1108.451,
+              "ops_s": 2771.44,
+              "rtt_ms": {
+                "page": {
+                  "count": 3072,
+                  "p50": 2.2062,
+                  "p95": 5.918,
+                  "p99": 6.5966
+                }
+              },
+              "expected_sha256": "262f39ef8a51248c1e286975f03c436d2f1878218b3aac9b0b847b5afde288cc",
+              "checked_movement_deliveries": 0
+            },
+            "mixed256": {
+              "wall_ms": 1899.628,
+              "ops_s": 1617.16,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 4.7921,
+                  "p95": 6.92,
+                  "p99": 7.972
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 4.413,
+                  "p95": 6.3676,
+                  "p99": 8.2332
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 1.0451,
+                  "p95": 2.4429,
+                  "p99": 3.2216
+                }
+              },
+              "expected_sha256": "9357c498539c091cb0393e1080faf9ab5f92394303ca9b6692a5c56510ba9686",
+              "checked_movement_deliveries": 6144
+            }
+          }
+        },
+        {
+          "round": 1,
+          "server": "per-role",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "d19962a41f495473f1c5b47fbb5c6182677417ad3cdbbd45af761810dacacbca"
+          },
+          "stages": {
+            "pure256": {
+              "wall_ms": 1071.381,
+              "ops_s": 2867.33,
+              "rtt_ms": {
+                "page": {
+                  "count": 3072,
+                  "p50": 2.1396,
+                  "p95": 5.6883,
+                  "p99": 6.7025
+                }
+              },
+              "expected_sha256": "262f39ef8a51248c1e286975f03c436d2f1878218b3aac9b0b847b5afde288cc",
+              "checked_movement_deliveries": 0
+            },
+            "mixed256": {
+              "wall_ms": 1458.991,
+              "ops_s": 2105.57,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 3.1174,
+                  "p95": 5.3742,
+                  "p99": 6.2933
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 3.1869,
+                  "p95": 5.2306,
+                  "p99": 6.0926
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 2.1966,
+                  "p95": 3.9777,
+                  "p99": 5.6164
+                }
+              },
+              "expected_sha256": "9357c498539c091cb0393e1080faf9ab5f92394303ca9b6692a5c56510ba9686",
+              "checked_movement_deliveries": 6144
+            }
+          }
+        },
+        {
+          "round": 2,
+          "server": "per-role",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "d19962a41f495473f1c5b47fbb5c6182677417ad3cdbbd45af761810dacacbca"
+          },
+          "stages": {
+            "pure256": {
+              "wall_ms": 1086.371,
+              "ops_s": 2827.76,
+              "rtt_ms": {
+                "page": {
+                  "count": 3072,
+                  "p50": 2.073,
+                  "p95": 5.8629,
+                  "p99": 7.1777
+                }
+              },
+              "expected_sha256": "262f39ef8a51248c1e286975f03c436d2f1878218b3aac9b0b847b5afde288cc",
+              "checked_movement_deliveries": 0
+            },
+            "mixed256": {
+              "wall_ms": 1235.21,
+              "ops_s": 2487.03,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 2.7304,
+                  "p95": 4.8587,
+                  "p99": 6.1474
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 2.7475,
+                  "p95": 4.4406,
+                  "p99": 5.2699
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 1.939,
+                  "p95": 3.4923,
+                  "p99": 5.4863
+                }
+              },
+              "expected_sha256": "9357c498539c091cb0393e1080faf9ab5f92394303ca9b6692a5c56510ba9686",
+              "checked_movement_deliveries": 6144
+            }
+          }
+        },
+        {
+          "round": 2,
+          "server": "matched-global",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "d19962a41f495473f1c5b47fbb5c6182677417ad3cdbbd45af761810dacacbca"
+          },
+          "stages": {
+            "pure256": {
+              "wall_ms": 1170.67,
+              "ops_s": 2624.14,
+              "rtt_ms": {
+                "page": {
+                  "count": 3072,
+                  "p50": 2.2802,
+                  "p95": 6.4724,
+                  "p99": 7.6854
+                }
+              },
+              "expected_sha256": "262f39ef8a51248c1e286975f03c436d2f1878218b3aac9b0b847b5afde288cc",
+              "checked_movement_deliveries": 0
+            },
+            "mixed256": {
+              "wall_ms": 2007.997,
+              "ops_s": 1529.88,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 5.0254,
+                  "p95": 7.3872,
+                  "p99": 9.4442
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 4.6403,
+                  "p95": 6.8006,
+                  "p99": 9.1621
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 1.1882,
+                  "p95": 2.3855,
+                  "p99": 3.1535
+                }
+              },
+              "expected_sha256": "9357c498539c091cb0393e1080faf9ab5f92394303ca9b6692a5c56510ba9686",
+              "checked_movement_deliveries": 6144
+            }
+          }
+        },
+        {
+          "round": 3,
+          "server": "matched-global",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "d19962a41f495473f1c5b47fbb5c6182677417ad3cdbbd45af761810dacacbca"
+          },
+          "stages": {
+            "pure256": {
+              "wall_ms": 1144.669,
+              "ops_s": 2683.75,
+              "rtt_ms": {
+                "page": {
+                  "count": 3072,
+                  "p50": 2.2923,
+                  "p95": 5.9722,
+                  "p99": 6.7658
+                }
+              },
+              "expected_sha256": "262f39ef8a51248c1e286975f03c436d2f1878218b3aac9b0b847b5afde288cc",
+              "checked_movement_deliveries": 0
+            },
+            "mixed256": {
+              "wall_ms": 2049.768,
+              "ops_s": 1498.71,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 5.2514,
+                  "p95": 7.4147,
+                  "p99": 8.8596
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 4.7571,
+                  "p95": 6.5153,
+                  "p99": 7.8937
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 1.0871,
+                  "p95": 2.3128,
+                  "p99": 3.1892
+                }
+              },
+              "expected_sha256": "9357c498539c091cb0393e1080faf9ab5f92394303ca9b6692a5c56510ba9686",
+              "checked_movement_deliveries": 6144
+            }
+          }
+        },
+        {
+          "round": 3,
+          "server": "per-role",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "d19962a41f495473f1c5b47fbb5c6182677417ad3cdbbd45af761810dacacbca"
+          },
+          "stages": {
+            "pure256": {
+              "wall_ms": 1099.936,
+              "ops_s": 2792.89,
+              "rtt_ms": {
+                "page": {
+                  "count": 3072,
+                  "p50": 2.0002,
+                  "p95": 6.1656,
+                  "p99": 7.2232
+                }
+              },
+              "expected_sha256": "262f39ef8a51248c1e286975f03c436d2f1878218b3aac9b0b847b5afde288cc",
+              "checked_movement_deliveries": 0
+            },
+            "mixed256": {
+              "wall_ms": 1292.677,
+              "ops_s": 2376.46,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 2.896,
+                  "p95": 4.9698,
+                  "p99": 6.2259
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 2.8632,
+                  "p95": 4.9017,
+                  "p99": 7.0977
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 1.9072,
+                  "p95": 3.3108,
+                  "p99": 5.5733
+                }
+              },
+              "expected_sha256": "9357c498539c091cb0393e1080faf9ab5f92394303ca9b6692a5c56510ba9686",
+              "checked_movement_deliveries": 6144
+            }
+          }
+        }
+      ],
+      "medians": [
+        {
+          "server": "matched-global",
+          "workers": 4,
+          "stages": {
+            "pure256": {
+              "ops_s": 2683.75,
+              "rtt_ms": {
+                "page": {
+                  "p95": 5.9722,
+                  "p99": 6.7658
+                }
+              }
+            },
+            "mixed256": {
+              "ops_s": 1529.88,
+              "rtt_ms": {
+                "page": {
+                  "p95": 7.3872,
+                  "p99": 8.8596
+                },
+                "gear_write": {
+                  "p95": 6.5153,
+                  "p99": 8.2332
+                },
+                "move": {
+                  "p95": 2.3855,
+                  "p99": 3.1892
+                }
+              }
+            }
+          }
+        },
+        {
+          "server": "per-role",
+          "workers": 4,
+          "stages": {
+            "pure256": {
+              "ops_s": 2827.76,
+              "rtt_ms": {
+                "page": {
+                  "p95": 5.8629,
+                  "p99": 7.1777
+                }
+              }
+            },
+            "mixed256": {
+              "ops_s": 2376.46,
+              "rtt_ms": {
+                "page": {
+                  "p95": 4.9698,
+                  "p99": 6.2259
+                },
+                "gear_write": {
+                  "p95": 4.9017,
+                  "p99": 6.0926
+                },
+                "move": {
+                  "p95": 3.4923,
+                  "p99": 5.5733
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "isolated_fixed_rate": {
+      "parameters": {
+        "server": [
+          "matched-global",
+          "per-role"
+        ],
+        "assets": "same hydrated OverField-Server tree",
+        "workers": [
+          4
+        ],
+        "widths": [
+          256
+        ],
+        "scenarios": [
+          "mixed"
+        ],
+        "clients": 8,
+        "items_per_kind": 1300,
+        "seed": 0,
+        "steps": 384,
+        "rounds": 2,
+        "rate": 1000.0,
+        "seconds": 3.072,
+        "diagnostics": false
+      },
+      "runs": [
+        {
+          "round": 1,
+          "server": "matched-global",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "fe58073fdf0fb1c18660ce32dba00e950063cf65307d97bc93ecf307155372da"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 3071.65,
+              "ops_s": 1000.11,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 1.1359,
+                  "p95": 2.8613,
+                  "p99": 6.8558
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 0.7362,
+                  "p95": 2.3574,
+                  "p99": 7.561
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 0.4267,
+                  "p95": 1.7712,
+                  "p99": 2.6729
+                }
+              },
+              "expected_sha256": "ccee97ba4e51f0a03e48ad5d1d0cc1ed905e0298df1ae7991d35b06495340865",
+              "checked_movement_deliveries": 6144,
+              "scheduled_send_lateness_ms": {
+                "count": 3072,
+                "p50": 0.3047,
+                "p95": 0.5571,
+                "p99": 2.9133
+              }
+            }
+          }
+        },
+        {
+          "round": 1,
+          "server": "per-role",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "fe58073fdf0fb1c18660ce32dba00e950063cf65307d97bc93ecf307155372da"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 3071.648,
+              "ops_s": 1000.11,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 1.4474,
+                  "p95": 2.8817,
+                  "p99": 4.4841
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 0.8832,
+                  "p95": 1.5006,
+                  "p99": 3.0949
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 0.5712,
+                  "p95": 2.0972,
+                  "p99": 3.6466
+                }
+              },
+              "expected_sha256": "ccee97ba4e51f0a03e48ad5d1d0cc1ed905e0298df1ae7991d35b06495340865",
+              "checked_movement_deliveries": 6144,
+              "scheduled_send_lateness_ms": {
+                "count": 3072,
+                "p50": 0.3085,
+                "p95": 0.5567,
+                "p99": 1.6162
+              }
+            }
+          }
+        },
+        {
+          "round": 2,
+          "server": "per-role",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "fe58073fdf0fb1c18660ce32dba00e950063cf65307d97bc93ecf307155372da"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 3071.48,
+              "ops_s": 1000.17,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 1.2619,
+                  "p95": 2.1493,
+                  "p99": 2.9754
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 0.729,
+                  "p95": 1.0957,
+                  "p99": 2.9342
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 0.3585,
+                  "p95": 1.5218,
+                  "p99": 1.9637
+                }
+              },
+              "expected_sha256": "ccee97ba4e51f0a03e48ad5d1d0cc1ed905e0298df1ae7991d35b06495340865",
+              "checked_movement_deliveries": 6144,
+              "scheduled_send_lateness_ms": {
+                "count": 3072,
+                "p50": 0.3079,
+                "p95": 0.5488,
+                "p99": 0.6365
+              }
+            }
+          }
+        },
+        {
+          "round": 2,
+          "server": "matched-global",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "fe58073fdf0fb1c18660ce32dba00e950063cf65307d97bc93ecf307155372da"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 3072.057,
+              "ops_s": 999.98,
+              "rtt_ms": {
+                "page": {
+                  "count": 1920,
+                  "p50": 1.0872,
+                  "p95": 2.1176,
+                  "p99": 4.5649
+                },
+                "gear_write": {
+                  "count": 384,
+                  "p50": 0.7246,
+                  "p95": 1.4249,
+                  "p99": 3.4127
+                },
+                "move": {
+                  "count": 768,
+                  "p50": 0.3885,
+                  "p95": 1.3581,
+                  "p99": 1.8652
+                }
+              },
+              "expected_sha256": "ccee97ba4e51f0a03e48ad5d1d0cc1ed905e0298df1ae7991d35b06495340865",
+              "checked_movement_deliveries": 6144,
+              "scheduled_send_lateness_ms": {
+                "count": 3072,
+                "p50": 0.3388,
+                "p95": 0.5748,
+                "p99": 0.6486
+              }
+            }
+          }
+        }
+      ],
+      "medians": [
+        {
+          "server": "matched-global",
+          "workers": 4,
+          "stages": {
+            "mixed256": {
+              "ops_s": 1000.0450000000001,
+              "rtt_ms": {
+                "page": {
+                  "p95": 2.4894499999999997,
+                  "p99": 5.71035
+                },
+                "gear_write": {
+                  "p95": 1.89115,
+                  "p99": 5.4868500000000004
+                },
+                "move": {
+                  "p95": 1.56465,
+                  "p99": 2.26905
+                }
+              }
+            }
+          }
+        },
+        {
+          "server": "per-role",
+          "workers": 4,
+          "stages": {
+            "mixed256": {
+              "ops_s": 1000.14,
+              "rtt_ms": {
+                "page": {
+                  "p95": 2.5155000000000003,
+                  "p99": 3.72975
+                },
+                "gear_write": {
+                  "p95": 1.29815,
+                  "p99": 3.01455
+                },
+                "move": {
+                  "p95": 1.8094999999999999,
+                  "p99": 2.80515
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "diagnostic_only": {
+      "parameters": {
+        "server": [
+          "matched-global",
+          "per-role"
+        ],
+        "assets": "same hydrated OverField-Server tree",
+        "workers": [
+          4
+        ],
+        "widths": [
+          256
+        ],
+        "scenarios": [
+          "pure",
+          "mixed"
+        ],
+        "clients": 8,
+        "items_per_kind": 1300,
+        "seed": 0,
+        "steps": 192,
+        "rounds": 1,
+        "rate": 0,
+        "seconds": null,
+        "diagnostics": true
+      },
+      "runs": [
+        {
+          "round": 1,
+          "server": "matched-global",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "699667c931229bb689b3c417743e19090a8dda3c1d0210ca49d7ea896a434e84"
+          },
+          "stages": {
+            "pure256": {
+              "wall_ms": 647.969,
+              "ops_s": 2370.48,
+              "rtt_ms": {
+                "page": {
+                  "count": 1536,
+                  "p50": 2.528,
+                  "p95": 6.9551,
+                  "p99": 8.3695
+                }
+              },
+              "expected_sha256": "5619da8783ecba953ff21bc8d76fc47753d1c4a4348f6c4d0a401fea974bb052",
+              "checked_movement_deliveries": 0,
+              "worker_route": {
+                "total": {
+                  "fallback": 430,
+                  "published": 1106
+                },
+                "by_player": {
+                  "1000005": {
+                    "fallback": 50,
+                    "published": 142
+                  },
+                  "1000004": {
+                    "fallback": 50,
+                    "published": 142
+                  },
+                  "1000001": {
+                    "fallback": 59,
+                    "published": 133
+                  },
+                  "1000007": {
+                    "fallback": 53,
+                    "published": 139
+                  },
+                  "1000006": {
+                    "fallback": 50,
+                    "published": 142
+                  },
+                  "1000008": {
+                    "published": 135,
+                    "fallback": 57
+                  },
+                  "1000003": {
+                    "published": 135,
+                    "fallback": 57
+                  },
+                  "1000002": {
+                    "published": 138,
+                    "fallback": 54
+                  }
+                }
+              }
+            },
+            "mixed256": {
+              "wall_ms": 1058.84,
+              "ops_s": 1450.64,
+              "rtt_ms": {
+                "page": {
+                  "count": 960,
+                  "p50": 5.2356,
+                  "p95": 8.0119,
+                  "p99": 10.5768
+                },
+                "gear_write": {
+                  "count": 192,
+                  "p50": 4.7125,
+                  "p95": 7.3576,
+                  "p99": 22.9752
+                },
+                "move": {
+                  "count": 384,
+                  "p50": 1.2374,
+                  "p95": 2.821,
+                  "p99": 4.1126
+                }
+              },
+              "expected_sha256": "619f60d7d7981ecb3f79d306d18b3e1d25284216da075358f0e1b5e38d025ae9",
+              "checked_movement_deliveries": 3072,
+              "worker_route": {
+                "total": {
+                  "fallback": 949,
+                  "published": 11
+                },
+                "by_player": {
+                  "1000005": {
+                    "fallback": 96
+                  },
+                  "1000003": {
+                    "fallback": 190,
+                    "published": 2
+                  },
+                  "1000004": {
+                    "fallback": 187,
+                    "published": 5
+                  },
+                  "1000002": {
+                    "fallback": 190,
+                    "published": 2
+                  },
+                  "1000001": {
+                    "fallback": 190,
+                    "published": 2
+                  },
+                  "1000006": {
+                    "fallback": 96
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "round": 1,
+          "server": "per-role",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "699667c931229bb689b3c417743e19090a8dda3c1d0210ca49d7ea896a434e84"
+          },
+          "stages": {
+            "pure256": {
+              "wall_ms": 564.436,
+              "ops_s": 2721.3,
+              "rtt_ms": {
+                "page": {
+                  "count": 1536,
+                  "p50": 2.164,
+                  "p95": 6.1413,
+                  "p99": 7.0058
+                }
+              },
+              "expected_sha256": "5619da8783ecba953ff21bc8d76fc47753d1c4a4348f6c4d0a401fea974bb052",
+              "checked_movement_deliveries": 0,
+              "worker_route": {
+                "total": {
+                  "fallback": 384,
+                  "published": 1152
+                },
+                "by_player": {
+                  "1000008": {
+                    "fallback": 49,
+                    "published": 143
+                  },
+                  "1000006": {
+                    "fallback": 45,
+                    "published": 147
+                  },
+                  "1000007": {
+                    "fallback": 53,
+                    "published": 139
+                  },
+                  "1000005": {
+                    "fallback": 49,
+                    "published": 143
+                  },
+                  "1000004": {
+                    "published": 146,
+                    "fallback": 46
+                  },
+                  "1000001": {
+                    "published": 149,
+                    "fallback": 43
+                  },
+                  "1000002": {
+                    "published": 144,
+                    "fallback": 48
+                  },
+                  "1000003": {
+                    "published": 141,
+                    "fallback": 51
+                  }
+                }
+              }
+            },
+            "mixed256": {
+              "wall_ms": 639.93,
+              "ops_s": 2400.26,
+              "rtt_ms": {
+                "page": {
+                  "count": 960,
+                  "p50": 2.7505,
+                  "p95": 4.987,
+                  "p99": 9.1533
+                },
+                "gear_write": {
+                  "count": 192,
+                  "p50": 2.6619,
+                  "p95": 5.2123,
+                  "p99": 6.2184
+                },
+                "move": {
+                  "count": 384,
+                  "p50": 1.91,
+                  "p95": 3.7231,
+                  "p99": 9.0423
+                }
+              },
+              "expected_sha256": "619f60d7d7981ecb3f79d306d18b3e1d25284216da075358f0e1b5e38d025ae9",
+              "checked_movement_deliveries": 3072,
+              "worker_route": {
+                "total": {
+                  "published": 747,
+                  "fallback": 213
+                },
+                "by_player": {
+                  "1000001": {
+                    "published": 177,
+                    "fallback": 15
+                  },
+                  "1000006": {
+                    "fallback": 96
+                  },
+                  "1000002": {
+                    "published": 186,
+                    "fallback": 6
+                  },
+                  "1000004": {
+                    "published": 192
+                  },
+                  "1000003": {
+                    "published": 192
+                  },
+                  "1000005": {
+                    "fallback": 96
+                  }
+                }
+              }
+            }
+          }
+        }
+      ],
+      "medians": [
+        {
+          "server": "matched-global",
+          "workers": 4,
+          "stages": {
+            "pure256": {
+              "ops_s": 2370.48,
+              "rtt_ms": {
+                "page": {
+                  "p95": 6.9551,
+                  "p99": 8.3695
+                }
+              }
+            },
+            "mixed256": {
+              "ops_s": 1450.64,
+              "rtt_ms": {
+                "page": {
+                  "p95": 8.0119,
+                  "p99": 10.5768
+                },
+                "gear_write": {
+                  "p95": 7.3576,
+                  "p99": 22.9752
+                },
+                "move": {
+                  "p95": 2.821,
+                  "p99": 4.1126
+                }
+              }
+            }
+          }
+        },
+        {
+          "server": "per-role",
+          "workers": 4,
+          "stages": {
+            "pure256": {
+              "ops_s": 2721.3,
+              "rtt_ms": {
+                "page": {
+                  "p95": 6.1413,
+                  "p99": 7.0058
+                }
+              }
+            },
+            "mixed256": {
+              "ops_s": 2400.26,
+              "rtt_ms": {
+                "page": {
+                  "p95": 4.987,
+                  "p99": 9.1533
+                },
+                "gear_write": {
+                  "p95": 5.2123,
+                  "p99": 6.2184
+                },
+                "move": {
+                  "p95": 3.7231,
+                  "p99": 9.0423
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

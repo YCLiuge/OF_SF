@@ -1,0 +1,49 @@
+{
+  "title": "公共广场心跳与烟花时段的原生 TCP 对照",
+  "date": "2026-11-30",
+  "host": "Windows 11 22631，服务端和客户端各一个进程，回环 TCP，便携 CPython 3.13.9，SQLite 3.50.4",
+  "compared_files_sha256": {
+    "app/upstream/handlers/PlayerPing.py": {
+      "before": "65e88af656a869a8650c29b0de674533584f972207e4dcb945f788dfb7f26be3",
+      "after": "9473750ed67488901d1cf40e2984a7e8a66e0414f0ed676f9e0098008713ff6e"
+    },
+    "app/upstream/private_fireworks.py": {
+      "before": "dd9742ef2e768ff5f9cc8109152f5cf617f672ce45e7f3bb646efdf3cfd91d91",
+      "after": "e308085737148b8f1bcc0998979a948ee7bbeb503f6cae40f21c41b4aa317948"
+    }
+  },
+  "workload": {
+    "command_workdir": "OF_SF/OverField-Server",
+    "command_used": ".\\runtime-win64\\python.exe -B \"$env:TEMP\\of-ping-tick-000aa22a00ae4054aa698ef70847df39\\run.py\"",
+    "temporary_driver_sha256": "46689acd6af6db72d964331728e0176d5990f5067517d5f9889e0f534903963b",
+    "driver_lifecycle": "本次测量使用临时驱动，测量后回收。专项回归可用 runtime-win64/python.exe -B tests/test_native_ping_snapshot.py --resources resources 运行。",
+    "sessions": 24,
+    "timed_waves_per_sample": 32,
+    "responses_per_sample": 768,
+    "total_verified_responses": 9216,
+    "order_within_each_phase": ["before", "after", "after", "before", "before", "after"],
+    "clock": "UTC+8，2026-11-24。每轮以 13:02:00 或 20:02:00 开始，随真实单调时钟推进。配置活动 5082 的开放时间为当日 00:00:00 至 20:11:00。",
+    "protocol": "24 位玩家以正常票据入场。每轮在同一服务端和连接上切换对照实现，先发一波预热。每个计时波次所有连接同步发送 PlayerPingReq 并等待所有回执，逐一核对状态、包号、client_time_ms。handler 计时从获得玩法锁后的 handle 入口至返回。RTT 从客户端写入至收到对应回执。"
+  },
+  "columns": ["phase", "version", "handler_p50_us", "handler_p95_us", "tcp_rtt_p95_ms"],
+  "samples": [
+    ["idle", "before", 172.2, 243.5, 4.458],
+    ["idle", "after", 171.9, 236.4, 4.467],
+    ["idle", "after", 200.4, 362.6, 5.827],
+    ["idle", "before", 208.9, 477.9, 5.939],
+    ["idle", "before", 204.0, 350.9, 5.580],
+    ["idle", "after", 201.5, 330.5, 5.431],
+    ["fireworks", "before", 222.7, 352.0, 6.059],
+    ["fireworks", "after", 185.4, 277.0, 5.107],
+    ["fireworks", "after", 175.6, 249.3, 4.671],
+    ["fireworks", "before", 214.2, 320.4, 5.689],
+    ["fireworks", "before", 208.2, 282.9, 5.340],
+    ["fireworks", "after", 180.4, 256.6, 4.804]
+  ],
+  "median_of_three_samples": [
+    ["idle", "before", 204.0, 350.9, 5.580],
+    ["idle", "after", 200.4, 330.5, 5.431],
+    ["fireworks", "before", 214.2, 320.4, 5.689],
+    ["fireworks", "after", 180.4, 256.6, 4.804]
+  ]
+}
