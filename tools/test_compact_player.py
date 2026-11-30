@@ -77,6 +77,14 @@ class CompactPlayer(unittest.TestCase):
         self.assertFalse((self.home / ".client-preparing").exists())
         self.assertFalse(list(self.home.glob(".of-link-check-*")))
 
+    def test_same_directory_subfolder_prepare(self):
+        self.home = self.src / "OF_SF 登陆器"
+        self.home.mkdir()
+        output = self.prepare()
+        self.assertTrue((self.home / "Client/launcher.exe").is_file())
+        self.assertTrue(os.path.samefile(self.home / "Client" / self.paths[2], self.src / self.paths[2]))
+        self.assertEqual(self.config.read_bytes(), b"settings")
+
 
 if __name__ == "__main__":
     unittest.main()

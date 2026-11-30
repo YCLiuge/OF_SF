@@ -276,12 +276,12 @@ def export_config(source, destination, endpoint, *, previous_sha256=None):
     """Create/atomically refresh an independent copy from the immutable known retail file."""
     url = validate_endpoint(endpoint)
     source = Path(source).resolve(strict=True)
-    original_root = source.parent.parent if source.parent.name.lower()=="launcher_data" else source.parent
+    original_data = source.parent if source.parent.name.lower()=="launcher_data" else None
     destination = Path(destination)
     if destination.is_symlink():
         raise ValueError("输出文件不能是符号链接。")
     destination = destination.resolve()
-    if destination == source or destination.is_relative_to(original_root):
+    if destination == source or (original_data is not None and destination.is_relative_to(original_data)):
         raise ValueError("请使用官服目录之外的独立客户端副本。")
     template = template_for(source)
     if template is None:

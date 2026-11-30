@@ -120,6 +120,8 @@ class RecognizedChannelError(ValueError):
 
 
 def verify_retail(source, *, settings=True):
+    if settings and plain_path(source/".of-private-client.json").is_file():
+        raise ValueError("这是登陆器创建的私服客户端副本，请选择官服原游戏安装目录。")
     record = record_for_source(source, settings=settings)
     if record is not None:
         if for_build(record["build"]) is None:
@@ -297,8 +299,8 @@ def _from_installed(source, home, endpoint, progress, *, compact_only=False):
     home=Path(home).resolve()
     dest=home/"Client"
     endpoint=validate_endpoint(endpoint)
-    if home.is_relative_to(src) or (src.is_relative_to(home) and src!=dest):
-        raise ValueError("请选择与原游戏分开的联网私服工具目录。")
+    if home == src or home.is_relative_to(src/"launcher_Data") or (src.is_relative_to(home) and src!=dest):
+        raise ValueError("工作目录不能直接覆盖原游戏根目录或 launcher_Data 目录。")
     home.mkdir(parents=True,exist_ok=True)
     meta_path=home/"client-config.json"
     old=json.loads(meta_path.read_bytes()) if meta_path.is_file() else {}
