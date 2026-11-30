@@ -24,7 +24,7 @@ namespace OverField.PrivateLauncher {
 
         internal GiftWindow(string directory, Data destination, Data signedIn, Func<IWin32Window,Data> loginAction) {
             home=directory;server=destination;session=signedIn;signIn=loginAction;
-            Text="开放空间 · 私服礼包";Font=new Font("Microsoft YaHei UI",9);StartPosition=FormStartPosition.CenterParent;
+            Text="OF_SF · 区服礼包";Font=new Font("Microsoft YaHei UI",9);StartPosition=FormStartPosition.CenterParent;
             ClientSize=new Size(646,498);MinimumSize=new Size(490,374);
             var grid=new TableLayoutPanel { Dock=DockStyle.Fill, Padding=new Padding(16), ColumnCount=2, RowCount=5 };
             grid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));grid.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,116));

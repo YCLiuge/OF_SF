@@ -26,6 +26,7 @@ from realm_maintenance import MAX_FEED, checked_feed
 PRIVATE_REALM="overfield-local-v1"
 OPERATIONS={"register":"/local/v1/accounts/register","login":"/local/v1/accounts/login",
             "challenge":"/local/v1/accounts/challenge","lookup":"/local/v1/accounts/lookup",
+            "check-nickname":"/local/v1/accounts/check-nickname",
             "bind":"/local/v1/accounts/bind","maintenance":"/private/maintenance",
             "gifts":"/private/gifts","claim-gift":"/local/v1/accounts/claim-gift"}
 
@@ -289,6 +290,19 @@ def handle(inp):
     if action not in OPERATIONS and action not in ("download","notice-image"):raise ValueError("未知私服操作。")
     config=inp["server"]
     if not isinstance(config,dict):raise ValueError("缺少私服连接设置。")
+    if action=="check-nickname":
+        form={"nickname":inp.get("nickname","")}
+        if inp.get("slot"):
+            form["slot"]=inp["slot"]
+        if inp.get("direct") is True:
+            status,doc=request(config,"POST",OPERATIONS[action],form)
+            if status==404:
+                return {"ok":False,"code":"unsupported_nickname_check"}
+            if status!=200:
+                return refusal(status,doc)
+            if type(doc.get("available")) is not bool:
+                raise ValueError("私服角色名检查结果无效。")
+            return {"ok":True,"available":doc["available"],"code":str(doc.get("code","")),"nickname":str(doc.get("nickname",""))}
     try:
         status,server=request(config,"GET","/local/v1/region")
     except (ConnectionError,TimeoutError):
@@ -304,6 +318,18 @@ def handle(inp):
         status,server=request(config,"GET","/local/v1/region")
     if status!=200 or server.get("realm")!=PRIVATE_REALM:
         raise ValueError("所选地址未提供兼容的私服账号服务。")
+    if action=="check-nickname":
+        if "nickname_check_v1" not in (server.get("account_features") or []):
+            return {"ok":False,"code":"unsupported_nickname_check"}
+        form={"nickname":inp.get("nickname","")}
+        if inp.get("slot"):
+            form["slot"]=inp["slot"]
+        status,doc=request(config,"POST",OPERATIONS[action],form)
+        if status!=200:
+            return refusal(status,doc)
+        if type(doc.get("available")) is not bool:
+            raise ValueError("私服角色名检查结果无效。")
+        return {"ok":True,"available":doc["available"],"code":str(doc.get("code","")),"nickname":str(doc.get("nickname",""))}
     if action in ("challenge","lookup"):
         if "captcha_lookup_v1" not in (server.get("account_features") or []):
             return {"ok":False,"code":"unsupported_lookup","message":"这个版本的区服支持直接登录，暂不支持检查账号。"}

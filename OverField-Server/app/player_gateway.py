@@ -25,7 +25,7 @@ MAX_GATEWAY_CONNECTIONS = MAX_GAME_CONNECTIONS + 128  # Allow account and resour
 
 GET = {"/local/v1/region", "/private/plaza", "/private/gifts", "/private/maintenance"} | of_contracts.ROUTES
 IMPORT_PREVIEW = "/local/v1/accounts/import-preview"
-POST = {"/local/v1/accounts/"+action for action in ("challenge","lookup","register","login","change-password","bind","launch","claim-gift",
+POST = {"/local/v1/accounts/"+action for action in ("challenge","lookup","check-nickname","register","login","change-password","bind","launch","claim-gift",
                                                    "import-preview", "import-apply", "import-undo")}
 ATTACHMENT = re.compile(r"/private/(?:releases|notice-images)/[0-9a-f]{64}\Z")
 
