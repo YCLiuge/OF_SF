@@ -86,6 +86,10 @@ def _align(size, boundary):
     return (size + boundary - 1) // boundary * boundary
 
 
+def _pack_string(raw):
+    return struct.pack("<I", len(raw)) + raw.ljust(_align(len(raw), 4), b"\0")
+
+
 def _lz4_block(raw):
     """Encode a UnityFS LZ4 block and retain the five-literal end marker."""
     raw = bytes(raw)
@@ -175,13 +179,37 @@ def _emit_blocks(template, url):
     old_size, new_size = _align(len(old_url),4), _align(len(new_url),4)
     if record[field:field+4+len(old_url)] != struct.pack("<I",len(old_url)) + old_url:
         raise ValueError("配置模板中的正式区服字段无效。")
-    updated = (record[:field] + struct.pack("<I",len(new_url))
-               + new_url.ljust(old_size if new_size <= old_size else new_size, b"\0")
-               + record[field+4+old_size:])
-    # Preserve Unity's uniform 128 KiB decompressed offsets. Short addresses retain padding.
-    delta = _align(max(0,len(updated)-len(record)),131072)
     resource = template["file_base"]
     obj = template["config_file_offset"]
+    cdn_at = template.get("cdn_at",-1)
+    if cdn_at is not None and cdn_at >= 0:
+        cdn_old = template["cdn_original"].encode("ascii")
+        cdn_new = (url.rstrip("/") + "/Resources").encode("ascii")
+        cdn_old_size, cdn_new_size = _align(len(cdn_old),4), _align(len(cdn_new),4)
+        cdn_field = cdn_at - (resource + obj) - 4
+        if (cdn_field < field + 4 + old_size
+                or record[cdn_field:cdn_field+4+len(cdn_old)] != struct.pack("<I",len(cdn_old)) + cdn_old):
+            raise ValueError("配置模板中的 CDN 字段无效。")
+        if template.get("skip_table"):
+            fb_field = cdn_field + 4 + cdn_old_size
+            if record[fb_field:fb_field+4] != b"\x00\x00\x00\x00":
+                raise ValueError("配置模板中的备用 CDN 字段无效。")
+            spare = (old_size - new_size) + (cdn_old_size - cdn_new_size)
+            if spare < 0:
+                raise ValueError("区服地址过长，无法写入客户端 CDN 字段。")
+            updated = (record[:field] + _pack_string(new_url)
+                       + record[field+4+old_size:cdn_field] + _pack_string(cdn_new)
+                       + _pack_string(b"/" * spare) + record[fb_field+4:])
+        else:
+            updated = (record[:field] + _pack_string(new_url)
+                       + record[field+4+old_size:cdn_field] + _pack_string(cdn_new)
+                       + record[cdn_field+4+cdn_old_size:])
+    else:
+        if template.get("skip_table") and new_size != old_size:
+            raise ValueError("该客户端模板不支持改写不等长的区服地址。")
+        updated = record[:field] + _pack_string(new_url) + record[field+4+old_size:]
+    # Preserve Unity's uniform 128 KiB decompressed offsets. Short addresses pad after the object end.
+    delta = _align(max(0,len(updated)-len(record)),131072)
     relative = obj - template["serialized_data_offset"]
     if not template.get("skip_table"):
         region(resource+24,8,struct.pack(">Q",template["file_len"]+delta))
@@ -200,20 +228,6 @@ def _emit_blocks(template, url):
     if raw[i][offset:offset+len(record)] != record:
         raise ValueError("配置对象数据与模板不一致。")
     raw[i][offset:offset+len(record)] = updated.ljust(len(record)+delta,b"\0")
-    cdn_at = template.get("cdn_at",-1)
-    if cdn_at is not None and cdn_at >= 0:
-        cdn_old = template["cdn_original"].encode("ascii")
-        cdn_new = (url.rstrip("/") + "/Resources").encode("ascii")
-        if len(cdn_new) > len(cdn_old):
-            raise ValueError("区服地址过长，无法写入客户端 CDN 字段。")
-        absolute = cdn_at
-        ci = next(i for i in raw if starts[i] <= absolute < starts[i]+len(raw[i]))
-        co = absolute - starts[i]
-        if (raw[ci][co-4:co] != struct.pack("<I",len(cdn_old))
-                or raw[ci][co:co+len(cdn_old)] != cdn_old):
-            raise ValueError("配置模板中的 CDN 字段无效。")
-        raw[ci][co-4:co] = struct.pack("<I",len(cdn_new))
-        raw[ci][co:co+len(cdn_old)] = cdn_new.ljust(len(cdn_old),b"\0")
     if not template.get("skip_table"):
         struct.pack_into(">Q",meta,template["file_record"]+8,template["file_len"]+delta)
         for offset in template["other_nodes"]:

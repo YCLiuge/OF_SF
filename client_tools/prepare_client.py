@@ -360,8 +360,8 @@ def _from_installed(source, home, endpoint, progress, *, compact_only=False):
             # redirects the login endpoint in memory to preserve the Logo scene.
             if checksum != source_config:
                 raise ValueError("Steam 副本的 data.unity3d 必须是官方原版，请重新准备。")
-            if endpoint != old.get("url") or old.get("layout") != 2 or old.get("sha256") != checksum:
-                updated = dict(old, url=endpoint, layout=2, sha256=checksum)
+            if endpoint != old.get("url") or old.get("layout") != 3 or old.get("sha256") != checksum:
+                updated = dict(old, url=endpoint, layout=3, sha256=checksum)
                 save(meta_path, updated)
                 old = updated
             if not baseline.is_file() and original.is_file():
@@ -369,11 +369,11 @@ def _from_installed(source, home, endpoint, progress, *, compact_only=False):
             return old
         if checksum!=old.get("sha256"):
             raise ValueError("私服副本的配置已由其他程序修改。")
-        if endpoint!=old.get("url") or old.get("layout")!=2:
+        if endpoint!=old.get("url") or old.get("layout")!=3:
             baseline_file=settings_source()
             staged_hash=sha(stage) if stage.is_file() else None
             result=export_config(baseline_file,stage,endpoint,previous_sha256=staged_hash)
-            updated=dict(old,url=endpoint,sha256=result["sha256"],layout=2)
+            updated=dict(old,url=endpoint,sha256=result["sha256"],layout=3)
             save(pending,updated)
             os.replace(stage,package)
             save(meta_path,updated)
@@ -461,7 +461,7 @@ def _from_installed(source, home, endpoint, progress, *, compact_only=False):
         result=export_config(original,cfg,endpoint,previous_sha256=meta['sha256'])
     else:
         result=export_config(original,cfg,endpoint)
-    meta.update(layout=2,freshSdkCache=True,sha256=result["sha256"],url=endpoint,sharedBytes=shared,privateBytes=copied+cfg.stat().st_size)
+    meta.update(layout=3,freshSdkCache=True,sha256=result["sha256"],url=endpoint,sharedBytes=shared,privateBytes=copied+cfg.stat().st_size)
     save(owner,meta)
     # If a previous process ended in between these writes the prepared directory still has its ownership marker.
     save(meta_path,meta)
@@ -547,7 +547,7 @@ def _install_media(media,home,endpoint,progress):
     if cfg.exists() and meta.get("sha256")!=sha(cfg):
         raise ValueError("安装暂存中的 Unity 配置已被修改。")
     result=export_config(baseline,cfg,endpoint,previous_sha256=meta.get("sha256"))
-    meta.update(layout=2,freshSdkCache=True,sha256=result["sha256"],url=endpoint,sharedBytes=0,privateBytes=copied+cfg.stat().st_size)
+    meta.update(layout=3,freshSdkCache=True,sha256=result["sha256"],url=endpoint,sharedBytes=0,privateBytes=copied+cfg.stat().st_size)
     save(owner,meta)
     save(home/"client-config.json",meta)
     os.rename(partial,home/"Client")

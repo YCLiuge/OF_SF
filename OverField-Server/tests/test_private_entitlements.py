@@ -40,6 +40,8 @@ def run(directory,resources):
         assert {101,102,109,104,107,108,110,126}<=set(CURRENCY_IDS)
         assert not {1,10,11,115,116,6001,6002,6003,6004,6005,62101} & set(CURRENCY_IDS)
         assert len(definitions.furniture)==768 and len(definitions.emoji)==314
+        no_sprite={612031,612032,612033,612034,622027,622028,641027,641028}
+        assert no_sprite <= definitions.emoji and no_sprite <= set(definitions.items)
         assert 4300011 not in definitions.items and 4535 not in definitions.animations
         players=[]
         for s in slots:
@@ -56,13 +58,15 @@ def run(directory,resources):
                     elif head.msg_id==MsgId.AchieveActionUnLockNotice:
                         unlocked=set(pb.AchieveActionUnLockNotice.FromString(raw).action_id_lst)
                     elif head.msg_id==MsgId.ChatUnLockExpressionNotice:
-                        assert set(pb.ChatUnLockExpressionNotice.FromString(raw).expression_id)==definitions.emoji
+                        assert set(pb.ChatUnLockExpressionNotice.FromString(raw).expression_id)==definitions.emoji-no_sprite
                         break
                 else:raise AssertionError("Missing native unlock notices")
                 assert unlocked==definitions.menu_actions and {1200,101200,10700}<=unlocked
                 assert set(definitions.items)<=bag
                 assert call(sock,"SendAction",action_id=101200).status==pb.StatusCode_OK
                 assert call(sock,"PopEmoji",emoji_id=1000).status==pb.StatusCode_OK
+                for emoji in no_sprite:
+                    assert call(sock,"PopEmoji",emoji_id=emoji).status==pb.StatusCode_CFG_NOT_FOUND
                 assert call(sock,"PopEmoji",emoji_id=0xffffffff).status!=pb.StatusCode_OK
                 assert call(sock,"SendChatMsg",type=1,expression=632045).status==pb.StatusCode_OK
         assert players[0]!=players[1]

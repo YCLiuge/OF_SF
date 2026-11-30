@@ -108,8 +108,10 @@ def send_action(session,req,rsp):
     if status!=pb.StatusCode_OK:
         return status
     from private_room_actions import invite
-    invite(session,req.action_id,notice)
+    invitation = invite(session,req.action_id,notice)
     for peer in channel_members(session.channel_id):
         if peer.scene_id==session.scene_id and peer.channel_id==session.channel_id and peer.dungeon[0]==session.dungeon[0]:
             peer.send(MsgId.SendActionNotice,notice,0)
+            if invitation is not None:
+                peer.send(MsgId.SendMultipleActionNotice,invitation,0)
     return pb.StatusCode_OK

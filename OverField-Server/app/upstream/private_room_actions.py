@@ -49,9 +49,11 @@ def invite(s, action, notice):
     # Menu animation IDs differ from the paired actor animation IDs.
     detail = multiplayer_actions().get(action)
     if detail and group(s):
-        notice.multiple_need_count = detail["player_number"]
+        notice.multiple_need_count = detail["player_number"] - 1
         notice.end_time = int(time.time()) + config("MultiplayerExpressionTimeout")
         set_after_commit(s,"social_invite",(action,detail,notice.end_time))
+        return pb.SendMultipleActionNotice(status=pb.StatusCode_OK, action_id=action,
+                                          from_player_id=s.player_id, end_time=notice.end_time)
     elif s.social_invite:
         set_after_commit(s,"social_invite",None)
 
@@ -63,7 +65,9 @@ def accept(s, req, rsp):
     action, detail, expiry = starter.social_invite
     if req.action_id not in (action,detail["starter_play_action_i_d"]) or time.time() >= expiry:
         return pb.StatusCode_MULTIPLE_ACTION_INVALID
-    if req.status != pb.StatusCode_OK:
+    # The retail accept button sets only the action and its origin. NONE is
+    # its normal proto3 default. An explicit error must leave the offer open.
+    if req.status not in (pb.StatusCode_NONE, pb.StatusCode_OK):
         return pb.StatusCode_OK
     a = s.scene_player.team.char1.pos
     b = starter.scene_player.team.char1.pos

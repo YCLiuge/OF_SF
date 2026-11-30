@@ -21,7 +21,10 @@ class CompactPlayer(unittest.TestCase):
         self.home = self.base / "private"
         self.src.mkdir()
         self.home.mkdir()
-        self.paths = [Path("launcher.exe"), Path("GameAssembly.dll"), player.BUILT / ("a"*32 + ".bundle")]
+        manifest_rel = Path("launcher_Data/yoo/DefaultPackage/ManifestFiles/PackageManifest_DefaultPackage.version")
+        bytes_rel = Path(f"launcher_Data/yoo/DefaultPackage/ManifestFiles/PackageManifest_DefaultPackage_{player.PATCH}.bytes")
+        self.paths = [Path("launcher.exe"), Path("GameAssembly.dll"), player.BUILT / ("a"*32 + ".bundle"),
+                      Path("version"), manifest_rel, bytes_rel]
         for rel in self.paths:
             path = self.src / rel
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -29,18 +32,19 @@ class CompactPlayer(unittest.TestCase):
         self.config = self.src / "launcher_Data/data.unity3d"
         self.config.write_bytes(b"settings")
         (self.src / "version").write_text(player.BUILD)
-        manifest = self.src / "launcher_Data/yoo/DefaultPackage/ManifestFiles/PackageManifest_DefaultPackage.version"
-        manifest.parent.mkdir(parents=True)
-        manifest.write_text(player.PATCH)
+        (self.src / manifest_rel).write_text(player.PATCH)
+        (self.src / bytes_rel).write_bytes(b"manifest")
 
     def prepare(self):
         def export(original, dst, endpoint):
             self.assertEqual(original.read_bytes(), b"settings")
             dst.write_bytes(b"my realm")
             return {"sha256": player.sha(dst)}
+        bytes_rel = Path(f"launcher_Data/yoo/DefaultPackage/ManifestFiles/PackageManifest_DefaultPackage_{player.PATCH}.bytes")
         with (patch.object(player, "KNOWN_SOURCE", player.sha(self.config)),
               patch.object(player, "LAUNCHER", player.sha(self.src / self.paths[0])),
               patch.object(player, "ASSEMBLY", player.sha(self.src / self.paths[1])),
+              patch.object(player, "MANIFESTS", {player.PATCH: player.sha(self.src / bytes_rel)}),
               patch.object(player, "asset_paths", return_value=[self.src / rel for rel in self.paths]),
               patch.object(player, "export_config", side_effect=export)):
             return player._from_installed(self.src, self.home, "http://127.0.0.1:18881", lambda *a, **kw: None,
