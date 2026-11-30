@@ -42,6 +42,9 @@ def run(root,resources):
         raise AssertionError("missing shop receipt")
     def deltas(response):
         return {d.main_item.item_id:d.main_item.base_item.num for d in response.items}
+    def open_box(sock, packet, item, quantity, choice=0):
+        from test_native_gacha import call as request
+        return request(sock, "ItemUse", packet, item_id=item, num=quantity, choose_item_id=choice)
     game.start()
     try:
         with patch("private_shop.now",side_effect=lambda:stamp[0]):
@@ -71,6 +74,32 @@ def run(root,resources):
                 assert gift.status==pb.StatusCode_OK and deltas(gift)=={190:2,101:1000,1501:2},gift
                 assert purchase(a,69,400,1,1).status==pb.StatusCode_SHOP_GRID_BUY_NUM_LIMIT
                 assert purchase(b,70,400,1,1).status==pb.StatusCode_OK
+                # The star shop's outer product is unwrapped on purchase. Only
+                # opening its stocked box should create the actual poster instances.
+                fixture_coins(owner, 111, 60)
+                fixture_coins(other, 111, 11)
+                assert purchase(b, 101, 600, 33, 1, 6025020).status == pb.StatusCode_ITEM_NOT_ENOUGH
+                gift_ii = purchase(a, 102, 600, 33, 2, 6025020)
+                assert gift_ii.status == pb.StatusCode_OK and gift_ii.grids.buy_times == 2
+                assert deltas(gift_ii) == {6025030: 2} and inventory(owner, 111) == 36
+                assert purchase(a, 103, 600, 31, 1, 6025000).status == pb.StatusCode_OK
+                assert purchase(a, 102, 600, 33, 2, 6025020) == gift_ii
+                assert inventory(owner, 111) == 24 and inventory(owner, 6025030) == 2
+                assert open_box(a, 104, 6025030, 1, choice=10090).status == pb.StatusCode_BAD_REQ
+                with patch("private_poster_gifts.choice", side_effect=(10090, 10100)) as roll:
+                    opened = open_box(a, 105, 6025030, 2)
+                    assert opened.status == pb.StatusCode_OK and roll.call_count == 2
+                    assert set(roll.call_args.args[0]) == {10090, 10010, 10100, 10240, 10350}
+                assert {x.main_item.item_id for x in opened.items} == {10090, 10100}
+                posters = [x.main_item.poster.instance_id for x in opened.items]
+                assert len(posters) == len(set(posters)) == 2 and all(posters)
+                assert open_box(a, 106, 6025010, 1).status == pb.StatusCode_OK
+                assert open_box(a, 105, 6025030, 2) == opened and inventory(owner, 6025030) == 0
+                fixture_coins(owner, 6025030, 0xffffffff)
+                assert purchase(a, 107, 600, 33, 1, 6025020).status == pb.StatusCode_CFG_NOT_FOUND
+                assert inventory(owner, 111) == 24 and inventory(owner, 6025030) == 0xffffffff
+                assert next(x for x in call(a,"ShopInfo",shop_id=600).grids if x.grid_id==33).buy_times == 2
+                fixture_coins(owner, 6025030, 0)
                 # Fresh roles already own the basic rod. The same grid still sells
                 # a real weapon instance to older inventories missing this tool.
                 assert purchase(a,700,15000,1,1).status==pb.StatusCode_SHOP_ITEM_ALREADY_IN_BAG
@@ -115,6 +144,11 @@ def run(root,resources):
             with a,b:
                 assert call(a,"ShopInfo",shop_id=11000).grids[0].buy_times==4
                 assert call(b,"ShopInfo",shop_id=11000).grids[0].buy_times==0
+                with closing(sqlite3.connect(root / "game.sqlite")) as dbc:
+                    stored = dbc.execute("SELECT instance_id FROM items_s WHERE player_id=? AND instance_id IN (?,?)",
+                                         (owner, *posters)).fetchall()
+                assert {value for value, in stored} == set(posters)
+                assert next(x for x in call(a,"ShopInfo",shop_id=600).grids if x.grid_id==33).buy_times == 2
                 assert purchase(a,90,400,1,1).status==pb.StatusCode_SHOP_GRID_BUY_NUM_LIMIT
                 stamp[0]+=timedelta(days=1)
                 assert purchase(a,91,400,1,1).status==pb.StatusCode_OK

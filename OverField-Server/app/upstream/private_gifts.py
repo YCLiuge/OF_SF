@@ -5,6 +5,7 @@ import re
 from uuid import uuid4
 
 from network.msg_id import MsgId
+from private_poster_gifts import POSTER_BOXES, roll_posters
 from proto import net_pb2 as pb
 from utils import db
 from utils.res_loader import res
@@ -56,9 +57,17 @@ def open_box(session, req, reply):
     if not stock or stock.main_item.WhichOneof("item")!="base_item" or stock.main_item.base_item.num<req.num:
         return pb.StatusCode_ITEM_NOT_ENOUGH
     level=db.get_players_info(player,"level")[0]
-    contents=box_contents(player,req.item_id,level,req.choose_item_id)
-    if not contents:
-        return pb.StatusCode_BAD_REQ
+    if req.item_id in POSTER_BOXES:
+        if req.choose_item_id:
+            return pb.StatusCode_BAD_REQ
+        amounts = roll_posters(req.item_id, level, req.num)
+        if not amounts:
+            return pb.StatusCode_CFG_NOT_FOUND
+    else:
+        contents = box_contents(player, req.item_id, level, req.choose_item_id)
+        if not contents:
+            return pb.StatusCode_BAD_REQ
+        amounts = {item: count * req.num for item, count in contents.items()}
     if not db.conn.in_transaction:
         db.conn.execute("BEGIN")
     db.conn.execute("SAVEPOINT private_open_gift")
@@ -67,7 +76,7 @@ def open_box(session, req, reply):
         stock.main_item.base_item.num-=req.num
         db.set_item_detail(player,stock.SerializeToString(),req.item_id)
         notice.items.add().CopyFrom(stock)
-        shop.award(player,{i:n*req.num for i,n in contents.items()},reply,notice)
+        shop.award(player,amounts,reply,notice)
     except (shop.UnsupportedGoods,OverflowError):
         db.conn.execute("ROLLBACK TO private_open_gift")
         del reply.items[:]
