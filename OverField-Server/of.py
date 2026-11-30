@@ -189,6 +189,7 @@ def self_test():
                   "test_chat_text_preparation.py", "test_federated_room_revisions.py", "test_inventory_projection.py")
     for script in standalone + (
                    "test_first_login_authority_lock.py", "test_native_disconnect_writes.py", "test_native_ping_snapshot.py",
+                   "test_inventory_read_workers.py",
                    "test_game_db_cache.py",
                    "test_chat_lock_domains.py", "test_profile_write_batches.py", "test_gacha_lock_domains.py",
                    "test_federated_scene.py", "test_achievement_schema.py", "test_realm_admin.py", "test_realm_admin_http.py", "test_private_profiles.py", "test_migrate.py", "test_game_dispatch.py","test_local_picker.py",

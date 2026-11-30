@@ -119,6 +119,14 @@ def page(conn, player, kind, templates, start, end):
         return _select_page(conn, player, kind, templates, start, end)
 
 
+def committed_page(reader, player, kind, templates, start, end):
+    # Pin the dirty check, total and blobs to one WAL snapshot. Only the writer repairs rows.
+    with _savepoint(reader):
+        if reader.execute(_DIRTY, (player,)).fetchone():
+            return None
+        return _select_page(reader, player, kind, templates, start, end)
+
+
 def contains_template(conn, player, template):
     with _prepared(conn, player):
         return conn.execute("""SELECT 1 FROM private_inventory_index

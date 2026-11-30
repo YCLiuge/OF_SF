@@ -42,6 +42,8 @@ _PLAYER_DATA_REQUESTS = frozenset((
     MsgId.GachaListReq, MsgId.GachaRecordReq,
 ))
 _PROFILE_WRITES = frozenset((MsgId.SetArchiveInfoReq, MsgId.ChangeHeadReq, MsgId.ChangeSignReq))
+_BAG_PAGES = {MsgId.GetWeaponReq: "weapon", MsgId.GetArmorReq: "armor",
+              MsgId.GetPosterReq: "poster", MsgId.GetPetReq: "pet"}
 
 
 class _TransactionOutput(local):
@@ -680,6 +682,7 @@ class LocalGameService:
         self.thread=None
         self.handlers={}
         self.readers = None
+        self.inventory_readers = None
         self.chat_history_readers = None
         self.failure_replies=status_replies()
         from federated_game import configured as configure_world
@@ -762,9 +765,14 @@ class LocalGameService:
                 self.world.start(db.conn)
             if sender_mode == "shared":
                 self.senders = RealmSenders()
+            from inventory_read_workers import InventoryReadWorkers
+            self.inventory_readers = InventoryReadWorkers.configured(self.data_dir / "game.sqlite", db.conn)
             self.thread=Thread(target=self.listener.serve_forever,daemon=True,name="private-game")
             self.thread.start()
         except BaseException:
+            if self.inventory_readers is not None:
+                self.inventory_readers.close()
+                self.inventory_readers = None
             if self.world is not None:
                 self.world.close()
             if self.listener is not None:
@@ -941,6 +949,9 @@ class LocalGameService:
                         return
         if msg_id in _PLAYER_DATA_REQUESTS:
             return self._dispatch_player_data(s, msg_id, packet_id, body)
+        if (msg_id in _BAG_PAGES and self.inventory_readers is not None and s.logged_in
+                and not getattr(s, "action_challenge", False) and self._read_worker_page(s, msg_id, packet_id, body)):
+            return
         if msg_id in _PROFILE_WRITES:
             job = _QueuedWrite(s, packet_id, (msg_id, body))
             return self.profile_writes.submit(None, job, self.storage_lock, self._commit_profiles)
@@ -980,6 +991,44 @@ class LocalGameService:
                 for writer in wakes:
                     writer.wake()
         return self._dispatch_gameplay(s, msg_id, packet_id, body)
+
+    def _read_worker_page(self, session, msg_id, packet_id, body):
+        request, reply, reply_id = self.failure_replies[msg_id]
+        try:
+            req = request.FromString(body)
+        except DecodeError:
+            return False
+        if not 128 <= req.end_index - req.start_index <= 512 or getattr(req, "weapon_system_type", 0):
+            return False
+        if time.monotonic() < self.inventory_readers.retry_after:
+            return False
+        with self.readers.borrow() as reader:
+            if reader is None:
+                return False
+            try:
+                version = reader.execute("PRAGMA main.data_version").fetchone()
+                payload = self.inventory_readers.read(session.player_id, _BAG_PAGES[msg_id], req.start_index, req.end_index)
+                if payload is None:
+                    return False
+                uid_revision = realm_uids.outgoing_revision()
+                response = reply.FromString(payload)
+                if response.status != pb.StatusCode_OK:
+                    return False
+                translated = realm_uids.outgoing(response)
+                if translated is not response:
+                    payload = translated.SerializeToString()
+                with self.scene_lock:
+                    if (getattr(session, "action_challenge", False) or len(payload) > MAX_BODY
+                            or uid_revision != realm_uids.outgoing_revision()):
+                        return False
+                    if version != reader.execute("PRAGMA main.data_version").fetchone():
+                        self.inventory_readers.version_changed()
+                        return False
+                    session.send(reply_id, payload, packet_id, is_bin=True)
+                    self._publish_pending()
+                    return True
+            except (sqlite3.Error, DecodeError):
+                return False
 
     def _public_movement(self, session, body, packet_id):
         # The public recorder updates an in-memory pose. Checkpointing and dungeon
@@ -1391,6 +1440,9 @@ class LocalGameService:
                 sock.close()
         self.listener.server_close()
         self.thread.join()
+        if self.inventory_readers is not None:
+            self.inventory_readers.close()
+            self.inventory_readers = None
         if self.senders is not None:
             self.senders.close()
             self.senders = None

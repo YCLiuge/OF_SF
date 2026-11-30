@@ -245,7 +245,7 @@ def wear(session, req, rsp):
     return pb.StatusCode_OK
 
 
-def page(session, req, rsp, kind):
+def page(session, req, rsp, kind, *, reader=None):
     start, end = req.start_index, req.end_index
     if end and start > end:
         return pb.StatusCode_BAD_REQ
@@ -254,7 +254,13 @@ def page(session, req, rsp, kind):
     if system:
         templates = tuple(template for template, config in res.index(kind.title(), kind).items()
                           if config.get("new_weapon_system_type", 0) == system)
-    total, rows = inventory_index.page(db.conn, session.player_id, kind, templates, start, end)
+    if reader is None:
+        result = inventory_index.page(db.conn, session.player_id, kind, templates, start, end)
+    else:
+        result = inventory_index.committed_page(reader, session.player_id, kind, templates, start, end)
+        if result is None:
+            return None
+    total, rows = result
     rsp.total_num = total
     rsp.end_index = min(start, total) + len(rows)
     entries = getattr(rsp, {"weapon": "weapons", "armor": "armors", "poster": "posters", "pet": "pets"}[kind])
