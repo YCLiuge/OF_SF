@@ -72,6 +72,7 @@ if __name__ == "__main__":
     if args.client:
         from game_dispatch import Assets
         assets = Assets(args.client)
-        assert assets.select_plaza({**STAGE, "opens_at":"2020-01-01 00:00:00", "closes_at":"2070-01-01 00:00:00"}) != assets.patch
-        assert assets.select_plaza({}) == assets.patch
-        print("PASS stock client resource repack for sign-in, recall and pass season with original manifest restoration.")
+        baseline = assets.select_plaza({})
+        assert assets.select_plaza({**STAGE, "opens_at":"2020-01-01 00:00:00", "closes_at":"2070-01-01 00:00:00"}) != baseline
+        assert assets.select_plaza({}) == baseline
+        print("PASS stock client resource repack for sign-in, recall and pass season with default calendar restoration.")

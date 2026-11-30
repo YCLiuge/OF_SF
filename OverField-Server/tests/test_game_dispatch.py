@@ -217,6 +217,36 @@ class MountedClient(unittest.TestCase):
         self.assertLessEqual(source.from_cache,source.count)
         print(f"Verified source availability and listed lengths: {source.count} active bundles, {source.from_cache} using update-cache copies.",flush=True)
 
+    def test_fixed_stock_release_mirror(self):
+        from unittest.mock import patch
+        from release_mirror import CODE_BUNDLES, ReleaseMirror
+
+        assets = self.dispatch.assets
+        if assets.build != BUILD or assets.patch not in CODE_BUNDLES:
+            self.skipTest("This stock mirror supports the verified TapTap releases")
+        with assets.open_stock(PREFIX + ".version") as stream:
+            if stream.read().strip() != assets.patch.encode("ascii"):
+                self.skipTest("This installation is using a derived resource pointer")
+        release = assets.patch
+        with self.assertRaisesRegex(ValueError, "does not match"):
+            ReleaseMirror(self.client_root, next(key for key in CODE_BUNDLES if key != release))
+        code, expected = CODE_BUNDLES[release]
+        with patch.dict(CODE_BUNDLES, {release: (code, "0" * 64)}), self.assertRaisesRegex(ValueError, "SHA-256"):
+            ReleaseMirror(self.client_root, release)
+        source = GameDispatch("http://127.0.0.1:18881", "127.0.0.1", 11033,
+                              client_root=self.client_root, stock_release=release)
+        with listening(source) as port:
+            status, _, body = http(port, "POST", "/dispatch/client_hot_update")
+            self.assertEqual((status, json.loads(body)["currentVersion"]), (200, BUILD + "_" + release))
+            root = f"/Resources/{BUILD}/"
+            status, _, data = http(port, "GET", root + code)
+            self.assertEqual((status, hashlib.sha256(data).hexdigest()), (200, expected))
+            status, _, fragment = http(port, "GET", root + code, headers={"Range": "bytes=0-15"})
+            self.assertEqual((status, fragment), (206, data[:16]))
+            self.assertEqual(http(port, "HEAD", root + code)[0], 200)
+            self.assertEqual(http(port, "GET", root + PREFIX + ".version")[2].strip(), release.encode())
+            self.assertEqual(http(port, "GET", root + "unlisted.bundle")[0], 404)
+
     def test_private_manifest_cache_and_all_theme_prefabs(self):
         if not self.series.edit_plaza:
             self.skipTest("This locale has its own original, read-only plaza data")

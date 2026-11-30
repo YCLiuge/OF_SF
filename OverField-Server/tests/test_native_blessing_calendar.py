@@ -134,7 +134,10 @@ def client_resource(client):
     assets=Assets(client)
     assert not assets.private_copy, "Use a read-only reference installation for this check"
     stock_bundle=PATCH_BUNDLES[assets.patch]
-    with assets.open_stock(stock_bundle+".bundle") as src:
+    baseline = assets.select_plaza({})
+    base_bundle = next((name for name in assets.plaza_versions.get(baseline, {}) if name.endswith(".bundle")),
+                       stock_bundle + ".bundle")
+    with assets.open(base_bundle) as src:
         base=inspect_bundle(src.read())
     version=assets.select_plaza({"blessings":TREES["trees"]})
     assert version!=assets.patch
@@ -163,8 +166,8 @@ def client_resource(client):
         for field,value in enumerate(window,2):
             a,b=seen[tree][field]
             expected[a:b]=value.encode()
-    assert expected==changed and assets.select_plaza({})==assets.patch
-    print("PASS stock 1.1.12 client resource delivery, two selected date pairs, all other bytes unchanged and original manifest restored.")
+    assert expected==changed and assets.select_plaza({})==baseline
+    print("PASS stock 1.1.12 client resource delivery, two selected date pairs, all other bytes unchanged and default calendar restored.")
 
 
 if __name__=="__main__":

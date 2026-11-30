@@ -103,7 +103,8 @@ def serve(state):
             http.remote_password = game.remote_password
             http.game_dispatch = GameDispatch(os.getenv("OF_DISPATCH_URL") or default_origin,
                                                cfg["game_host"], cfg["game_port"],
-                                               client_root=os.getenv("OF_CLIENT_ROOT") or None)
+                                               client_root=os.getenv("OF_CLIENT_ROOT") or None,
+                                               stock_release=os.getenv("OF_RESOURCE_RELEASE") or None)
             from realm_maintenance import SelectedFeed
             selected_remote = game.remote_password or game.remote_realm
             http.game_dispatch.maintenance = SelectedFeed(selected_remote) if selected_remote else http.maintenance
@@ -252,6 +253,9 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state",type=Path,default=Path(os.getenv("OF_STATE",ROOT/"state"/"realm")))
     commands=parser.add_subparsers(dest="command")
+    check = commands.add_parser("resource-check", help="Verify a complete stock TapTap YooAsset release")
+    check.add_argument("--client-root", required=True, type=Path)
+    check.add_argument("--release", required=True, help="Exact installed resource timestamp")
     content = commands.add_parser("content", help="Validate or publish the optional Mod content catalog")
     content.add_argument("operation", choices=("validate", "publish"))
     content.add_argument("source", type=Path, help="Local UTF-8 catalog JSON")
@@ -303,6 +307,10 @@ def main():
     rods.add_argument("--apply",action="store_true")
     args=parser.parse_args()
     state=args.state.resolve()
+    if args.command == "resource-check":
+        from release_mirror import ReleaseMirror
+        print(json.dumps(ReleaseMirror(args.client_root, args.release).check(), sort_keys=True))
+        return
     if args.command == "federation-check":
         from federation_world import World, WorldError
         world = World(state, args.config)
