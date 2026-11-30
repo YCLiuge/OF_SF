@@ -1,5 +1,6 @@
 """Verify sampled native timings and connection admission during durable maintenance."""
 import argparse
+import json
 from pathlib import Path
 import socket
 from tempfile import TemporaryDirectory
@@ -51,6 +52,11 @@ def verify(root, resources):
                 sleep(0.005)
             assert ping >= {"request", "storage_wait", "scene_wait", "database_scope"}
             assert profile >= {"request", "storage_wait", "transaction_exit", "publish_scene_wait"}
+            host.performance.request("other", lambda: None)
+            with patch("game_performance._log.info") as logged:
+                host.performance.report(final=True)
+                output = json.loads(logged.call_args.args[1])
+                assert set(output["requests_by_message_id"]) >= {str(MsgId.PlayerPingReq), "other"}
             with patch.object(host, "_flush_poses", side_effect=stall):
                 with host.lock:
                     host.pending_poses[host.active[slot].player_id] = None

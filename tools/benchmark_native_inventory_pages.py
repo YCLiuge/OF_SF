@@ -25,6 +25,7 @@ from tempfile import TemporaryDirectory
 from threading import Barrier, Lock
 from time import monotonic, perf_counter_ns, sleep
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from benchmark_crowded_movement import DEFAULT_SERVER, use_tree
 from benchmark_mixed_gameplay import percentiles
 
@@ -311,7 +312,7 @@ def verify_before_timing(peers, inventories, conn, systems):
     return {"cases": cases, "expected_sha256": proof.hexdigest()}
 
 
-def make_plans(peers, inventories, width, scenario, steps, seed, phase_index):
+def make_plans(peers, inventories, width, scenario, steps, seed, phase_index, short_page_percent=0):
     from local_game_wire import encode
     from network.msg_id import MsgId
     from proto import net_pb2 as pb
@@ -322,14 +323,15 @@ def make_plans(peers, inventories, width, scenario, steps, seed, phase_index):
         row = []
         for n in range(steps):
             seq = 10000 + phase_index * steps + n
+            page_width = 20 if (37 * n + 11 * role) % 100 < short_page_percent else width
             if scenario == "pure" or role < count // 2:
                 kind = KINDS[(n + role) % 4]
-                system = (1, 2, 0)[n % 3] if width == 20 and kind in ("weapon", "armor") else 0
-                if len(inv.rows[kind, system]) < width:
+                system = (1, 2, 0)[n % 3] if page_width == 20 and kind in ("weapon", "armor") else 0
+                if len(inv.rows[kind, system]) < page_width:
                     system = 0
                 available = len(inv.rows[kind, system])
-                start = (23 * n + seed) % (available - width + 1)
-                row.append(inv.page(kind, start, start + width, system, seq))
+                start = (23 * n + seed) % (available - page_width + 1)
+                row.append(inv.page(kind, start, start + page_width, system, seq))
             elif role < 3 * count // 4:
                 key = item_key(role)
                 if n % 2 == 0:
@@ -339,7 +341,7 @@ def make_plans(peers, inventories, width, scenario, steps, seed, phase_index):
                     row.append(Request("gear_write", frame, MsgId.LockEquipRsp, seq, rsp.SerializeToString()))
                 else:
                     index = next(i for i, (k, _) in enumerate(inv.rows["weapon", 0]) if k == key)
-                    row.append(inv.page("weapon", index, index + width, 0, seq, (key, n % 4 == 1)))
+                    row.append(inv.page("weapon", index, index + page_width, 0, seq, (key, n % 4 == 1)))
             else:
                 # Player ID and per-phase position together uniquely identify every movement.
                 mark = 50000 + phase_index * steps + n
@@ -355,7 +357,8 @@ def make_plans(peers, inventories, width, scenario, steps, seed, phase_index):
 def phase(peers, inventories, conn, width, scenario, phase_index, args):
     from proto import net_pb2 as pb
 
-    plans, moves = make_plans(peers, inventories, width, scenario, args.steps, args.seed, phase_index)
+    plans, moves = make_plans(peers, inventories, width, scenario, args.steps, args.seed, phase_index,
+                              args.short_page_percent)
     for peer in peers:
         peer.moves.clear()
         peer.notices.clear()
@@ -496,6 +499,8 @@ def main():
     parser.add_argument("--assets", type=Path, default=DEFAULT_SERVER, help="fixed client helpers, vendor and hydrated resources")
     parser.add_argument("--workers", type=int, nargs="+", choices=(0, 2, 4), default=[0])
     parser.add_argument("--widths", type=int, nargs="+", default=[20, 256])
+    parser.add_argument("--short-page-percent", type=int, default=0,
+                        help="replace this percentage of each larger page workload with 20-record pages")
     parser.add_argument("--scenarios", nargs="+", choices=("pure", "mixed"), default=["pure", "mixed"])
     parser.add_argument("--clients", type=int, default=8, help="multiple of four, in one plaza")
     parser.add_argument("--items-per-kind", type=int, default=256)
@@ -513,6 +518,8 @@ def main():
         parser.error("--clients must be 4, 8, 12 or 16")
     if not 1 <= args.items_per_kind <= 2500 or any(w < 1 or w > args.items_per_kind for w in args.widths):
         parser.error("widths must be positive and fit --items-per-kind (1..2500)")
+    if not 0 <= args.short_page_percent <= 100 or (args.short_page_percent and min(args.widths) < 20):
+        parser.error("short-page percent must be 0..100 and the selected widths must be at least 20")
     if args.seconds is not None:
         if args.rate <= 0 or args.seconds <= 0:
             parser.error("--seconds needs a positive --rate and duration")

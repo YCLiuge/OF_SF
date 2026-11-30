@@ -84,7 +84,9 @@ class GamePerformance:
                 wal_bytes = None
             _log.info("Native performance %s", json.dumps(
                 {"bucket_upper_ms": _LIMITS_MS, "overflow_bucket": True,
-                 "game_wal_file_bytes": wal_bytes, "requests_by_message_id": stats}, sort_keys=True))
+                 "game_wal_file_bytes": wal_bytes,
+                 "requests_by_message_id": {str(message): values for message, values in stats.items()}},
+                sort_keys=True))
 
 
 def timed_lock(lock, stage):
