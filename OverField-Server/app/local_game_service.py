@@ -451,7 +451,7 @@ class _Connection(socketserver.BaseRequestHandler):
                 elif host.remote_realm:
                     remote_player=remote_resources.enter_context(host.remote_realm.connect(slot))
                 else:
-                    session=host._open(self.request,slot,host.identity.profile_name(slot))
+                    session=host._open(self.request,slot)
             except ValueError:
                 host.stages.verified(False)
                 close_reason = 'verify_rejected'
@@ -846,27 +846,53 @@ class LocalGameService:
                             (pid,self.initial_scene,self.realm_rules.public_min))
         from private_entitlements import grant
         grant(db.conn,pid,self.entitlements)
-        named = db.conn.execute("SELECT p.nickname FROM authority.profiles p WHERE slot=? AND (EXISTS(SELECT 1 FROM authority.realm_accounts a WHERE a.slot=p.slot) OR EXISTS(SELECT 1 FROM authority.realm_named_profiles n WHERE n.slot=p.slot))",(slot,)).fetchone()
-        if named:
-            proposed = named[0]
-            db.conn.execute("UPDATE players SET player_name=? WHERE player_id=?",(proposed,pid))
-        elif account is None or not (account[0] or '').strip():
+        from local_identity import chosen_name, visible_nickname
+        stored = account[0] if account else None
+        repair = not visible_nickname(name) or (account is not None and not visible_nickname(stored))
+        if not repair:
+            profile = db.conn.execute("""SELECT p.nickname,
+                EXISTS(SELECT 1 FROM authority.realm_accounts a WHERE a.slot=p.slot) OR
+                EXISTS(SELECT 1 FROM authority.realm_named_profiles n WHERE n.slot=p.slot)
+                FROM authority.profiles p WHERE p.slot=?""", (slot,)).fetchone()
+            if profile is None:
+                raise ValueError("Unknown private profile")
+            name, named = profile
+            repair = not visible_nickname(name)
+        if repair:
+            from realm_accounts import available_generated_name
+            from save_import_identity import nickname_status
+            # Reserve the identity writer before choosing or changing any name.
+            db.conn.execute("UPDATE authority.profiles SET nickname=nickname WHERE 0")
+            current = db.conn.execute("SELECT nickname FROM authority.profiles WHERE slot=?", (slot,)).fetchone()
+            if current is None:
+                raise ValueError("Unknown private profile")
+            name = current[0]
+            for candidate in (name, stored):
+                if nickname_status(db.conn,slot,pid,candidate) == "available":
+                    proposed, key = chosen_name(candidate)
+                    break
+            else:
+                proposed, key = available_generated_name(self.identity,db.conn,slot)
+            db.conn.execute("UPDATE authority.profiles SET nickname=?,name_key=? WHERE slot=?",
+                            (proposed,key,slot))
+        elif named:
+            proposed = name
+        elif account is None:
             proposed=name.strip()
             suffix=0
             while db.conn.execute("SELECT 1 FROM players WHERE player_id!=? AND player_name=?",(pid,proposed)).fetchone():
                 suffix+=1
                 ending="-"+str(pid)+(("-"+str(suffix)) if suffix>1 else "")
                 proposed=name.strip()[:16-len(ending)]+ending
-            db.conn.execute("UPDATE players SET player_name=? WHERE player_id=?",(proposed,pid))
         else:
-            proposed=account[0]
+            proposed=stored
+        if proposed != stored:
+            db.conn.execute("UPDATE players SET player_name=? WHERE player_id=?",(proposed,pid))
         from private_explore import grant_private_permits
         grant_private_permits(pid)
         return pid,proposed
 
-    def _open(self,sock,slot,name):
-        if not isinstance(name,str) or not name.strip():
-            raise ValueError("Private profile name must be provided")
+    def _open(self,sock,slot):
         with self.slot_available:
             # A newly verified private ticket may arrive just before the previous worker observes FIN.
             # Do not take over or invalidate a live session.
@@ -874,6 +900,7 @@ class LocalGameService:
                 lambda: slot not in self.active or self.closing.is_set(), timeout=1.0)
             if not available or self.closing.is_set():
                 raise ValueError("Profile already connected or server stopping")
+            name = self.identity.profile_name(slot)
             row=db.conn.execute("SELECT player_id FROM private_slots WHERE slot=?",(slot,)).fetchone()
             if row:
                 # A failed disconnect checkpoint must complete before the next session reads its save.

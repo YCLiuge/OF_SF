@@ -8,7 +8,9 @@ OF_SF 是适配国服 TapTap PC 1.1.12 的区服服务端，支持 Windows x64 �
 2. 选择注册或登录。首次核对账号时按提示输入图形验证码。选择游戏安装目录或渠道启动器目录，登陆器会核验客户端版本。TapTap 国服 1.1.12 已验证进图。B站国服 1.1.12.0 已验证安装识别、资源热更和广场活动切换。Steam 国际版 Build 26178963 已验证基版和 11 月 25 日热更的原版资源，分别含 9,809 和 9,814 个资源文件。两个渠道的区服登录仍待验证。首次准备隔离客户端时建议预留至少 3 GiB 同卷空间。
 3. 已有备份请在首次进游戏前导入，预览并核对 UID、角色名、地图和主线。游戏内按住 **Alt** 唤出指针。要回官服，可从 TapTap 原入口启动。游戏内的 NEKOTAN 窗口由发行方渠道客户端显示。区服密码只在 OF_SF 登陆器输入。
 
-[下载 Windows 登陆器](https://github.com/YCLiuge/OF_SF_Launcher/releases/latest/download/OF_SF-Launcher-Windows-x64.exe) · [登陆器源码与玩家说明](https://github.com/YCLiuge/OF_SF_Launcher) · [个人进度导入](OverField-Server/docs/个人进度导入.md)
+GitHub 的默认下载为稳定版 r9。r13 兼容版提供进图前断线重试。区服如果另行发布玩家包，请按服主提供的版本与摘要更新，退出游戏和旧登陆器后将新 EXE 放回原目录。
+
+[稳定版登陆器](https://github.com/YCLiuge/OF_SF_Launcher/releases/latest) · [r13 兼容预发行](https://github.com/YCLiuge/OF_SF_Launcher/releases/tag/v1.1.12-r13-compat.1) · [个人进度导入](OverField-Server/docs/个人进度导入.md)
 
 ## 开服与迁移
 
@@ -35,7 +37,7 @@ OF_SF 是适配国服 TapTap PC 1.1.12 的区服服务端，支持 Windows x64 �
 | 模块 | 当前支持 |
 | --- | --- |
 | 角色与进度 | 瓶中小径新手教学和战斗、序章任务、角色成长、编队、装备和仓库。支持 207 个头像，可从个人备份接续头像、穿搭、挂件和染色。[剧情对照](OverField-Server/docs/剧情对照.md) |
-| 招募与道具 | 常驻、新手自选、可设置 UP 池、单抽、十连和保底。虚拟礼包点击发放，角色初始获得 47 种代币各 100 万及可用收藏。[招募配置](OverField-Server/docs/招募卡池.md) · [代币与收藏](OverField-Server/docs/初始代币与收藏.md) · [礼包与仓库](OverField-Server/docs/私服礼包与仓库.md) |
+| 招募与道具 | 常驻、新手自选、可设置 UP 池、单抽、十连和保底。私服礼包发放虚拟道具。TapTap 11 月 25 日版的原商城购买按钮显示「暂时关闭」。角色初始获得 47 种代币各 100 万及可用收藏。[招募配置](OverField-Server/docs/招募卡池.md) · [代币与收藏](OverField-Server/docs/初始代币与收藏.md) · [礼包与仓库](OverField-Server/docs/私服礼包与仓库.md) |
 | 家园与多人 | 家具布置、座位、访问和点赞，附近、世界与私聊，附近玩家之间学习动作，同服组队及部分多人小游戏。[频道与家园](OverField-Server/docs/频道与家园设置.md) |
 | 探索与活动 | 普通灰物可直接掉物，带礼物标识的遭遇获胜后生成礼盒。区域装置、世界挑战、挂机补给、调查和间隙、152 个可扫荡关卡、联合演算、通行证、祈愿树每日任务手动领奖与月亮碎片兑换、签到、每日甜点，以及可排期的罗塔广场海上舞台。[鸟居前与寻找玩偶](OverField-Server/docs/剧情对照.md#鸟居前与寻找玩偶) · [活动复刻](OverField-Server/docs/活动复刻核对.md) · [活动管理](OverField-Server/docs/活动管理.md) · [祈愿树排期](OverField-Server/docs/祈愿树排期.md) |
 | 生活互动 | 钓鱼、伐木、采矿、采花、捉虫，以及使用灰物塔捕获宠物。鱼种、工具、掉落及进度的核对范围见[生活互动](OverField-Server/docs/生活互动.md)。 |

@@ -62,6 +62,71 @@ def join_after_intro(client):
     return main, scene
 
 
+
+def historical_names(root, resources):
+    """Restore only the verified slot's name, including saves restored after the schema migration."""
+    from local_identity import chosen_name, visible_nickname
+    from utils import db
+
+    root.mkdir()
+    identity = LocalIdentity(root / "identity.sqlite3")
+    labels = ("旧角色甲", "旧角色乙", "旧角色丙", "旧角色丁", "保留A")
+    roles = [identity.create_profile(label) for label in labels]
+    game = LocalGameService(identity, root, resources, port=0)
+    ids = []
+    game.start()
+    try:
+        for profile in roles:
+            sock, _, pid = login(game.port, identity.issue_ticket(*profile))
+            with sock:
+                ids.append(pid)
+    finally:
+        game.stop()
+
+    with closing(sqlite3.connect(root / "game.sqlite")) as saved, saved:
+        saved.executemany("UPDATE players SET player_name=? WHERE player_id=?",
+                          zip(("\u2800", "原有名字", "\u3164", "保留Ａ"), ids[:4]))
+    with identity._write() as auth:
+        for (slot, _), blank in zip(roles[1:4], (" ", "\u2800", "\u3164")):
+            auth.execute("UPDATE profiles SET nickname=?,name_key=? WHERE slot=?", (blank,blank,slot))
+        auth.execute("INSERT INTO realm_named_profiles VALUES(?)", (roles[1][0],))
+
+    results = []
+    for attempt in range(2):
+        game.start()
+        try:
+            if attempt == 0:
+                assert login(game.port, "unissued-name-test-ticket") is None
+                # Both the account reservation and the character write must roll back on a failed login.
+                with game.lock:
+                    for index, supplied, original, saved_name in ((1, "上次读到的名字", " ", "原有名字"),
+                                                                    (2, "\u2800", "\u2800", "\u3164")):
+                        try:
+                            with db.conn:
+                                game._prepare_role(roles[index][0], supplied, (ids[index],))
+                                raise RuntimeError("simulate failed admission")
+                        except RuntimeError as exc:
+                            assert str(exc) == "simulate failed admission"
+                        assert identity.profile_name(roles[index][0]) == original
+                        assert db.get_players_info(ids[index], "player_name")[0] == saved_name
+            for index, profile in enumerate(roles):
+                sock, info, pid = login(game.port, identity.issue_ticket(*profile))
+                with sock:
+                    main, _ = join(sock)
+                    name = info.player_name
+                    assert pid == main.player_id == ids[index]
+                    assert visible_nickname(name) and main.player_name == identity.profile_name(profile[0]) == name
+                if attempt == 0:
+                    results.append(name)
+                else:
+                    assert name == results[index]
+        finally:
+            game.stop()
+    assert results[0] == "旧角色甲" and results[1] == "原有名字" and results[4] == "保留A"
+    assert results[2].startswith("队长") and results[3].startswith("队长")
+    assert len({chosen_name(name)[1] for name in results}) == len(roles)
+
+
 def run(root,res):
     identity=LocalIdentity(root/"identity.sqlite3")
     slot,key=identity.create_profile("私服队长")
@@ -182,6 +247,7 @@ def run(root,res):
                 assert next_msg(c, MsgId.PlayerPingRsp, pb.PlayerPingRsp).client_time_ms == 43
         finally:
             service.stop()
+    historical_names(root / "historical-names", res)
     print("PASS: native private ticket/name/login/main-data at guide 100, plaza 9999, ping, pose, sit, restart; blank fixed, existing name preserved.")
 
 
