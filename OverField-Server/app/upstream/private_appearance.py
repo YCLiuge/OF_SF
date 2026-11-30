@@ -166,8 +166,8 @@ def modify_outfit(session,req,rsp):
     for slot in ("char1","char2","char3"):
         member=getattr(session.scene_player.team,slot)
         if member.char_id==req.char_id:
-            from utils.pb_create import active_outfit,make_SceneCharacterOutfitPreset
-            outfit=make_SceneCharacterOutfitPreset(player,active_outfit(character))
+            from utils.pb_create import make_SceneCharacterOutfitPreset
+            outfit=make_SceneCharacterOutfitPreset(player,character)
             session.commit_callbacks.append((member.outfit_preset.CopyFrom,(outfit,)))
             if slot=="char1" and session.fashion_rider:
                 from private_chairs import refresh_fashion

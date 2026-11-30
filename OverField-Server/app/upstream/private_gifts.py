@@ -108,6 +108,10 @@ def claim(player, shop_id, grid_id, request_id, *, pool=0):
     instant = shop.now()
     key = shop.counter_key(grid,instant)
     bought = shop.count(player,key)
+    battle_pass = next((r for r in res["BattlePass"]["battle_pass"]["datas"] if r.get("shop_i_d")==shop_id),None)
+    limit = grid.get("buy_max_count", -1)
+    if (shop_id == 300 or battle_pass) and limit >= 0 and bought >= limit:
+        return failure(pb.StatusCode_SHOP_GRID_BUY_NUM_LIMIT)
     selected = grid.get("first_buy_shop_pool_i_d",grid["shop_pool_i_d"]) if not bought else grid["shop_pool_i_d"]
     alternatives = [entry for entry in res.index("Shop","pool")[selected]["items"]
                     if entry.get("min_level",1)<=level<=entry.get("max_level",100)]
@@ -134,7 +138,6 @@ def claim(player, shop_id, grid_id, request_id, *, pool=0):
                 totals[reward["item_i_d"]]+=reward.get("item_num",0)
         extra.append((MsgId.ActivityGiftBuyNotice, pb.ActivityGiftBuyNotice(
             status=pb.StatusCode_OK, activity_gift_id=activity["i_d"])))
-    battle_pass = next((r for r in res["BattlePass"]["battle_pass"]["datas"] if r.get("shop_i_d")==shop_id),None)
     if battle_pass:
         owns_pass = db.conn.execute("SELECT 1 FROM player_kv WHERE player_id=? AND ns='private_pass' AND k=?",
                                     (player,str(battle_pass["i_d"]))).fetchone()

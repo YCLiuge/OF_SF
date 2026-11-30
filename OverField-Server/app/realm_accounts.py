@@ -21,7 +21,7 @@ N, R, P = 32768, 8, 1
 SALT_SIZE = 16
 RESUME = re.compile(r"ofr_[A-Za-z0-9_-]{43}\Z", re.ASCII)
 RESUME_TTL = 8 * 3600
-RESUME_GRACE = 120
+RESUME_GRACE = 15 * 60
 # Only a launcher that already consumed a valid password login can obtain this receipt.
 # It cannot authenticate a game connection; the bridge redeems it after channel verification.
 FIRST_LAUNCH_TTL = 3600

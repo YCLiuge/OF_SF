@@ -2,7 +2,7 @@
 from network.msg_id import MsgId
 from private_character_appearance import STARTER, TOOLS
 from private_dungeons import _table, config as dungeon_config
-from private_equipment import load
+from private_equipment import load, selected_tool_instance
 from private_events import _day
 from private_inventory import receive
 import private_shop as shop
@@ -147,7 +147,8 @@ def equipped_type(session):
     actor = session.dungeon_lead if session.dungeon[0] else session.scene_player.team.char1
     if not actor.char_id or actor.is_dead:
         return 0
-    detail = load(session.player_id,actor.gather_weapon,"weapon")
+    instance = selected_tool_instance(session.player_id, actor.char_id)
+    detail = load(session.player_id, instance, "weapon")
     if detail:
         return _table("Weapon","weapon").get(detail.main_item.weapon.weapon_id,{}).get("new_weapon_type",0)
     return 0

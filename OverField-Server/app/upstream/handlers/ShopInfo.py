@@ -11,3 +11,6 @@ class Handler(PacketHandler):
         rsp = pb.ShopInfoRsp()
         rsp.status = shop(session, req, rsp)
         session.send(MsgId.ShopInfoRsp, rsp, packet_id)
+        if rsp.status == pb.StatusCode_OK:
+            from private_offer_mail import describe_once
+            describe_once(session, req.shop_id)

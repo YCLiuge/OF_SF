@@ -889,6 +889,9 @@ class LocalGameService:
                     with db.conn:
                         touch(s.player_id,private_shop.now(),False)
                         self.gomoku.depart(s.player_id)
+                        if not self.closing.is_set():
+                            from private_mp_rooms import disconnected as leave_mp_room
+                            leave_mp_room(s,previous)
                 except sqlite3.Error:
                     _log.exception("Could not save referral logout time")
                 from private_channels import is_public

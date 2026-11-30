@@ -1,6 +1,7 @@
 """Abyss teams, seasonal progress and timed dungeon visits for the national PC build."""
 import time
 
+from network.msg_id import MsgId
 from proto import net_pb2 as pb
 from utils import db
 from utils.pb_create import make_PlayerBriefInfo, make_SceneTeam
@@ -177,15 +178,19 @@ def record_finish(session, data):
     db.conn.execute("""INSERT INTO pc_abyss_scores VALUES(?,?,?,?,?,?,?,?)
         ON CONFLICT(season,mode,player,dungeon) DO UPDATE SET
         elapsed=excluded.elapsed,stars=excluded.stars,first_team=excluded.first_team,second_team=excluded.second_team
-        WHERE excluded.elapsed < pc_abyss_scores.elapsed""",
+        WHERE pc_abyss_scores.elapsed NOT BETWEEN 1 AND 4294967295 OR excluded.elapsed < pc_abyss_scores.elapsed""",
         (season["i_d"],mode,session.player_id,data.dungeon_id,elapsed,stars,first.SerializeToString(),
          second.SerializeToString() if second else None))
 
 
 def season_info(pid, sid, target, *, include_selection=False):
     target.season_id = sid
+    configured = {r["dungeon_i_d"]: r for r in stages(windows()[sid])}
     for mode,did,elapsed,first,second in db.conn.execute("""SELECT mode,dungeon,elapsed,first_team,second_team
-        FROM pc_abyss_scores WHERE season=? AND player=? ORDER BY mode,dungeon""",(sid,pid)):
+        FROM pc_abyss_scores WHERE season=? AND player=? AND elapsed BETWEEN 1 AND 4294967295
+        ORDER BY mode,dungeon""",(sid,pid)):
+        if did not in configured or not permitted(configured[did],mode):
+            continue
         table = target.dungeon_info50 if mode == pb.BONUS_50 else target.dungeon_info0 if mode == pb.BONUS_0 else target.dungeon_info
         result = table[did]
         result.dungeon_id, result.finish_time, result.is_challenge = did,elapsed,mode==pb.CHALLENGE
@@ -195,11 +200,10 @@ def season_info(pid, sid, target, *, include_selection=False):
 
 
     if include_selection:
-        allowed = {row["dungeon_i_d"] for row in stages(windows()[sid])}
         selected = {}
         for did,mode,slot,raw in db.conn.execute(
                 "SELECT dungeon,mode,slot,team FROM pc_abyss_teams WHERE player=? ORDER BY dungeon,mode,slot", (pid,)):
-            if did in allowed:
+            if did in configured and permitted(configured[did],mode):
                 selected.setdefault((did,mode), {})[slot] = raw
         for (did,mode), teams in selected.items():
             table = target.dungeon_info50 if mode == pb.BONUS_50 else target.dungeon_info0 if mode == pb.BONUS_0 else target.dungeon_info
@@ -212,6 +216,34 @@ def season_info(pid, sid, target, *, include_selection=False):
                     team.ParseFromString(teams[slot])
 
 
+def stable_clear_counts(pid, season):
+    # The stock client counts completed ConditionData separately from the stars in AbyssInfo.
+    conditions = _table("Achieve", "achieve")
+    rules = _table("Abyss", "season_achieve")[season["season_achieve"]]["season_achieve_group_info"]
+    goals = {}
+    for rule in rules:
+        goal = conditions[rule["achieve_i_d"]]
+        if goal.get("new_achieve_condition") == 6 and len(goal.get("param", ())) == 1:
+            goals[goal["param"][0]] = goal
+    if not goals:
+        return {}
+    marks = ",".join("?" for _ in goals)
+    counts = {}
+    for did, raw in db.conn.execute(f"SELECT dungeon_id,dungeon_blob FROM dungeons WHERE player_id=? AND dungeon_id IN ({marks})",
+                                    (pid, *goals)):
+        counts[did] = pb.DungeonData.FromString(raw).finish_times
+    scores = db.conn.execute("""SELECT DISTINCT dungeon FROM pc_abyss_scores WHERE player=? AND season=?
+        AND mode IN (?,?,?) AND elapsed BETWEEN 1 AND 4294967295""",
+        (pid,season["i_d"],pb.BONUS_100,pb.BONUS_50,pb.BONUS_0))
+    for did, in scores:
+        counts[did] = max(counts.get(did,0),1)
+    result = {goal["i_d"]: min(counts.get(did,0),goal["count_param"]) for did,goal in goals.items()}
+    for aid, raw in db.conn.execute(f"SELECT achieve_id,achieve_blob FROM achieve WHERE player_id=? AND achieve_id IN ({marks})",
+                                    (pid, *result)):
+        result[aid] = max(result[aid], min(pb.Achieve.FromString(raw).count,conditions[aid]["count_param"]))
+    return result
+
+
 def info(session,req,rsp):
     rsp.abyss_info.player_id = session.player_id
     instant = shop.now()
@@ -220,21 +252,34 @@ def info(session,req,rsp):
             season_info(session.player_id,sid,rsp.abyss_info.season_info[sid],include_selection=True)
             if row.get("start_time"):
                 rsp.in_progress_season_id = sid
+            else:
+                notice = pb.AchieveNotice(status=pb.StatusCode_OK)
+                for aid, count in stable_clear_counts(session.player_id,row).items():
+                    if count:
+                        notice.achieves.add(achieve_id=aid,count=count)
+                if notice.achieves:
+                    session.send(MsgId.AchieveNotice,notice,0)
     return pb.StatusCode_OK
 
 
 def friend_rank(session,req,rsp):
     if req.season_id not in windows():
         return pb.StatusCode_CFG_NOT_FOUND
-    rows = db.conn.execute("""WITH friends AS (
+    # 1.1.12's friend page sums only the regular dungeon_info map, skipping challenge stages.
+    eligible = [r["dungeon_i_d"] for r in stages(windows()[req.season_id]) if not r.get("is_challenge_dungeon")]
+    if not eligible:
+        return pb.StatusCode_OK
+    marks = ",".join("?" for _ in eligible)
+    rows = db.conn.execute(f"""WITH friends AS (
         SELECT ? AS pid UNION SELECT f.friend_id FROM friend f JOIN friend reverse
         ON reverse.player_id=f.friend_id AND reverse.friend_id=f.player_id AND reverse.friend_status=2
         WHERE f.player_id=? AND f.friend_status=2)
         SELECT p.player_id FROM friends JOIN players p ON p.player_id=friends.pid
-        LEFT JOIN pc_abyss_scores s ON s.player=p.player_id AND s.season=? AND s.mode=?
-        WHERE p.player_id=? OR (COALESCE(p.hide_value,0) & ?)=0 GROUP BY p.player_id
+        JOIN pc_abyss_scores s ON s.player=p.player_id AND s.season=? AND s.mode=?
+        WHERE s.elapsed BETWEEN 1 AND 4294967295 AND s.dungeon IN ({marks})
+        AND (p.player_id=? OR (COALESCE(p.hide_value,0) & ?)=0) GROUP BY p.player_id
         ORDER BY COUNT(s.dungeon) DESC,SUM(s.elapsed),p.player_id""",
-        (session.player_id,session.player_id,req.season_id,pb.BONUS_100,session.player_id,pb.HideType_Abyss_Rank_Type))
+        (session.player_id,session.player_id,req.season_id,pb.BONUS_100,*eligible,session.player_id,pb.HideType_Abyss_Rank_Type))
     for (pid,) in rows:
         item = rsp.rank_list.add()
         make_PlayerBriefInfo(pid,item.player_info)
@@ -248,14 +293,15 @@ def realm_rank(session,req,rsp):
     season = windows()[req.season_id]
     if not season.get("start_time"):
         return pb.StatusCode_OK
-    required = sum(bool(e.get("is_challenge_dungeon")) == (req.bonus_type == pb.CHALLENGE)
-                   for e in stages(season))
-    if not required:
+    eligible = [e["dungeon_i_d"] for e in stages(season) if permitted(e,req.bonus_type)]
+    if not eligible:
         return pb.StatusCode_OK
-    rows = db.conn.execute("""SELECT s.player,SUM(s.elapsed) total FROM pc_abyss_scores s
+    marks = ",".join("?" for _ in eligible)
+    rows = db.conn.execute(f"""SELECT s.player,SUM(s.elapsed) total FROM pc_abyss_scores s
         JOIN players p ON p.player_id=s.player WHERE s.season=? AND s.mode=? AND (COALESCE(p.hide_value,0) & ?)=0
+        AND s.elapsed BETWEEN 1 AND 4294967295 AND s.dungeon IN ({marks})
         GROUP BY s.player HAVING COUNT(*)=? ORDER BY total,s.player LIMIT 50""",
-        (req.season_id,req.bonus_type,pb.HideType_Abyss_Rank_Type,required))
+        (req.season_id,req.bonus_type,pb.HideType_Abyss_Rank_Type,*eligible,len(eligible)))
     for pid,total in rows:
         entry = rsp.rank_list.add(season_id=req.season_id,total_time=min(total,0xffffffff))
         make_PlayerBriefInfo(pid,entry.player_info)
@@ -275,12 +321,18 @@ def quest_reward(session,req,rsp):
     # for single-stage achievements, without treating epoch seconds as best lap times.
     kind = condition.get("new_achieve_condition")
     if kind == 6 and len(condition.get("param",()))==1:
-        progress = load(session.player_id,condition["param"][0]).finish_times
+        if not season.get("start_time"):
+            progress = stable_clear_counts(session.player_id,season).get(req.condition_id,0)
+        else:
+            progress = load(session.player_id,condition["param"][0]).finish_times
     elif kind in (58,59,60):
         scores = db.conn.execute("""SELECT mode,dungeon,stars,elapsed FROM pc_abyss_scores
-            WHERE season=? AND player=? AND mode<>?""",(req.season_id,session.player_id,pb.CHALLENGE))
+            WHERE season=? AND player=? AND elapsed BETWEEN 1 AND 4294967295 AND mode<>?""",(req.season_id,session.player_id,pb.CHALLENGE))
+        eligible = {e["dungeon_i_d"] for e in stages(season) if not e.get("is_challenge_dungeon")}
         best_stars, times = {}, {}
         for mode,did,stars,elapsed in scores:
+            if did not in eligible or mode not in (pb.BONUS_100,pb.BONUS_50,pb.BONUS_0):
+                continue
             best_stars[did] = max(stars,best_stars.get(did,0))
             times.setdefault(mode,[]).append(elapsed)
         if kind == 58:
@@ -288,7 +340,7 @@ def quest_reward(session,req,rsp):
         elif kind == 59:
             progress = len(best_stars)
         else:
-            required = sum(not e.get("is_challenge_dungeon") for e in stages(season))
+            required = len(eligible)
             threshold, = condition["param"]
             progress = int(any(len(t)==required and sum(t)<threshold for t in times.values()))
     else:

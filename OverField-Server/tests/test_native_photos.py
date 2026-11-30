@@ -34,6 +34,16 @@ WEBP = base64.b64decode("UklGRiQAAABXRUJQVlA4TBcAAAAvP8EsAAcQ/Y/+BwAU6f9/iuh/6v8
 OK = pb.StatusCode_OK
 
 
+ULTRAWIDE = base64.b64decode(
+    "UklGRlgBAABXRUJQVlA4TEwBAAAv/9NnAQdQvCht/wNCgsT/541E9D/jP//5z3/+85///Oc///nPf/7zn//85z//"
+    "+c9//vOf//znP//5z3/+85///Oc///nPf/7zn//85z//+c9//vOf//znP//5z3/+85///Oc///nPf/7zn//85z//"
+    "+c9//vOf//znP//5z3/+85///Oc///nPf/7zn//85z//+c9//vOf//znP//5z3/+85///Oc///nPf/7zn//85z//"
+    "+c9//vOf//znP//5z3/+85///Oc///nPf/7zn//85z//+c9//vOf//znP//5z3/+85///Oc///nPf/7zn//85z//"
+    "+c9//vOf//znP//5z3/+85///Oc///nPf/7zn//85z//+c9//vOf//znP//5z3/+85///Oc///nPf/7zn//85z//"
+    "+c9//vOf//znP//5z3/+85///Of/Hw=="
+)
+
+
 def concurrent_uploads(first, second, writer):
     both_inspecting = Barrier(3)
     finish_inspection = Event()
@@ -98,6 +108,15 @@ def run(root, resources):
     def set_balance(pid, amt):
         db.set_item_detail(pid,make_item(102,amt,pid).SerializeToString(),102)
     assert dimensions(WEBP) == (320,180)
+    assert dimensions(ULTRAWIDE) == (5120,1440)
+    from remote_realm import clean_game_fields
+    from social_game_fields import SocialGameFields
+    outgoing = SocialGameFields().outgoing
+    req = pb.UploadPhotoShareReq(file=ULTRAWIDE, title="<#66ccff>花园\u200b", tag1="风景\u200b")
+    assert outgoing(req, clean_game_fields) and req.title == "<#66ccff>花园" and req.tag1 == "风景"
+    assert req.file == ULTRAWIDE
+    page = pb.PhotoShareSearchReq(search_type=pb.PhotoSearchType_SEARCH_PAGE, text="花园")
+    assert outgoing(page, clean_game_fields) and page.text == "花园"
     game.start()
     try:
         a,owner,initial = connect(0)
@@ -120,19 +139,33 @@ def run(root, resources):
             assert call(a,"UploadPhotoShare",110,file=WEBP,title=" ").status==pb.StatusCode_BAD_REQ
             bad = call(a,"UploadPhotoShare",12,file=WEBP[:-1],title="坏图")
             assert bad.status==pb.StatusCode_BAD_REQ
-            upload = dict(file=WEBP,title="花园",tag1="风景",camera_param=pb.CameraParameters(camera_version=3))
+            upload = dict(file=ULTRAWIDE,title="＜#66ccff＞花园\u200b",tag1="风景",camera_param=pb.CameraParameters(camera_version=3))
             first = call(a,"UploadPhotoShare",13,**upload)
             assert first.status==OK,first
             code = first.info.code
             assert first.info.camera_param.camera_version==3 and first.info.character_id==101001
             assert 1_500_000_000 < first.info.upload_time < 4_000_000_000
             assert first.info.player_id==owner and code>0
+            assert first.info.title == "<#66ccff>花园" and first.info.badge == 5000
             source = next(c for c in first.info.outfits if c.outfit_id==clothes)
             assert list(source.dye_schemes.colors)==[dye]
             assert call(a,"UploadPhotoShare",13,**upload)==first
             assert call(a,"UploadPhotoShare",14,**upload)==first
             latest = call(b,"PhotoShareSearch",20,search_type=pb.PhotoSearchType_NEW)
             assert latest.status==OK and latest.total_num==1 and latest.photos[0].code==code
+            assert latest.photos[0].title == "<#66ccff>花园"
+            with game.lock, db.conn:
+                blob, = db.conn.execute("SELECT snapshot FROM realm_photos WHERE code=?", (code,)).fetchone()
+                legacy = pb.PhotoDetailInfo.FromString(blob)
+                legacy.ClearField("badge")
+                db.conn.execute("UPDATE realm_photos SET title=?, snapshot=? WHERE code=?",
+                                ("＜#66ccff＞花园", legacy.SerializeToString(), code))
+            detail = call(b, "PhotoShareDetail", 129, code=code).info
+            assert detail.title == "<#66ccff>花园" and detail.badge == 5000
+            from player_photo_fields import photo_caption
+            from private_chat_text import ProtectedChat
+            assert photo_caption("<#66ccff>名</color><sprite=1>",60) == "<#66ccff>名</color>＜sprite=1＞"
+            assert photo_caption("隐<#66ccff>私",60,ProtectedChat("隐私")) is None
             assert latest.today_upload_limit==20 and latest.upload_max_num==10
             assert call(b,"PhotoShareSearch",21,search_type=pb.PhotoSearchType_MY_SHARE).total_num==0
             for sub,text in ((pb.PhotoSearchTextType_UID,str(owner)),(pb.PhotoSearchTextType_CODE,str(code)),
@@ -143,9 +176,9 @@ def run(root, resources):
                 for part in ("","thumb/"):
                     url=path+part+str(code)
                     status,headers,body=http(port,"GET",url)
-                    assert (status,headers["Content-Type"],body)==(200,"image/webp",WEBP)
+                    assert (status,headers["Content-Type"],body)==(200,"image/webp",ULTRAWIDE)
                     head_status, head_headers, head_body = http(port,"HEAD",url)
-                    assert (head_status,head_headers["Content-Length"],head_body)==(200,str(len(WEBP)),b"")
+                    assert (head_status,head_headers["Content-Length"],head_body)==(200,str(len(ULTRAWIDE)),b"")
                 assert http(port,"GET",path+"9999999999")[0]==404
                 assert http(port,"GET",path+"../game.sqlite")[0]==404
                 assert http(port,"GET",url,headers={"Authorization":"example"})[0]==403
@@ -239,7 +272,7 @@ def run(root, resources):
     backup(state,packed)
     restored=root/"restored"
     restore(packed,restored)
-    assert local_photo(restored,event.info.code)==WEBP
+    assert local_photo(restored,event.info.code)==ULTRAWIDE
     print("PASS: seven native photo requests, scoped search, media routes on local/selected realms, color copy, quotas, approval boundaries and backup/restore.")
 
 

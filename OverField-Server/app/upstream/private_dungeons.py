@@ -134,6 +134,13 @@ def enter(session, req, rsp, restart=False):
     if player_level < required_level:
         return pb.StatusCode_DungeonUnlock
     previous = cfg.get("dungeon_i_d")
+    if cfg.get("new_mission_type") == 8:
+        from private_abyss import stage
+        season, _ = stage(did)
+        if not season:
+            return pb.StatusCode_DungeonUnlock
+        if season.get("start_time"):
+            previous = None
     if previous and not load(pid, previous).finish_times:
         return pb.StatusCode_DungeonUnlock
     team = [req.char1, req.char2, req.char3]

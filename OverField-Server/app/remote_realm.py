@@ -11,6 +11,7 @@ from threading import Lock, Thread
 
 from google.protobuf.message import DecodeError
 from local_game_wire import encode, receive
+from native_recovery import load_scene
 from local_identity import PROFILE_KEY, SLOT, TICKET
 from network.msg_id import MsgId
 from proto import net_pb2 as pb
@@ -19,6 +20,7 @@ from ssh_game_channel import SshChannels, port_value, shutdown
 
 REALM="overfield-local-v1"
 TYPES={v:getattr(pb,k) for k,v in vars(MsgId).items() if type(v) is int and hasattr(pb,k)}
+REPLIES={cmd:getattr(MsgId,cls.__name__[:-3]+'Rsp',None) for cmd,cls in TYPES.items() if cls.__name__.endswith('Req')}
 HANDSHAKE={MsgId.VerifyLoginTokenReq,MsgId.VerifyLoginTokenRsp,MsgId.PlayerLoginReq,MsgId.PlayerLoginRsp}
 
 def clean_game_fields(msg):
@@ -171,6 +173,8 @@ class RemotePlayer:
         self.player_id=player_id
         # The realm has accepted this session before the client receives its first reply.
         self.resume_needed=True
+        self.recovery=None
+        self.continued=False
 
     def play(self,client,host):
         stream=self.stream
@@ -190,7 +194,8 @@ class RemotePlayer:
             request=pb.GetArchiveInfoReq.FromString(body)
             reply=self.realm.preference(self.slot,request)
             client.sendall(encode(MsgId.GetArchiveInfoRsp,reply.SerializeToString(),head.packet_id,reads))
-        pb.PlayerLoginReq.FromString(body)
+        request=pb.PlayerLoginReq.FromString(body)
+        history=self.recovery
         del body
         # Build the independent private login. Device, analytics and channel data stay on the client machine.
         stream.sendall(encode(MsgId.PlayerLoginReq,b"",head.packet_id))
@@ -201,36 +206,64 @@ class RemotePlayer:
         if login.status!=pb.StatusCode_OK:
             raise ValueError("Remote private player login rejected")
         login.DiscardUnknownFields()
+        restored_main=None
+        snapshot=()
+        sequence=reads+1
+        replay=()
+        recovery_floor=0
+        if request.is_reconnect:
+            login.is_reconnect=True
+            recovered=history.resume(request,login.scene_id,login.channel_id) if self.continued and not reads else None
+            if recovered is None:
+                client.sendall(encode(h.msg_id,login.SerializeToString(),h.packet_id))
+                return
+            restored_main,snapshot=load_scene(stream,self.player_id,login.scene_id,login.channel_id)
+            login.client_seq_id,login.server_seq_id,replay=recovered
+            recovery_floor=login.client_seq_id
+            login.reconnect_success=True
+            sequence=login.server_seq_id+1
+        elif history is not None and self.continued:
+            history.restart()
         client.sendall(encode(h.msg_id,login.SerializeToString(),h.packet_id))
+        for frame in replay:
+            client.sendall(frame)
         client.settimeout(120)
         stream.settimeout(120)
         social=SocialGameFields()
         write_lock=Lock()
-        sequence=reads+1
         def send_client(msg_id,body,packet_id):
             nonlocal sequence
             with write_lock:
                 serial=0 if msg_id in (1002,1004,1006,1008) else sequence
                 if serial:sequence=1 if sequence==0xffffffff else sequence+1
-                client.sendall(encode(msg_id,body,packet_id,serial))
+                frame=encode(msg_id,body,packet_id,serial)
+                if history is not None:history.remember(serial,frame)
+                client.sendall(frame)
+        def deliver(h,b):
+            cls=TYPES.get(h.msg_id)
+            if cls is None or h.msg_id in HANDSHAKE or not cls.__name__.endswith(("Rsp","Notice")):
+                raise ValueError("Unexpected private game reply")
+            msg=cls.FromString(b)
+            msg.DiscardUnknownFields()
+            social.observe(msg)
+            if history is not None:
+                history.confirmed(h)
+                if h.msg_id==MsgId.SceneDataNotice:history.entered(msg.data)
+            send_client(h.msg_id,msg.SerializeToString(),h.packet_id)
+        for h,b in snapshot:
+            deliver(h,b)
         def publish():
             try:
                 while not host.closing.is_set():
                     h,b=receive(stream)
-                    cls=TYPES.get(h.msg_id)
-                    if cls is None or h.msg_id in HANDSHAKE or not cls.__name__.endswith(("Rsp","Notice")):
-                        break
-                    msg=cls.FromString(b)
-                    msg.DiscardUnknownFields()
-                    social.observe(msg)
-                    send_client(h.msg_id,msg.SerializeToString(),h.packet_id)
+                    deliver(h,b)
             except (OSError,EOFError,ValueError,DecodeError):
                 pass
             finally:
                 shutdown(client)
         thread=Thread(target=publish,daemon=True,name="private-remote-events")
         thread.start()
-        main_requested=False
+        main_requested=restored_main is not None
         try:
             while not host.closing.is_set():
                 head,body=receive(client)
@@ -239,6 +272,14 @@ class RemotePlayer:
                 if head.msg_id in HANDSHAKE or cls is None or not cls.__name__.endswith("Req"):
                     raise ValueError("Unsupported remote gameplay request")
                 msg=cls.FromString(body)
+                if recovery_floor and 0 < head.seq_id <= recovery_floor:
+                    raise ValueError('Request already confirmed before reconnect')
+                if history is not None:
+                    history.received(head)
+                if head.msg_id==MsgId.PlayerMainDataReq and restored_main is not None:
+                    send_client(MsgId.PlayerMainDataRsp,restored_main.SerializeToString(),head.packet_id)
+                    restored_main=None
+                    continue
                 if head.msg_id not in host.handlers:
                     pair=host.failure_replies.get(head.msg_id)
                     if not main_requested or not pair:
@@ -259,6 +300,7 @@ class RemotePlayer:
                     continue
                 if head.msg_id==MsgId.PlayerOfflineReq:
                     self.resume_needed=False
+                if history is not None:history.forwarding(head,REPLIES.get(head.msg_id))
                 stream.sendall(encode(head.msg_id,msg.SerializeToString(),head.packet_id))
         finally:
             shutdown(stream)

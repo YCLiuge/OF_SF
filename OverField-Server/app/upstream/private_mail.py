@@ -138,6 +138,9 @@ def pets_in_mail(mails):
 
 
 def claim(pid, mails, rsp):
+    import private_offer_mail
+    offers = private_offer_mail.selections(pid, mails)
+    gift_notices = []
     receipt = pb.ShopBuyRsp()
     pack = pb.PackNotice(status=pb.StatusCode_OK)
     if not db.conn.in_transaction:
@@ -149,10 +152,23 @@ def claim(pid, mails, rsp):
             rsp.status = pb.StatusCode_PET_GRID_FULL
             return []
         for mail in mails:
-            for item in mail.items:
-                templates(pid, item.item_id, item.num, receipt, pack)
-            for detail in mail.reward:
-                attachment(pid, detail, receipt, pack)
+            if mail.mail_id in offers and mail.sender == private_offer_mail.SENDER:
+                status, grant, inventory, extra = private_offer_mail.settle(pid, mail, offers[mail.mail_id])
+                if status == pb.StatusCode_OK:
+                    receipt.items.extend(grant.items)
+                    pack.items.extend(inventory.items)
+                    gift_notices.extend(extra)
+                elif status in (pb.StatusCode_SHOP_GRID_BUY_NUM_LIMIT, pb.StatusCode_Activity_Close, pb.StatusCode_MAIL_NO_REWARD):
+                    # A different entry point may have exhausted this offer, or its season may have ended.
+                    if rsp.operate_type == CLAIM:
+                        rsp.status = status
+                else:
+                    raise UnsupportedGoods
+            else:
+                for item in mail.items:
+                    templates(pid, item.item_id, item.num, receipt, pack)
+                for detail in mail.reward:
+                    attachment(pid, detail, receipt, pack)
             mail.mail_state = pb.MailState_CLAIMED
             save(pid, mail, rsp)
         rsp.claim_result.extend(receipt.items)
@@ -172,7 +188,7 @@ def claim(pid, mails, rsp):
     notices = [(MsgId.PackNotice, pack)] if pack.items else []
     if level is not None:
         notices.append((MsgId.PlayerLevelExpNotice, level))
-    return notices
+    return notices + gift_notices
 
 
 def operate(session, req, packet_id):

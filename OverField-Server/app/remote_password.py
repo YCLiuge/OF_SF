@@ -6,11 +6,12 @@ import os
 import re
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Callable
 
 from local_identity import SLOT,TICKET
 from realm_accounts import FIRST_LAUNCH_TTL,PENDING
+from native_recovery import NativeRecovery
 from remote_realm import RemoteRealm,REALM
 from ssh_game_channel import SshChannels,port_value
 
@@ -21,6 +22,8 @@ class RemoteLogin:
     ticket:str
     on_disconnect:Callable[[],None] | None=None
     resume_token:str | None=None
+    recovery:NativeRecovery = field(default_factory=NativeRecovery, compare=False, repr=False)
+    continued:bool = False
 
 
 @dataclass(frozen=True)
@@ -99,7 +102,8 @@ class RemotePassword:
             if delay:
                 time.sleep(delay)
             try:
-                return self._exchange(login.slot,{"resume":login.resume_token})
+                renewed=self._exchange(login.slot,{"resume":login.resume_token})
+                return replace(renewed,recovery=login.recovery,continued=True)
             except SessionStillClosing:
                 continue
             except http.client.HTTPException as failure:
@@ -141,6 +145,8 @@ class RemotePassword:
         # Each authenticated slot gets its own archive namespace and gameplay session.
         realm=RemoteRealm(self.identity,{"slot":login.slot,"profile_key":None},self.channels,self.http_port,self.game_port,None,False)
         with realm.connect(login.slot,account_ticket=login.ticket) as player:
+            player.recovery=login.recovery
+            player.continued=login.continued
             try:
                 yield player
             finally:

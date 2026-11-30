@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from local_game_service import LocalGameService, MsgId, pb
 from local_identity import LocalIdentity
+from local_game_wire import encode
 from private_crafts import base
 from private_shop import balance
 from test_game_realm import join, login, next_msg
@@ -63,8 +64,17 @@ def run(root, resources):
                 assert learn(a, 3, 34300).status == pb.StatusCode_ITEM_NOT_ENOUGH
                 assert not listing(a, 3) and funds(owner, 101) == 999
                 seed(owner, {101:6000})
+                gold_left = 6000
                 for kind, skill in skills.items():
-                    started = learn(a, kind, skill)
+                    request = pb.LifeSkillLevelUpReq(life_type=kind, skill_id=skill)
+                    a.sendall(encode(MsgId.LifeSkillLevelUpReq, request.SerializeToString(), 99))
+                    inventory = next_msg(a, MsgId.PackNotice, pb.PackNotice)
+                    started = next_msg(a, MsgId.LifeSkillLevelUpRsp, pb.LifeSkillLevelUpRsp)
+                    gold_left -= 1000
+                    for items in (inventory.items, started.items):
+                        gold, = (row.main_item.base_item for row in items if row.main_item.item_id == 101)
+                        assert (gold.item_id, gold.num) == (101, gold_left)
+                    assert funds(owner, 101) == gold_left
                     assert started.status == ok and started.life_skills.life_type == kind
                     assert learn(a, kind, skill) == started
                     assert listing(a, kind) == {skill:(0, epoch)}
@@ -105,7 +115,7 @@ def run(root, resources):
             a, again = connect(0)
             b, second = connect(1)
             with a, b:
-                assert (again,second) == (owner,other)
+                assert (again,second) == (owner,other) and funds(owner, 101) == 0
                 assert listing(b,3) == {34300:(10,0)}
                 assert learn(b,3,34300).status == pb.StatusCode_LifeSkillMaxLv
                 assert quota(b,owner)==27
@@ -123,6 +133,22 @@ def run(root, resources):
                 assert quota(a,other)==13 and quota(b,owner)==27
                 assert call(a,"DoLikes",180).left_like_nums==12
                 assert learn(a,3,34300,packet=135,fast=True).status==pb.StatusCode_SkillAlreadyStudy
+                # The profession's own level-up uses a distinct request from skill training.
+                with game.lock, db.conn:
+                    cooking = base(owner, pb.LIFE_TYPE_Cooking)
+                    cooking.proficiency_value = 30000
+                    db.set_life(owner, pb.LIFE_TYPE_Cooking, cooking.SerializeToString())
+                seed(owner, {101:999})
+                assert call(a, "LifeLeveUp", 141, life_type=pb.LIFE_TYPE_Cooking).status == pb.StatusCode_ITEM_NOT_ENOUGH
+                seed(owner, {101:3000})
+                upgraded = call(a, "LifeLeveUp", 142, life_type=pb.LIFE_TYPE_Cooking)
+                assert upgraded.status == ok and upgraded.life_base_info.level == 2
+                assert call(a, "LifeLeveUp", 142, life_type=pb.LIFE_TYPE_Cooking) == upgraded
+                assert funds(owner, 101) == 2000
+                second_level = call(a, "LifeLeveUp", 143, life_type=pb.LIFE_TYPE_Cooking)
+                assert second_level.status == ok and second_level.life_base_info.level == 3
+                assert funds(owner, 101) == 0
+                assert call(a, "LifeLeveUp", 144, life_type=pb.LIFE_TYPE_Gathering).status == pb.StatusCode_LifeMaxLv
     finally:
         game.stop()
     print("PASS native six life-skill timers, same-type exclusivity, configured costs, speed-up rounding, due notice, legacy saves, restart and garden quota.")

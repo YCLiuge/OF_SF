@@ -264,10 +264,15 @@ def claim(session, req, rsp):
 
 def level_up(session, req, rsp):
     kind, player = req.life_type, session.player_id
-    if kind not in GROUP:
-        return pb.StatusCode_MODULE_CLOSE
+    if kind == pb.LIFE_TYPE_Cooking:
+        levels = res.index("Cooking", "cook_level")
+    elif kind == pb.LIFE_TYPE_Gathering:
+        levels = res.index("LifeGather", "life_gather")
+    elif kind in GROUP:
+        levels = rows(kind, "level")
+    else:
+        return pb.StatusCode_BAD_REQ
     life = base(player, kind)
-    levels = rows(kind, "level")
     if not life or life.level not in levels:
         return pb.StatusCode_CFG_NOT_FOUND
     rsp.life_base_info.CopyFrom(life)

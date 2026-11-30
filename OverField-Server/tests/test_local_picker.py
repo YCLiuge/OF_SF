@@ -15,6 +15,7 @@ from game_dispatch import GameDispatch
 from local_picker import LABEL, LocalPicker
 from native_account_seats import NativeAccountSeats
 from remote_password import RemoteLogin
+from realm_accounts import RESUME_GRACE
 from ssh_game_channel import valid_target
 from test_game_dispatch import http, listening
 
@@ -60,12 +61,16 @@ class EditorTests(TestCase):
                 with self.assertRaises(ValueError):seats.claim(None)
             self.assertFalse(calls)
             owner[:]=[21,73]
+            clock.return_value=100+10*60
             renewed=seats.claim(None)
             self.assertEqual(renewed.ticket,"ticket-2")
             self.assertEqual(calls,[first])
             with self.assertRaises(ValueError):seats.claim(None)
+            # An old close callback must not reopen a newer session with the same process.
+            grant.on_disconnect()
+            with self.assertRaises(ValueError):seats.claim(None)
             renewed.on_disconnect()
-            clock.return_value=221
+            clock.return_value+=RESUME_GRACE
             with self.assertRaises(ValueError):seats.claim(None)
             self.assertEqual(calls,[first])
 

@@ -69,8 +69,9 @@ def make_ScenePlayer(session):
 
 
 def fill_scene_equipment(player_id, character, scene_character):
-    from private_equipment import load
+    from private_equipment import load, scene_gather_template
     from private_equipment_presets import preset_at, slots
+    scene_character.gather_weapon = scene_gather_template(player_id, character.gather_weapon)
     for field in ("weapon_id", "weapon_star", "inscription_id", "inscription_lv", "armors", "posters"):
         scene_character.ClearField(field)
     preset = preset_at(character, character.in_use_equipment_preset_index)
@@ -105,7 +106,7 @@ def make_SceneTeam(player_id, char_ids, team=None, *, life_scope=(0,0)):
         chr.ParseFromString(db.get_characters(player_id, char_ids[0])[0])
         make_SceneCharacterOutfitPreset(
             player_id,
-            active_outfit(chr),
+            chr,
             char1.outfit_preset,
         )
 
@@ -114,7 +115,6 @@ def make_SceneTeam(player_id, char_ids, team=None, *, life_scope=(0,0)):
         char1.char_star = chr.star
         char1.char_break_lv = chr.max_level
         fill_scene_equipment(player_id, chr, char1)
-        char1.gather_weapon = chr.gather_weapon  # 设置采集武器
 
         # char1.pos.CopyFrom(Vector3())
         # char1.rot.CopyFrom(Vector3())
@@ -129,7 +129,7 @@ def make_SceneTeam(player_id, char_ids, team=None, *, life_scope=(0,0)):
         chr.ParseFromString(db.get_characters(player_id, char_ids[1])[0])
         make_SceneCharacterOutfitPreset(
             player_id,
-            active_outfit(chr),
+            chr,
             char2.outfit_preset,
         )
 
@@ -139,7 +139,6 @@ def make_SceneTeam(player_id, char_ids, team=None, *, life_scope=(0,0)):
         char2.char_break_lv = chr.max_level
         # 从equipment_presets中获取武器ID
         fill_scene_equipment(player_id, chr, char2)
-        char2.gather_weapon = chr.gather_weapon  # 设置采集武器
 
         char2.pos.x = 2394
         char2.pos.y = 908
@@ -152,7 +151,7 @@ def make_SceneTeam(player_id, char_ids, team=None, *, life_scope=(0,0)):
         chr.ParseFromString(db.get_characters(player_id, char_ids[2])[0])
         make_SceneCharacterOutfitPreset(
             player_id,
-            active_outfit(chr),
+            chr,
             char3.outfit_preset,
         )
 
@@ -162,7 +161,6 @@ def make_SceneTeam(player_id, char_ids, team=None, *, life_scope=(0,0)):
         char3.char_break_lv = chr.max_level
         # 从equipment_presets中获取武器ID
         fill_scene_equipment(player_id, chr, char3)
-        char3.gather_weapon = chr.gather_weapon  # 设置采集武器
 
         char3.pos.x = 2394
         char3.pos.y = 908
@@ -179,14 +177,21 @@ def active_outfit(character):
     return character.outfit_presets[idx if idx<len(character.outfit_presets) else 0]
 
 
-def make_SceneCharacterOutfitPreset(player_id, outfit, sc=None):
+def make_SceneCharacterOutfitPreset(player_id, character, sc=None):
     from private_appearance import WEAR_SLOTS
     if sc is None:
         sc=SceneCharacterOutfitPreset()
     sc.Clear()
+    outfit=active_outfit(character)
     if outfit is None:
         return sc
     sc.hide_info.CopyFrom(outfit.outfit_hide_info)
+    # An equipped character's issued hair and clothes can predate its fashion inventory rows.
+    defaults=res.index("Character","character").get(character.character_id,{})
+    if outfit.hair and outfit.hair==defaults.get("hair_i_d"):
+        sc.hair=outfit.hair
+    if outfit.clothes and outfit.clothes==defaults.get("cloth_i_d"):
+        sc.clothes=outfit.clothes
     for slot in WEAR_SLOTS:
         key=getattr(outfit,slot)
         if not key:
