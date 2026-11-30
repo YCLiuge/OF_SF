@@ -1,0 +1,970 @@
+{
+  "label": "same release worker setting choice",
+  "package_sha256": "5d6a2f706e6d0fdf59b42e449f5320377d9485722925870d428fc0affd6ecd84",
+  "tool_sha256": "3fbec26f0d885de1e3589f3f8da0adcf1d50e543f52f43541c5f8923691f01b2",
+  "mix": {
+    "clients": 8,
+    "items_per_kind": 1300,
+    "short_page_percent": 80,
+    "large_width": 256
+  },
+  "windows_loopback": true,
+  "results": {
+    "equal_rate": {
+      "host": {
+        "platform": "Windows-11-10.0.22631-SP0",
+        "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel",
+        "logical_cpus": 20,
+        "python": "3.13.9 (tags/v3.13.9:8183fa5, Oct 14 2025, 14:09:13) [MSC v.1944 64 bit (AMD64)]",
+        "sqlite": "3.50.4"
+      },
+      "parameters": {
+        "server": [
+          "r13.5-perf isolated tree"
+        ],
+        "assets": "r13.5-perf isolated tree",
+        "workers": [
+          0,
+          2,
+          4
+        ],
+        "widths": [
+          256
+        ],
+        "short_page_percent": 80,
+        "scenarios": [
+          "mixed"
+        ],
+        "clients": 8,
+        "items_per_kind": 1300,
+        "seed": 0,
+        "steps": 500,
+        "rounds": 3,
+        "rate": 1000.0,
+        "seconds": 4.0,
+        "diagnostics": false,
+        "output": "temporary output\\equal_rate.json"
+      },
+      "server_sha256": {
+        "r13.5-perf isolated tree": {
+          "app/local_game_service.py": "5b32e970866789e6711f8dbc536d7fe97a2b13be6d6cd3fcf3e776a238a7d607",
+          "app/inventory_read_workers.py": "96b1c514b8518533e0f1daea29ad4c74f4cb45ed78e4d5bd8cc89b466d3f9f9b",
+          "app/upstream/utils/inventory_index.py": "86141bf8d4778f8b4ba70705b9939d6964ce970503faae5a9b614e8c75595e09"
+        }
+      },
+      "runs": [
+        {
+          "round": 1,
+          "server": "r13.5-perf isolated tree",
+          "workers": 0,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "1e7421e0057baf116797756c381cf0b2028ab1888e170d72b80aeba4e7fdfff8"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 3999.563,
+              "ops_s": 1000.11,
+              "rtt_ms": {
+                "page": {
+                  "count": 2500,
+                  "p50": 0.6042,
+                  "p95": 1.3999,
+                  "p99": 1.9609
+                },
+                "gear_write": {
+                  "count": 500,
+                  "p50": 0.6421,
+                  "p95": 1.1062,
+                  "p99": 2.2502
+                },
+                "move": {
+                  "count": 1000,
+                  "p50": 0.2979,
+                  "p95": 0.792,
+                  "p99": 1.3074
+                }
+              },
+              "expected_sha256": "ae7a20c0e6ecda88e6e702259db5acc6eb4ed48fe10bb6d30fb7172b57247962",
+              "checked_movement_deliveries": 8000,
+              "scheduled_send_lateness_ms": {
+                "count": 4000,
+                "p50": 0.296,
+                "p95": 0.5678,
+                "p99": 0.6237
+              }
+            }
+          }
+        },
+        {
+          "round": 1,
+          "server": "r13.5-perf isolated tree",
+          "workers": 2,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "1e7421e0057baf116797756c381cf0b2028ab1888e170d72b80aeba4e7fdfff8"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 3999.633,
+              "ops_s": 1000.09,
+              "rtt_ms": {
+                "page": {
+                  "count": 2500,
+                  "p50": 0.6292,
+                  "p95": 1.7771,
+                  "p99": 3.2056
+                },
+                "gear_write": {
+                  "count": 500,
+                  "p50": 0.6973,
+                  "p95": 1.1947,
+                  "p99": 2.5923
+                },
+                "move": {
+                  "count": 1000,
+                  "p50": 0.3089,
+                  "p95": 1.0939,
+                  "p99": 1.7659
+                }
+              },
+              "expected_sha256": "ae7a20c0e6ecda88e6e702259db5acc6eb4ed48fe10bb6d30fb7172b57247962",
+              "checked_movement_deliveries": 8000,
+              "scheduled_send_lateness_ms": {
+                "count": 4000,
+                "p50": 0.3062,
+                "p95": 0.549,
+                "p99": 0.6238
+              }
+            }
+          }
+        },
+        {
+          "round": 1,
+          "server": "r13.5-perf isolated tree",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "1e7421e0057baf116797756c381cf0b2028ab1888e170d72b80aeba4e7fdfff8"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 3999.685,
+              "ops_s": 1000.08,
+              "rtt_ms": {
+                "page": {
+                  "count": 2500,
+                  "p50": 0.6103,
+                  "p95": 1.5931,
+                  "p99": 2.3643
+                },
+                "gear_write": {
+                  "count": 500,
+                  "p50": 0.6647,
+                  "p95": 1.0638,
+                  "p99": 2.676
+                },
+                "move": {
+                  "count": 1000,
+                  "p50": 0.2985,
+                  "p95": 0.8326,
+                  "p99": 1.3638
+                }
+              },
+              "expected_sha256": "ae7a20c0e6ecda88e6e702259db5acc6eb4ed48fe10bb6d30fb7172b57247962",
+              "checked_movement_deliveries": 8000,
+              "scheduled_send_lateness_ms": {
+                "count": 4000,
+                "p50": 0.3159,
+                "p95": 0.565,
+                "p99": 0.6648
+              }
+            }
+          }
+        },
+        {
+          "round": 2,
+          "server": "r13.5-perf isolated tree",
+          "workers": 2,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "1e7421e0057baf116797756c381cf0b2028ab1888e170d72b80aeba4e7fdfff8"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 3999.863,
+              "ops_s": 1000.03,
+              "rtt_ms": {
+                "page": {
+                  "count": 2500,
+                  "p50": 0.6104,
+                  "p95": 1.5595,
+                  "p99": 2.2497
+                },
+                "gear_write": {
+                  "count": 500,
+                  "p50": 0.6636,
+                  "p95": 1.0168,
+                  "p99": 2.3491
+                },
+                "move": {
+                  "count": 1000,
+                  "p50": 0.2972,
+                  "p95": 0.8287,
+                  "p99": 1.4745
+                }
+              },
+              "expected_sha256": "ae7a20c0e6ecda88e6e702259db5acc6eb4ed48fe10bb6d30fb7172b57247962",
+              "checked_movement_deliveries": 8000,
+              "scheduled_send_lateness_ms": {
+                "count": 4000,
+                "p50": 0.3306,
+                "p95": 0.5703,
+                "p99": 0.6316
+              }
+            }
+          }
+        },
+        {
+          "round": 2,
+          "server": "r13.5-perf isolated tree",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "1e7421e0057baf116797756c381cf0b2028ab1888e170d72b80aeba4e7fdfff8"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 3999.47,
+              "ops_s": 1000.13,
+              "rtt_ms": {
+                "page": {
+                  "count": 2500,
+                  "p50": 0.6058,
+                  "p95": 1.4953,
+                  "p99": 2.0285
+                },
+                "gear_write": {
+                  "count": 500,
+                  "p50": 0.6422,
+                  "p95": 0.9461,
+                  "p99": 1.9272
+                },
+                "move": {
+                  "count": 1000,
+                  "p50": 0.2907,
+                  "p95": 0.7471,
+                  "p99": 1.4107
+                }
+              },
+              "expected_sha256": "ae7a20c0e6ecda88e6e702259db5acc6eb4ed48fe10bb6d30fb7172b57247962",
+              "checked_movement_deliveries": 8000,
+              "scheduled_send_lateness_ms": {
+                "count": 4000,
+                "p50": 0.2982,
+                "p95": 0.5645,
+                "p99": 0.6299
+              }
+            }
+          }
+        },
+        {
+          "round": 2,
+          "server": "r13.5-perf isolated tree",
+          "workers": 0,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "1e7421e0057baf116797756c381cf0b2028ab1888e170d72b80aeba4e7fdfff8"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 3999.3,
+              "ops_s": 1000.17,
+              "rtt_ms": {
+                "page": {
+                  "count": 2500,
+                  "p50": 0.6036,
+                  "p95": 1.388,
+                  "p99": 1.8767
+                },
+                "gear_write": {
+                  "count": 500,
+                  "p50": 0.6514,
+                  "p95": 1.0479,
+                  "p99": 3.0014
+                },
+                "move": {
+                  "count": 1000,
+                  "p50": 0.2956,
+                  "p95": 0.7785,
+                  "p99": 1.6479
+                }
+              },
+              "expected_sha256": "ae7a20c0e6ecda88e6e702259db5acc6eb4ed48fe10bb6d30fb7172b57247962",
+              "checked_movement_deliveries": 8000,
+              "scheduled_send_lateness_ms": {
+                "count": 4000,
+                "p50": 0.3112,
+                "p95": 0.5551,
+                "p99": 0.6318
+              }
+            }
+          }
+        },
+        {
+          "round": 3,
+          "server": "r13.5-perf isolated tree",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "1e7421e0057baf116797756c381cf0b2028ab1888e170d72b80aeba4e7fdfff8"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 3999.343,
+              "ops_s": 1000.16,
+              "rtt_ms": {
+                "page": {
+                  "count": 2500,
+                  "p50": 0.6206,
+                  "p95": 1.6781,
+                  "p99": 3.0391
+                },
+                "gear_write": {
+                  "count": 500,
+                  "p50": 0.6605,
+                  "p95": 1.1384,
+                  "p99": 3.1395
+                },
+                "move": {
+                  "count": 1000,
+                  "p50": 0.3016,
+                  "p95": 0.8934,
+                  "p99": 1.6392
+                }
+              },
+              "expected_sha256": "ae7a20c0e6ecda88e6e702259db5acc6eb4ed48fe10bb6d30fb7172b57247962",
+              "checked_movement_deliveries": 8000,
+              "scheduled_send_lateness_ms": {
+                "count": 4000,
+                "p50": 0.3014,
+                "p95": 0.5621,
+                "p99": 0.6813
+              }
+            }
+          }
+        },
+        {
+          "round": 3,
+          "server": "r13.5-perf isolated tree",
+          "workers": 0,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "1e7421e0057baf116797756c381cf0b2028ab1888e170d72b80aeba4e7fdfff8"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 3999.787,
+              "ops_s": 1000.05,
+              "rtt_ms": {
+                "page": {
+                  "count": 2500,
+                  "p50": 0.6082,
+                  "p95": 1.3958,
+                  "p99": 2.0271
+                },
+                "gear_write": {
+                  "count": 500,
+                  "p50": 0.6662,
+                  "p95": 1.238,
+                  "p99": 2.4913
+                },
+                "move": {
+                  "count": 1000,
+                  "p50": 0.3003,
+                  "p95": 0.7784,
+                  "p99": 1.2519
+                }
+              },
+              "expected_sha256": "ae7a20c0e6ecda88e6e702259db5acc6eb4ed48fe10bb6d30fb7172b57247962",
+              "checked_movement_deliveries": 8000,
+              "scheduled_send_lateness_ms": {
+                "count": 4000,
+                "p50": 0.3004,
+                "p95": 0.5611,
+                "p99": 0.6194
+              }
+            }
+          }
+        },
+        {
+          "round": 3,
+          "server": "r13.5-perf isolated tree",
+          "workers": 2,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "1e7421e0057baf116797756c381cf0b2028ab1888e170d72b80aeba4e7fdfff8"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 3999.283,
+              "ops_s": 1000.18,
+              "rtt_ms": {
+                "page": {
+                  "count": 2500,
+                  "p50": 0.6141,
+                  "p95": 1.6209,
+                  "p99": 2.5062
+                },
+                "gear_write": {
+                  "count": 500,
+                  "p50": 0.6736,
+                  "p95": 1.0512,
+                  "p99": 2.4164
+                },
+                "move": {
+                  "count": 1000,
+                  "p50": 0.2938,
+                  "p95": 0.8068,
+                  "p99": 1.3776
+                }
+              },
+              "expected_sha256": "ae7a20c0e6ecda88e6e702259db5acc6eb4ed48fe10bb6d30fb7172b57247962",
+              "checked_movement_deliveries": 8000,
+              "scheduled_send_lateness_ms": {
+                "count": 4000,
+                "p50": 0.317,
+                "p95": 0.5569,
+                "p99": 0.6231
+              }
+            }
+          }
+        }
+      ],
+      "medians": [
+        {
+          "server": "r13.5-perf isolated tree",
+          "workers": 0,
+          "stages": {
+            "mixed256": {
+              "ops_s": 1000.11,
+              "rtt_ms": {
+                "page": {
+                  "p95": 1.3958,
+                  "p99": 1.9609
+                },
+                "gear_write": {
+                  "p95": 1.1062,
+                  "p99": 2.4913
+                },
+                "move": {
+                  "p95": 0.7785,
+                  "p99": 1.3074
+                }
+              }
+            }
+          }
+        },
+        {
+          "server": "r13.5-perf isolated tree",
+          "workers": 2,
+          "stages": {
+            "mixed256": {
+              "ops_s": 1000.09,
+              "rtt_ms": {
+                "page": {
+                  "p95": 1.6209,
+                  "p99": 2.5062
+                },
+                "gear_write": {
+                  "p95": 1.0512,
+                  "p99": 2.4164
+                },
+                "move": {
+                  "p95": 0.8287,
+                  "p99": 1.4745
+                }
+              }
+            }
+          }
+        },
+        {
+          "server": "r13.5-perf isolated tree",
+          "workers": 4,
+          "stages": {
+            "mixed256": {
+              "ops_s": 1000.13,
+              "rtt_ms": {
+                "page": {
+                  "p95": 1.5931,
+                  "p99": 2.3643
+                },
+                "gear_write": {
+                  "p95": 1.0638,
+                  "p99": 2.676
+                },
+                "move": {
+                  "p95": 0.8326,
+                  "p99": 1.4107
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "saturated": {
+      "host": {
+        "platform": "Windows-11-10.0.22631-SP0",
+        "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel",
+        "logical_cpus": 20,
+        "python": "3.13.9 (tags/v3.13.9:8183fa5, Oct 14 2025, 14:09:13) [MSC v.1944 64 bit (AMD64)]",
+        "sqlite": "3.50.4"
+      },
+      "parameters": {
+        "server": [
+          "r13.5-perf isolated tree"
+        ],
+        "assets": "r13.5-perf isolated tree",
+        "workers": [
+          0,
+          2,
+          4
+        ],
+        "widths": [
+          256
+        ],
+        "short_page_percent": 80,
+        "scenarios": [
+          "mixed"
+        ],
+        "clients": 8,
+        "items_per_kind": 1300,
+        "seed": 0,
+        "steps": 320,
+        "rounds": 3,
+        "rate": 0,
+        "seconds": null,
+        "diagnostics": false,
+        "output": "temporary output\\saturated.json"
+      },
+      "server_sha256": {
+        "r13.5-perf isolated tree": {
+          "app/local_game_service.py": "5b32e970866789e6711f8dbc536d7fe97a2b13be6d6cd3fcf3e776a238a7d607",
+          "app/inventory_read_workers.py": "96b1c514b8518533e0f1daea29ad4c74f4cb45ed78e4d5bd8cc89b466d3f9f9b",
+          "app/upstream/utils/inventory_index.py": "86141bf8d4778f8b4ba70705b9939d6964ce970503faae5a9b614e8c75595e09"
+        }
+      },
+      "runs": [
+        {
+          "round": 1,
+          "server": "r13.5-perf isolated tree",
+          "workers": 0,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "2cbf7e477cb46ab684a99962bdac2cdd2d38d719f8126deecbd7cc06ddee8792"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 1036.322,
+              "ops_s": 2470.28,
+              "rtt_ms": {
+                "page": {
+                  "count": 1600,
+                  "p50": 3.1305,
+                  "p95": 4.4929,
+                  "p99": 5.2169
+                },
+                "gear_write": {
+                  "count": 320,
+                  "p50": 2.9473,
+                  "p95": 4.1497,
+                  "p99": 5.425
+                },
+                "move": {
+                  "count": 640,
+                  "p50": 0.8186,
+                  "p95": 1.4994,
+                  "p99": 2.1209
+                }
+              },
+              "expected_sha256": "90ac555bae7cdbb01e6f8ea479e6f43df4bb66c91884a666643467f00e07ddfd",
+              "checked_movement_deliveries": 5120
+            }
+          }
+        },
+        {
+          "round": 1,
+          "server": "r13.5-perf isolated tree",
+          "workers": 2,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "2cbf7e477cb46ab684a99962bdac2cdd2d38d719f8126deecbd7cc06ddee8792"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 1012.292,
+              "ops_s": 2528.92,
+              "rtt_ms": {
+                "page": {
+                  "count": 1600,
+                  "p50": 3.0773,
+                  "p95": 4.4103,
+                  "p99": 5.3088
+                },
+                "gear_write": {
+                  "count": 320,
+                  "p50": 2.9066,
+                  "p95": 4.136,
+                  "p99": 4.9634
+                },
+                "move": {
+                  "count": 640,
+                  "p50": 0.8461,
+                  "p95": 1.6928,
+                  "p99": 2.2963
+                }
+              },
+              "expected_sha256": "90ac555bae7cdbb01e6f8ea479e6f43df4bb66c91884a666643467f00e07ddfd",
+              "checked_movement_deliveries": 5120
+            }
+          }
+        },
+        {
+          "round": 1,
+          "server": "r13.5-perf isolated tree",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "2cbf7e477cb46ab684a99962bdac2cdd2d38d719f8126deecbd7cc06ddee8792"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 944.721,
+              "ops_s": 2709.8,
+              "rtt_ms": {
+                "page": {
+                  "count": 1600,
+                  "p50": 2.8255,
+                  "p95": 4.2035,
+                  "p99": 5.1868
+                },
+                "gear_write": {
+                  "count": 320,
+                  "p50": 2.7022,
+                  "p95": 3.9585,
+                  "p99": 4.6978
+                },
+                "move": {
+                  "count": 640,
+                  "p50": 0.8165,
+                  "p95": 1.5667,
+                  "p99": 2.0374
+                }
+              },
+              "expected_sha256": "90ac555bae7cdbb01e6f8ea479e6f43df4bb66c91884a666643467f00e07ddfd",
+              "checked_movement_deliveries": 5120
+            }
+          }
+        },
+        {
+          "round": 2,
+          "server": "r13.5-perf isolated tree",
+          "workers": 2,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "2cbf7e477cb46ab684a99962bdac2cdd2d38d719f8126deecbd7cc06ddee8792"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 967.526,
+              "ops_s": 2645.92,
+              "rtt_ms": {
+                "page": {
+                  "count": 1600,
+                  "p50": 2.9357,
+                  "p95": 4.3424,
+                  "p99": 5.5412
+                },
+                "gear_write": {
+                  "count": 320,
+                  "p50": 2.7802,
+                  "p95": 3.9926,
+                  "p99": 4.736
+                },
+                "move": {
+                  "count": 640,
+                  "p50": 0.8688,
+                  "p95": 1.8115,
+                  "p99": 2.5917
+                }
+              },
+              "expected_sha256": "90ac555bae7cdbb01e6f8ea479e6f43df4bb66c91884a666643467f00e07ddfd",
+              "checked_movement_deliveries": 5120
+            }
+          }
+        },
+        {
+          "round": 2,
+          "server": "r13.5-perf isolated tree",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "2cbf7e477cb46ab684a99962bdac2cdd2d38d719f8126deecbd7cc06ddee8792"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 959.408,
+              "ops_s": 2668.31,
+              "rtt_ms": {
+                "page": {
+                  "count": 1600,
+                  "p50": 2.8565,
+                  "p95": 4.4276,
+                  "p99": 5.4078
+                },
+                "gear_write": {
+                  "count": 320,
+                  "p50": 2.741,
+                  "p95": 4.2358,
+                  "p99": 4.8562
+                },
+                "move": {
+                  "count": 640,
+                  "p50": 0.8573,
+                  "p95": 1.8424,
+                  "p99": 2.4148
+                }
+              },
+              "expected_sha256": "90ac555bae7cdbb01e6f8ea479e6f43df4bb66c91884a666643467f00e07ddfd",
+              "checked_movement_deliveries": 5120
+            }
+          }
+        },
+        {
+          "round": 2,
+          "server": "r13.5-perf isolated tree",
+          "workers": 0,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "2cbf7e477cb46ab684a99962bdac2cdd2d38d719f8126deecbd7cc06ddee8792"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 1099.052,
+              "ops_s": 2329.28,
+              "rtt_ms": {
+                "page": {
+                  "count": 1600,
+                  "p50": 3.3268,
+                  "p95": 4.6721,
+                  "p99": 5.9539
+                },
+                "gear_write": {
+                  "count": 320,
+                  "p50": 3.1172,
+                  "p95": 4.458,
+                  "p99": 5.4248
+                },
+                "move": {
+                  "count": 640,
+                  "p50": 0.8693,
+                  "p95": 1.6694,
+                  "p99": 2.0643
+                }
+              },
+              "expected_sha256": "90ac555bae7cdbb01e6f8ea479e6f43df4bb66c91884a666643467f00e07ddfd",
+              "checked_movement_deliveries": 5120
+            }
+          }
+        },
+        {
+          "round": 3,
+          "server": "r13.5-perf isolated tree",
+          "workers": 4,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "2cbf7e477cb46ab684a99962bdac2cdd2d38d719f8126deecbd7cc06ddee8792"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 1095.964,
+              "ops_s": 2335.84,
+              "rtt_ms": {
+                "page": {
+                  "count": 1600,
+                  "p50": 3.3186,
+                  "p95": 4.9395,
+                  "p99": 6.0394
+                },
+                "gear_write": {
+                  "count": 320,
+                  "p50": 3.1931,
+                  "p95": 4.5274,
+                  "p99": 5.5463
+                },
+                "move": {
+                  "count": 640,
+                  "p50": 0.9632,
+                  "p95": 1.8583,
+                  "p99": 2.7548
+                }
+              },
+              "expected_sha256": "90ac555bae7cdbb01e6f8ea479e6f43df4bb66c91884a666643467f00e07ddfd",
+              "checked_movement_deliveries": 5120
+            }
+          }
+        },
+        {
+          "round": 3,
+          "server": "r13.5-perf isolated tree",
+          "workers": 0,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "2cbf7e477cb46ab684a99962bdac2cdd2d38d719f8126deecbd7cc06ddee8792"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 1066.517,
+              "ops_s": 2400.34,
+              "rtt_ms": {
+                "page": {
+                  "count": 1600,
+                  "p50": 3.2531,
+                  "p95": 4.5201,
+                  "p99": 5.3382
+                },
+                "gear_write": {
+                  "count": 320,
+                  "p50": 2.9947,
+                  "p95": 4.3,
+                  "p99": 5.2444
+                },
+                "move": {
+                  "count": 640,
+                  "p50": 0.8344,
+                  "p95": 1.6069,
+                  "p99": 2.2703
+                }
+              },
+              "expected_sha256": "90ac555bae7cdbb01e6f8ea479e6f43df4bb66c91884a666643467f00e07ddfd",
+              "checked_movement_deliveries": 5120
+            }
+          }
+        },
+        {
+          "round": 3,
+          "server": "r13.5-perf isolated tree",
+          "workers": 2,
+          "preflight": {
+            "cases": 483,
+            "expected_sha256": "2cbf7e477cb46ab684a99962bdac2cdd2d38d719f8126deecbd7cc06ddee8792"
+          },
+          "stages": {
+            "mixed256": {
+              "wall_ms": 945.425,
+              "ops_s": 2707.78,
+              "rtt_ms": {
+                "page": {
+                  "count": 1600,
+                  "p50": 2.8678,
+                  "p95": 4.2579,
+                  "p99": 5.0595
+                },
+                "gear_write": {
+                  "count": 320,
+                  "p50": 2.74,
+                  "p95": 3.9999,
+                  "p99": 4.6284
+                },
+                "move": {
+                  "count": 640,
+                  "p50": 0.8448,
+                  "p95": 1.6597,
+                  "p99": 2.3882
+                }
+              },
+              "expected_sha256": "90ac555bae7cdbb01e6f8ea479e6f43df4bb66c91884a666643467f00e07ddfd",
+              "checked_movement_deliveries": 5120
+            }
+          }
+        }
+      ],
+      "medians": [
+        {
+          "server": "r13.5-perf isolated tree",
+          "workers": 0,
+          "stages": {
+            "mixed256": {
+              "ops_s": 2400.34,
+              "rtt_ms": {
+                "page": {
+                  "p95": 4.5201,
+                  "p99": 5.3382
+                },
+                "gear_write": {
+                  "p95": 4.3,
+                  "p99": 5.4248
+                },
+                "move": {
+                  "p95": 1.6069,
+                  "p99": 2.1209
+                }
+              }
+            }
+          }
+        },
+        {
+          "server": "r13.5-perf isolated tree",
+          "workers": 2,
+          "stages": {
+            "mixed256": {
+              "ops_s": 2645.92,
+              "rtt_ms": {
+                "page": {
+                  "p95": 4.3424,
+                  "p99": 5.3088
+                },
+                "gear_write": {
+                  "p95": 3.9999,
+                  "p99": 4.736
+                },
+                "move": {
+                  "p95": 1.6928,
+                  "p99": 2.3882
+                }
+              }
+            }
+          }
+        },
+        {
+          "server": "r13.5-perf isolated tree",
+          "workers": 4,
+          "stages": {
+            "mixed256": {
+              "ops_s": 2668.31,
+              "rtt_ms": {
+                "page": {
+                  "p95": 4.4276,
+                  "p99": 5.4078
+                },
+                "gear_write": {
+                  "p95": 4.2358,
+                  "p99": 4.8562
+                },
+                "move": {
+                  "p95": 1.8424,
+                  "p99": 2.4148
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "source_at_measurement": "b518b4fcf8e13901c64e1a2b64e879272c69c8d5",
+  "change_after_measurement": "The later application change only normalizes labels in opt-in metrics JSON, which was disabled in all timings. The associated regression test was also updated.",
+  "selected_worker_count": 2,
+  "criterion": "Saturated throughput was higher in all three rounds and 2 workers had lower movement p95 and memory cost than 4. At 1000 offered operations/s, with no shortage of throughput, typical pagination and movement latency was lower with 0."
+}
