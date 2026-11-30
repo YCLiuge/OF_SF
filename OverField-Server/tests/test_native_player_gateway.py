@@ -342,6 +342,13 @@ def run(root,resources,certs):
                         first.sendall(encode(MsgId.PlayerLoginReq,b"",2))
                         assert pb.PlayerLoginRsp.FromString(receive(first)[1]).status==pb.StatusCode_OK
                         assert join(first)[0].player_id==1000001
+                        code = call(first, "UseRedemptionCode", 730, code=" ofmonth ")
+                        assert code.status == pb.StatusCode_OK and code.code == "OFMONTH"
+                        mailbox = call(first, "GetMails", 731)
+                        assert any(mail.sender == "区服免费商店" and mail.title == "月卡 · 30天" for mail in mailbox.mails)
+                        for packet, invalid in enumerate(("not/a/code", verify.sdk_uid, verify.login_token), 732):
+                            reply = call(first, "UseRedemptionCode", packet, code=invalid)
+                            assert reply.status == pb.StatusCode_BAD_REQ
                     for _ in range(80):
                         with closing(sqlite3.connect(remote/"identity.sqlite3")) as db:
                             ready=db.execute("SELECT reconnect_until FROM realm_native_resume WHERE slot=?",(grant.slot,)).fetchone()

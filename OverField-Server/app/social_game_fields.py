@@ -55,6 +55,20 @@ class SocialGameFields:
                 return False
             clean(msg)
             msg.param=value
+        elif isinstance(msg, pb.UseRedemptionCodeReq):
+            from private_chat_text import chat_text
+            from realm_codes import normalize
+            entered = chat_text(msg.code)
+            if entered is None or (guard is not None and not guard.allows(entered)):
+                return False
+            try:
+                code = normalize(entered)
+            except ValueError:
+                return False
+            if guard is not None and not guard.allows(code):
+                return False
+            clean(msg)
+            msg.code = code
         elif isinstance(msg,pb.FriendSearchReq):
             value=search_key(msg.search_args)
             clean(msg)
