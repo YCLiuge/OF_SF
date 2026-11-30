@@ -1,6 +1,42 @@
 """Open the authoritative game database and initialize the shared private-realm tables."""
+from collections import deque
+from contextlib import contextmanager
+import sqlite3
+
 from config import Config
 from utils import db
+
+
+class WalReaders:
+    """A fixed number of read-only connections to the live game file, with no waiting queue."""
+    def __init__(self, path):
+        self._idle = deque()
+        if Config.IN_MEMORY or db.conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+            return
+        for _ in range(4):
+            try:
+                reader = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0,
+                                         isolation_level=None, check_same_thread=False)
+            except sqlite3.Error:
+                break
+            self._idle.append(reader)
+
+    @contextmanager
+    def borrow(self):
+        try:
+            reader = self._idle.pop()
+        except IndexError:
+            yield None
+            return
+        try:
+            yield reader
+        finally:
+            self._idle.append(reader)
+
+    def close(self):
+        # Game workers have already left before shutdown closes the readers.
+        while self._idle:
+            self._idle.pop().close()
 
 
 def open_game_database(identity, data_dir):

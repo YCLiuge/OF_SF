@@ -12,6 +12,7 @@ INVALID=0xffffffff
 _legacy={}
 _reversed={}
 _split=frozenset()
+_outgoing_revision = 0
 _TYPES={v:getattr(pb,k) for k,v in vars(MsgId).items() if type(v) is int and hasattr(pb,k)}
 _PLAYER_FIELDS={"player_id","player_label","from_player_id","target_player_id","join_player_id","to_player_id",
                 "reported_player_id","finished_player_list","friend_id","matched_player_id_lst","action_player_ids"}
@@ -43,13 +44,19 @@ def initialize(conn,first=1000001):
 
 def refresh(conn):
     # The caller holds the game lock; historical roles keep their established native aliases.
-    global _legacy, _reversed, _split
+    global _legacy, _reversed, _split, _outgoing_revision
     rows=dict(conn.execute("SELECT player_id,uid FROM realm_public_uids"))
     split=frozenset(pid for pid, in conn.execute(
         "SELECT player_id FROM realm_native_role_ids INNER JOIN realm_public_uids USING(player_id) WHERE player_id>=?",(FIRST,)))
     _legacy=rows
     _reversed={uid:pid for pid,uid in rows.items()}
     _split=split
+    _outgoing_revision += 1
+
+
+def outgoing_revision():
+    """Recheck under the gameplay lock before using wire bytes encoded outside it."""
+    return _outgoing_revision
 
 
 def _highest_local(conn):

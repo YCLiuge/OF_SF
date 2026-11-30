@@ -34,19 +34,6 @@ def has_room(pid, incoming):
     return remaining >= 0 and not any(index >= remaining for index, _ in enumerate(owned_pets(pid)))
 
 
-def page(session, req, rsp):
-    if req.end_index and req.start_index>req.end_index:
-        return pb.StatusCode_BAD_REQ
-    total = 0
-    for index,pet in enumerate(owned_pets(session.player_id)):
-        if index>=req.start_index and (not req.end_index or index<req.end_index):
-            rsp.pets.add().CopyFrom(pet)
-        total = index+1
-    rsp.total_num = total
-    rsp.end_index = min(req.start_index,total)+len(rsp.pets)
-    return pb.StatusCode_OK
-
-
 def update_scene(session):
     instance_id, = db.get_players_info(session.player_id, "pet_instance_id")
     pet = load(session.player_id, instance_id, "pet")

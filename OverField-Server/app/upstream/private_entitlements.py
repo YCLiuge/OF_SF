@@ -176,7 +176,14 @@ def grant(conn, player, definitions):
     conn.executemany("INSERT INTO items(player_id,item_id,item_detail_blob) VALUES(?,?,?) "
                      "ON CONFLICT(player_id,item_id) DO UPDATE SET item_detail_blob=excluded.item_detail_blob",changes)
 
-    prior_counts = dict(conn.execute("SELECT achieve_id,achieve_blob FROM achieve WHERE player_id=?",(player,)))
+    prior_counts = {}
+    conditions = tuple(definitions.requirements)
+    for offset in range(0, len(conditions), 500):
+        keys = conditions[offset:offset+500]
+        marks = ",".join("?" for _ in keys)
+        prior_counts.update(conn.execute(
+            f"SELECT achieve_id,achieve_blob FROM achieve WHERE player_id=? AND achieve_id IN ({marks})",
+            (player, *keys)))
     changes = []
     for condition,minimum in definitions.requirements.items():
         raw = prior_counts.get(condition)

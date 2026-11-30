@@ -10,6 +10,7 @@ import sqlite3
 import threading
 import time
 import unicodedata
+from weakref import WeakValueDictionary
 
 from local_identity import SLOT, PROFILE_KEY, _digest, chosen_name, visible_nickname
 from profile_issuance import authorizes_game_key
@@ -402,8 +403,19 @@ def reserve_native(identity,body):
         return {"realm":"overfield-local-v1","slot":slot,"ticket":value,"expires_in":300,"resume":resume}
 
 
+_end_writers = WeakValueDictionary()
+_end_writers_lock = threading.Lock()
+
+
 def end_native_session(identity,slot,game_digest,*,logout):
-    with identity._write() as db:
+    # Let only one disconnect per file contend for SQLite in this process.
+    # Account operations and other processes still acquire SQLite's own lock.
+    path = getattr(identity, "path", identity)
+    with _end_writers_lock:
+        writer = _end_writers.get(path)
+        if writer is None:
+            writer = _end_writers[path] = threading.Lock()
+    with writer, identity._write() as db:
         if db.execute("SELECT 1 FROM sqlite_schema WHERE name='realm_native_resume'").fetchone():
             if logout:
                 db.execute("""DELETE FROM tickets WHERE ticket_hash=(

@@ -1,14 +1,18 @@
 """Real loopback TCP checks for realm-local preferences on fresh and pre-update databases."""
 import argparse
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing
 from pathlib import Path
 import sqlite3
 from tempfile import TemporaryDirectory
+from threading import Event
+from unittest.mock import patch
 
 from local_game_service import LocalGameService, MsgId, pb
 from local_game_wire import encode, receive
 from local_identity import LocalIdentity
 from test_game_realm import join, login
+from utils import db
 
 
 def request(client, msg_id, response_id, payload, cls, seq):
@@ -29,6 +33,31 @@ def get(client, key):
 def put(client, key, value):
     return request(client, MsgId.SetArchiveInfoReq, MsgId.SetArchiveInfoRsp,
                    pb.SetArchiveInfoReq(key=key, value=value), pb.SetArchiveInfoRsp, 31)
+
+
+def check_freeze_after_read(host, session, client):
+    ready, proceed = Event(), Event()
+    read = host._read_archive
+    def pause(*args):
+        response = read(*args)
+        assert response is not None
+        ready.set()
+        assert proceed.wait(5)
+        return response
+
+    with patch.object(host, "_read_archive", pause), ThreadPoolExecutor(1) as thread:
+        pending = thread.submit(get, client, "ButtonModeState")
+        try:
+            assert ready.wait(5)
+            with host.lock:
+                session.action_challenge = True
+            proceed.set()
+            blocked = pending.result(timeout=5)
+            assert blocked.status == pb.StatusCode_PLAYER_OPERATION_LOCKED and not blocked.value
+        finally:
+            proceed.set()
+            with host.lock:
+                session.action_challenge = False
 
 
 def run(root, resources):
@@ -72,6 +101,25 @@ def run(root, resources):
             assert get(a, "ButtonModeState").value == "手动"
             assert get(b, "ButtonModeState").value == ""
             assert put(b, "ButtonModeState", "自动").status == pb.StatusCode_OK
+            # Read while the gameplay writer is busy. Only committed values may
+            # be visible, including when the pending writer changes a legacy key.
+            with server.storage_lock:
+                try:
+                    db.conn.execute("UPDATE private_archive SET value='pending' WHERE player_id=? AND key='ButtonModeState'", (pid,))
+                    db.conn.execute("INSERT INTO player_kv VALUES(?,'archive','legacy-only',?)", (pid, b"pending"))
+                    assert get(a, "ButtonModeState").value == "手动"
+                    assert get(a, "legacy-only").value == ""
+                finally:
+                    db.conn.rollback()
+            with server.storage_lock, db.conn:
+                db.conn.execute("INSERT INTO player_kv VALUES(?,'archive','legacy-only',?)", (pid, b"committed"))
+            assert get(a, "legacy-only").value == "committed"
+            check_freeze_after_read(server, server.active[first[0]], a)
+            with ExitStack() as occupied:
+                for _ in range(4):
+                    assert occupied.enter_context(server.readers.borrow()) is not None
+                # With every reader taken, the normal writer connection remains usable.
+                assert get(a, "ButtonModeState").value == "手动"
             assert put(a, "BlessingTreeTutotal", "").status == pb.StatusCode_OK
             assert get(a, "BlessingTreeTutotal").value == ""
             assert put(a, "ButtonModeState", "a" * 32769).status == pb.StatusCode_FAIL
@@ -100,7 +148,8 @@ def run(root, resources):
                 c.sendall(encode(MsgId.VerifyLoginTokenReq, verify.SerializeToString(),1))
                 h,b=receive(c)
                 assert h.msg_id==MsgId.VerifyLoginTokenRsp and pb.VerifyLoginTokenRsp.FromString(b).status==pb.StatusCode_OK
-                assert get(c,"ButtonModeState").value==expected
+                with server.storage_lock:
+                    assert get(c,"ButtonModeState").value==expected
                 assert get(c,"unused-key").value==""
                 c.sendall(encode(MsgId.PlayerLoginReq,b"",2))
                 h,b=receive(c)

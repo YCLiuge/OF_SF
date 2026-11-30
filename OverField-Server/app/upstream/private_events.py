@@ -11,6 +11,8 @@ from realm_events import DAILY, NEWCOMER, WISH, SAKURA, SCHEMA
 import realm_plaza
 from utils import db
 
+UNREAD_SETTINGS = object()  # None is a valid snapshot of an unconfigured realm.
+SETTINGS_QUERY = "SELECT settings FROM authority.private_event_config WHERE id=1"
 
 def setup():
     db.conn.execute("CREATE TABLE IF NOT EXISTS authority.private_event_config " + SCHEMA)
@@ -32,7 +34,7 @@ def _decoded(raw):
 
 
 def raw_settings():
-    row = db.conn.execute("SELECT settings FROM authority.private_event_config WHERE id=1").fetchone()
+    row = db.conn.execute(SETTINGS_QUERY).fetchone()
     return row[0] if row else None
 
 
@@ -48,8 +50,9 @@ def _overrides(raw, in_plaza):
     return result
 
 
-def settings(instant=None):
-    raw = raw_settings()
+def settings(instant=None, *, raw=UNREAD_SETTINGS):
+    if raw is UNREAD_SETTINGS:
+        raw = raw_settings()
     return _overrides(raw, realm_plaza.active(_decoded(raw).get("plaza"), instant or shop.now()))
 
 
@@ -105,30 +108,24 @@ def _notice_daily(session, day, activity):
     session.send(MsgId.ActivityRegularDataNotice, notice, 0)
 
 
-def refresh(session, force=False):
-    from private_battle_pass import refresh_progress, send
+_calendars = {}
+
+
+def _calendar(instant, overrides, returning):
+    """Share the retail schedule until its next boundary. Player progress stays in refresh()."""
     from private_panel_quests import activity_dialogue
-    import private_newcomer
-    instant = shop.now()
-    overrides = settings(instant)
-    if (not force and getattr(session, "event_overrides", None) is overrides
-            and getattr(session, "event_checked", instant) <= instant < getattr(session, "next_event_check", instant)):
-        import private_referrals
-        private_referrals.heartbeat(session,instant)
-        refresh_progress(session, instant)
-        import private_sandbag
-        private_sandbag.heartbeat(session)
-        private_newcomer.heartbeat(session, instant)
-        return
-    import private_referrals
-    returning_until = private_referrals.touch(session.player_id,instant,force and not session.logged_in)
+    activities = res.index("Activity", "activity")
+    cached = _calendars.get(returning)
+    if cached:
+        source, settings_used, start, end, rows, fingerprint = cached
+        if source is activities and settings_used is overrides and start <= instant < end:
+            return end, rows, fingerprint
+
     rows = {}
     # Sign-in counts renew at 04:00, whereas the native dessert page specifies 05:00.
     midnight = instant.replace(hour=0, minute=0, second=0, microsecond=0)
     bounds = [midnight + timedelta(hours=hour) for hour in (4, 5, 28)]
-    if returning_until > instant.timestamp():
-        bounds.append(datetime.fromtimestamp(returning_until,shop.CN))
-    for activity in res.index("Activity", "activity").values():
+    for activity in activities.values():
         aid = activity["i_d"]
         if (aid in (DAILY, NEWCOMER, WISH) or aid in SAKURA or activity.get("new_activity_type") in (1, 2, 3, 6, 12, 13)
                 or activity.get("new_activity_type") in (8,9,10,11) or activity_dialogue(activity) or (aid in overrides and aid in realm_plaza.PAGES)):
@@ -140,16 +137,38 @@ def refresh(session, force=False):
                 if value:
                     bounds.append(datetime.fromisoformat(value).replace(tzinfo=shop.CN) + timedelta(seconds=seconds))
             row = current(activity, instant, overrides)
-            if row and (row.get("new_activity_type")!=11 or returning_until>instant.timestamp()):
+            if row and (row.get("new_activity_type") != 11 or returning):
                 rows[aid] = row
     # A persistent client receives changes on its next normal heartbeat, including the daily reset.
     day = _day(instant)
     sign_day = (instant - timedelta(hours=4)).date()
     fingerprint = (day, sign_day, tuple((aid, row.get("opening_time"), row.get("closing_time")) for aid, row in rows.items()),
                    tuple(sorted(overrides)))
+    end = min(bound for bound in bounds if bound > instant)
+    _calendars[returning] = activities, overrides, instant, end, rows, fingerprint
+    return end, rows, fingerprint
+
+
+def refresh(session, force=False, *, raw=UNREAD_SETTINGS):
+    from private_battle_pass import refresh_progress, send
+    import private_newcomer
+    import private_referrals
+    instant = shop.now()
+    overrides = settings(instant, raw=raw)
+    if (not force and getattr(session, "event_overrides", None) is overrides
+            and getattr(session, "event_checked", instant) <= instant < getattr(session, "next_event_check", instant)):
+        private_referrals.heartbeat(session,instant)
+        refresh_progress(session, instant)
+        import private_sandbag
+        private_sandbag.heartbeat(session)
+        private_newcomer.heartbeat(session, instant)
+        return
+    returning_until = private_referrals.touch(session.player_id,instant,force and not session.logged_in)
+    returning = returning_until > instant.timestamp()
+    end, rows, fingerprint = _calendar(instant, overrides, returning)
     session.event_overrides = overrides
     session.event_checked = instant
-    session.next_event_check = min(bound for bound in bounds if bound > instant)
+    session.next_event_check = min(end, datetime.fromtimestamp(returning_until, shop.CN)) if returning else end
     if not force and getattr(session, "event_calendar", None) == fingerprint:
         return
     before = getattr(session, "active_event_ids", set())
@@ -170,7 +189,7 @@ def refresh(session, force=False):
     private_koi.send(session, rows.values(), instant)
     private_referrals.refresh(session,rows.values(),instant)
     if DAILY in rows:
-        _notice_daily(session, day, rows[DAILY])
+        _notice_daily(session, _day(instant), rows[DAILY])
     send(session, instant, rows.values())
     if NEWCOMER in rows:
         private_newcomer.update(session, instant, rows[NEWCOMER], force=True)

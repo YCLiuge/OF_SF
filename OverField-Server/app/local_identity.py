@@ -174,14 +174,34 @@ class LocalIdentity:
 
     def resolve_ticket(self, ticket):
         """Atomically consume the ticket at the gameplay boundary and return its slot."""
+        return self._consume_ticket(ticket, track_resume=False)[0]
+
+    def _consume_ticket(self, ticket, *, track_resume):
         if not _valid(TICKET, ticket):
             raise InvalidTicket("Invalid connection ticket")
         digest = _digest(ticket)
         with self._write() as db:
-            row = db.execute("SELECT slot FROM tickets WHERE ticket_hash=? AND expires>?",
+            row = db.execute("DELETE FROM tickets WHERE ticket_hash=? AND expires>? RETURNING slot",
                              (digest, int(self._clock()))).fetchone()
             if row is None:
                 raise InvalidTicket("Invalid connection ticket")
-            db.execute("DELETE FROM tickets WHERE ticket_hash=?", (digest,))
-        return row[0]
+            # A native grant has its own rotating resume ticket. An ordinary
+            # single-use ticket has no logout or reconnect state to persist.
+            resume = None
+            if track_resume and db.execute("SELECT 1 FROM sqlite_schema WHERE name='realm_native_resume'").fetchone():
+                if db.execute("SELECT 1 FROM realm_native_resume WHERE slot=? AND game_digest=?",
+                              (row[0], digest)).fetchone():
+                    resume = digest
+        return row[0], resume
+
+
+_LOCAL_TICKET_RESOLVER = LocalIdentity.resolve_ticket
+
+
+def consume_game_ticket(identity, ticket):
+    resolver = identity.resolve_ticket
+    if getattr(resolver, "__func__", None) is _LOCAL_TICKET_RESOLVER:
+        return identity._consume_ticket(ticket, track_resume=True)
+    # A supplied identity backend may implement its own single-use verifier.
+    return resolver(ticket), _digest(ticket)
 

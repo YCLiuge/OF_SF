@@ -17,7 +17,7 @@ def row(resource, table, row_id):
 
 def pool_info(pid):
     config = row("Gacha", "info", POOL)
-    return pb.GachaInfo(gacha_id=POOL, gacha_times=db.get_total_gacha_num(pid, POOL),
+    return pb.GachaInfo(gacha_id=POOL, gacha_times=rewards.total(db.conn, pid, POOL),
                         guarantee=max(0, (config.get("max_times") or 70) - db.get_gacha_guarantee(pid, POOL)))
 
 
@@ -64,7 +64,7 @@ def history(session, req, rsp):
     if req.gacha_id != POOL or req.page < 1:
         return pb.StatusCode_BAD_REQ
     pid = session.player_id
-    rsp.total_page = (db.get_total_gacha_num(pid, POOL) + 4) // 5
+    rsp.total_page = (rewards.total(db.conn, pid, POOL) + 4) // 5
     for item_id, when in db.get_gacha_records(pid, POOL, req.page):
         rsp.records.add(gacha_id=POOL, item_id=item_id, gacha_time=when)
     return pb.StatusCode_OK

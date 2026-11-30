@@ -20,14 +20,25 @@ CLAIM_ALL = pb.MailOperateType_CLAIM_ALL
 COLLECT = pb.MailOperateType_COLLECT
 INSTANCE_TYPES = {"weapon": pb.EBagItemTag_Weapon, "armor": pb.EBagItemTag_Armor, "poster": pb.EBagItemTag_Poster,
                   "treasure": pb.EBagItemTag_TreasureMap, "pet": pb.EBagItemTag_Pet}
+MAIL_BOUNDS_QUERY = """SELECT coalesce((SELECT last_batch FROM realm_mail_cursor WHERE player_id=?),0),
+    coalesce((SELECT max(id) FROM authority.realm_mail_batches),0)"""
 
 
-def deliver_published(session, *, notify=True):
+def heartbeat_settings(session):
+    """Take one fresh authority snapshot for a ping's calendar, fireworks and due mailbox."""
+    from private_events import SETTINGS_QUERY, raw_settings
+    if time.monotonic() < getattr(session, "mail_poll_at", 0):
+        return raw_settings(), None
+    cursor, last, raw = db.conn.execute(
+        MAIL_BOUNDS_QUERY + ", (" + SETTINGS_QUERY + ")", (session.player_id,)).fetchone()
+    return raw, (cursor, last)
+
+
+def deliver_published(session, *, notify=True, bounds=None):
     """Materialize eligible immutable campaigns and advance the durable cursor in one transaction."""
     from private_wishes import send_mail
     pid = session.player_id
-    cursor, last = db.conn.execute("""SELECT coalesce((SELECT last_batch FROM realm_mail_cursor WHERE player_id=?),0),
-        coalesce((SELECT max(id) FROM authority.realm_mail_batches),0)""", (pid,)).fetchone()
+    cursor, last = bounds if bounds is not None else db.conn.execute(MAIL_BOUNDS_QUERY, (pid,)).fetchone()
     if cursor >= last:
         return
     rows = db.conn.execute("""SELECT id,issued,payload FROM authority.realm_mail_batches
@@ -45,10 +56,10 @@ def deliver_published(session, *, notify=True):
         ON CONFLICT(player_id) DO UPDATE SET last_batch=excluded.last_batch""", (pid,last))
 
 
-def poll(session):
+def poll(session, *, bounds=None):
     now = time.monotonic()
     if now >= getattr(session,"mail_poll_at",0):
-        deliver_published(session)
+        deliver_published(session, bounds=bounds)
         session.mail_poll_at = now + 15
 
 

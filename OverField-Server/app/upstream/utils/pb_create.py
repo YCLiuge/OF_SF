@@ -742,10 +742,28 @@ def make_SceneDataNotice(session):
     return rsp
 
 
-def make_PlayerBriefInfo(player_id, info=None, *, online=None, viewer_id=None):
+_BRIEF_FIELDS = """p.player_id,p.player_name,p.level,p.head,p.last_login_time,p.sex,p.phone_background,
+    p.sign,p.guild_name,p.team_leader_badge,p.character_id,p.create_time,p.player_id,p.garden_like_num,
+    p.account_type,p.birthday,p.hide_value,p.avatar_frame,p.is_hide_birthday,
+    CASE WHEN phone.player_id IS NULL THEN 0 ELSE phone.v END"""
+_BRIEF_PHONE = """LEFT JOIN player_kv phone ON phone.player_id=p.player_id
+    AND phone.ns='player' AND phone.k='phone_case'"""
+
+
+def friend_briefs(player_id, status):
+    return db.conn.execute(f"""SELECT f.alias,f.friend_tag,f.friend_intimacy,f.friend_background,{_BRIEF_FIELDS}
+        FROM friend f LEFT JOIN players p ON p.player_id=f.friend_id {_BRIEF_PHONE}
+        WHERE f.player_id=? AND f.friend_status<>0 AND (?=0 OR f.friend_status=?)
+        ORDER BY f.friend_id""", (player_id, status, status))
+
+
+def make_PlayerBriefInfo(player_id, info=None, *, online=None, viewer_id=None, row=None):
     if info is None:
         info = PlayerBriefInfo()
     info.is_online = (scene_data.online_session(player_id) is not None) if online is None else online
+    if row is None:
+        row = db.conn.execute(f"SELECT {_BRIEF_FIELDS} FROM players p {_BRIEF_PHONE} WHERE p.player_id=?",
+                              (player_id,)).fetchone()
     (
         info.player_id,
         info.nick_name,
@@ -765,18 +783,16 @@ def make_PlayerBriefInfo(player_id, info=None, *, online=None, viewer_id=None):
         info.birthday,
         info.hide_value,
         info.avatar_frame,
-    ) = db.get_players_info(
-        player_id,
-        "player_id,player_name,level,head,last_login_time,sex,phone_background,sign,guild_name,team_leader_badge,character_id,create_time,player_id,garden_like_num,account_type,birthday,hide_value,avatar_frame",
-    )
-    from private_appearance import phone_case
-    info.phone_case=phone_case(player_id)
+        hide_birthday,
+        phone_case,
+    ) = row
+    info.phone_case = int(phone_case)
     from proto import net_pb2 as pb
     if player_id != viewer_id and info.hide_value & pb.HideType_SIGN_Type:
         info.ClearField("sign")
     if info.hide_value & pb.HideType_Account_Type:
         info.ClearField("account_type")
-    if db.get_players_info(player_id,"is_hide_birthday")[0]:
+    if hide_birthday:
         info.ClearField("birthday")
     return info
 

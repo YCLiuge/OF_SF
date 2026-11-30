@@ -3,9 +3,10 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 
+from google.protobuf.message import DecodeError
 from network.msg_id import MsgId
 from proto import net_pb2 as pb
-from utils import db
+from utils import db, inventory_index
 from utils.pb_create import make_item
 from utils.res_loader import res
 
@@ -100,7 +101,12 @@ def balance(player,item):
 
 def already_owned(player,item,tag):
     if tag in INSTANCE_TAGS:
-        return any(pb.ItemDetail.FromString(raw).main_item.item_id==item for raw in db.get_item_detail(player,table="items_s"))
+        try:
+            return inventory_index.contains_template(db.conn, player, item)
+        except DecodeError:
+            # The legacy lookup can match a template before reaching a malformed row.
+            return any(pb.ItemDetail.FromString(raw).main_item.item_id == item
+                       for raw in db.get_item_detail(player, table="items_s"))
     detail=balance(player,item)
     return bool(detail and (detail.main_item.WhichOneof("item")!="base_item" or detail.main_item.base_item.num>0))
 

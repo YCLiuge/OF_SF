@@ -25,7 +25,7 @@ def run(state, resources):
     game = LocalGameService(identity, state, resources, port=0)
     clock = [datetime(2026, 11, 24, 3, 55, tzinfo=CN)]
 
-    def connect(index):
+    def connect(index, draws=0):
         sock, _, player = login(game.port, identity.issue_ticket(*slots[index]))
         sock.sendall(encode(MsgId.PlayerMainDataReq, pb.PlayerMainDataReq().SerializeToString(), 3))
         active, passes, wish = set(), None, None
@@ -40,6 +40,8 @@ def run(state, resources):
             if h.msg_id == MsgId.ActivityRegularDataNotice:
                 wish = next((i for i in pb.ActivityRegularDataNotice.FromString(buf).info if i.activity_id == WISH), wish)
             if passes and wish and {PASS, WISH} <= active:
+                counts = {goal.achieve_id: goal.count for goal in passes.quest_info_lst}
+                assert [counts[SEASON + offset] for offset in range(3)] == [min(draws, cap) for cap in (10, 20, 30)]
                 return sock, player, next(i for i in passes.info if i.activity_id == PASS), wish
         sock.close()
         raise AssertionError("Expected both native activity IDs and their progress notifications")
@@ -91,6 +93,12 @@ def run(state, resources):
                 with game.lock, db.conn:
                     db.conn.execute("INSERT INTO player_kv VALUES(?,'private_pass',?,1)", (pid,str(TEMPLATE)))
                     db.conn.execute("UPDATE private_login_days SET days=59 WHERE player=? AND activity=?", (pid,WISH))
+                    # Legacy imports can have out-of-order timestamps across pools. A draw
+                    # exactly at opening counts, while previous-season and future draws do not.
+                    opening = int(datetime(2026,11,1,tzinfo=CN).timestamp())
+                    after_restart = int((clock[0] + timedelta(days=1)).timestamp())
+                    db.conn.executemany("INSERT INTO gacha_record(player_id,gacha_id,item_id,gacha_time) VALUES(?,?,?,?)",
+                                        ((pid, 2, 1, stamp) for stamp in [after_restart, opening-1] + [opening]*17))
                 clock[0] += timedelta(minutes=5)
                 assert goal(a, DAILY).status == pb.StatusCode_OK
                 assert wish_reward(a).status == pb.StatusCode_OK and wish_reward(a).status == pb.StatusCode_REPEAT_GET_REWARD
@@ -99,7 +107,7 @@ def run(state, resources):
             game.stop()
         game.start()
         try:
-            a, _, info, wish = connect(0)
+            a, _, info, wish = connect(0, draws=27)
             b, _, other, wish_b = connect(1)
             with a,b:
                 assert info.has_buy and list(info.free_lv_reward_lst) == [1]

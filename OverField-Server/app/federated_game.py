@@ -7,6 +7,7 @@ import os
 import realm_uids
 from local_game_wire import broadcast_frames
 from federated_scene import Actor, LEASE, SceneOwner, actors_from
+from federation_topology import channel_routes, owns_room
 from network.msg_id import MsgId
 from proto import net_pb2 as pb
 
@@ -84,6 +85,7 @@ class SceneBridge:
         self.world = world
         rules = game.realm_rules
         self.channels = rules.public_min, rules.public_max
+        self.routes = channel_routes(world.owners)
         self.owner = None
         self.local_range = world.uid_ranges[world.node_id]
         if not self.local_range[0] <= rules.uid_start <= self.local_range[1]:
@@ -113,7 +115,7 @@ class SceneBridge:
         self.owner = SceneOwner(self.world, self.channels)
         self.world.start(self.owner.exchange)
         try:
-            for node in set(self.world.owners.values()):
+            for node in self.routes:
                 thread = Thread(target=self.loop, args=(node,), name=f"scene-owner-{node}", daemon=True)
                 thread.start()
                 self.threads.append(thread)
@@ -130,9 +132,9 @@ class SceneBridge:
 
     def capture(self, scenes):
         result = []
-        with self.game.lock:
+        with self.game.scene_lock:
             for (scene, channel), members in self.game.scene_members.items():
-                if scene not in scenes or not self.channels[0] <= channel <= self.channels[1]:
+                if not owns_room(scenes, scene, channel) or not self.channels[0] <= channel <= self.channels[1]:
                     continue
                 for session in members:
                     if session.running:
@@ -142,9 +144,9 @@ class SceneBridge:
         return result
 
     def deliver(self, scenes, by_room):
-        with self.game.lock:
+        with self.game.scene_lock:
             for room, members in self.game.scene_members.items():
-                if room[0] not in scenes or not self.channels[0] <= room[1] <= self.channels[1]:
+                if not owns_room(scenes, *room) or not self.channels[0] <= room[1] <= self.channels[1]:
                     continue
                 current = by_room.get(room)
                 transitions = {}
@@ -164,7 +166,7 @@ class SceneBridge:
 
     def loop(self, node):
         from federation_world import WorldError
-        scenes = {scene for scene, owner in self.world.owners.items() if owner == node}
+        scenes = self.routes[node]
         previous_rooms, revisions, views = set(), {}, {}
         by_room = {}
         boot = None

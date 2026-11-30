@@ -1,4 +1,5 @@
 """The PC newcomer page uses actual achievement counts and a bit per claimed milestone."""
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 import time
 
@@ -10,8 +11,31 @@ from realm_events import NEWCOMER
 from utils import db
 
 
+_task_rules = None
+_craft_types = {46: pb.LIFE_TYPE_Handicraft, 47: pb.LIFE_TYPE_Making, 48: pb.LIFE_TYPE_Sewing}
+
+
 def tasks():
     return res.index("ActivityQuest", "activity_quest")[NEWCOMER]["activity_quest_achieve_items"]
+
+
+def _rules():
+    global _task_rules
+    entries = tasks()
+    definitions = res.index("Achieve", "achieve")
+    if _task_rules is None or _task_rules[0] is not entries or _task_rules[1] is not definitions:
+        ordered = []
+        by_condition = {}
+        for task in entries:
+            key = task["achieve_i_d"]
+            rule = definitions[key]
+            kind = rule["new_achieve_condition"]
+            params = tuple(rule.get("param", ()))
+            target = rule["count_param"]
+            ordered.append((key, kind, params, target))
+            by_condition.setdefault(kind, []).append((key, params, target))
+        _task_rules = entries, definitions, (ordered, by_condition)
+    return _task_rules[2]
 
 
 def tiers():
@@ -30,44 +54,90 @@ def _age(player, instant, row):
     return min(7, max(1, day))
 
 
-def _stored(player):
-    return {key: pb.Achieve.FromString(value).count for key, value in db.conn.execute(
+@dataclass(slots=True)
+class _ProgressSnapshot:
+    rules: list
+    achievements: list
+    needed: set
+    quest_ids: tuple
+    sources: tuple
+    counts: dict
+
+
+def _sources(player, ordered, needed, quest_ids):
+    team_size = pulls = 0
+    roster, crafts = (), {}
+    if 135 in needed:
+        team = db.get_players_info(player, "team")[0] or ()
+        team_size = len({char for char in team if char})
+    if 79 in needed or 120 in needed:
+        roster = db.get_characters(player)
+    if 38 in needed:
+        max_pulls = max(target for _, kind, _, target in ordered if kind == 38)
+        pulls = db.conn.execute("SELECT COUNT(*) FROM (SELECT 1 FROM gacha_record WHERE player_id=? LIMIT ?)",
+                                (player, max_pulls)).fetchone()[0]
+    if not needed.isdisjoint(_craft_types):
+        totals = db.conn.execute("""SELECT CAST(substr(k,1,instr(k,':')-1) AS INTEGER),SUM(CAST(v AS INTEGER))
+                                     FROM player_kv WHERE player_id=? AND ns='life_book' GROUP BY 1""", (player,))
+        crafts = {kind: count for kind, count in totals if kind in _craft_types.values()}
+    finished = {}
+    for quest in quest_ids:
+        blob = db.get_quest(player, quest)
+        finished[quest] = int(bool(blob) and pb.Quest.FromString(blob).status == pb.QuestStatus_Finish)
+    return team_size, roster, pulls, crafts, finished
+
+
+def _counts(player, session=None):
+    ordered, _ = _rules()
+    rows = db.conn.execute(
         "SELECT achieve_id,achieve_blob FROM achieve WHERE player_id=? AND achieve_id BETWEEN 80100101 AND 80100710",
-        (player,))}
-
-
-def _counts(player):
-    stored = _stored(player)
-    team = db.get_players_info(player, "team")[0] or ()
-    roster = [pb.Character.FromString(data) for data in db.get_characters(player)]
-    pulls = db.conn.execute("SELECT COUNT(*) FROM gacha_record WHERE player_id=?", (player,)).fetchone()[0]
-    crafts = dict(db.conn.execute("""SELECT CAST(substr(k,1,instr(k,':')-1) AS INTEGER),SUM(CAST(v AS INTEGER))
-                                     FROM player_kv WHERE player_id=? AND ns='life_book' GROUP BY 1""", (player,)))
-    configs = res.index("Achieve", "achieve")
-    for task in tasks():
-        key = task["achieve_i_d"]
-        rule = configs[key]
-        kind = rule["new_achieve_condition"]
-        target = rule["count_param"]
+        (player,)).fetchall()
+    previous = getattr(session, "newcomer_snapshot", None)
+    same_goals = previous is not None and previous.rules is ordered and previous.achievements == rows
+    if same_goals:
+        needed, quest_ids = previous.needed, previous.quest_ids
+    else:
+        stored = {key: pb.Achieve.FromString(blob).count for key, blob in rows}
+        pending = [(kind, params) for key, kind, params, target in ordered if stored.get(key, 0) < target]
+        needed = {kind for kind, _ in pending}
+        quest_ids = tuple(dict.fromkeys(params[0] for kind, params in pending if kind == 136))
+    sources = _sources(player, ordered, needed, quest_ids)
+    if same_goals:
+        if previous.sources == sources:
+            return previous.counts
+        # Read-only snapshots already hold these same saved counts at their display ceilings.
+        stored = previous.counts.copy()
+    team_size, roster, pulls, crafts, finished = sources
+    characters = [pb.Character.FromString(blob) for blob in roster]
+    changed = False
+    for key, kind, params, target in ordered:
+        before = stored.get(key, 0)
+        if before >= target:
+            stored[key] = target
+            continue
         derived = 0
         if kind == 79:
-            derived = sum(c.level >= rule["param"][0] for c in roster)
+            derived = sum(c.level >= params[0] for c in characters)
         elif kind == 120:
-            derived = sum(c.star >= rule["param"][0] for c in roster)
+            derived = sum(c.star >= params[0] for c in characters)
         elif kind == 135:
-            derived = len({char for char in team if char})
+            derived = team_size
         elif kind == 38:
             derived = pulls
-        elif kind in (46, 47, 48):
-            life_type = {46: pb.LIFE_TYPE_Handicraft, 47: pb.LIFE_TYPE_Making, 48: pb.LIFE_TYPE_Sewing}[kind]
-            derived = crafts.get(life_type, 0)
+        elif kind in _craft_types:
+            derived = crafts.get(_craft_types[kind], 0)
         elif kind == 136:
-            blob = db.get_quest(player, rule["param"][0])
-            derived = int(bool(blob) and pb.Quest.FromString(blob).status == pb.QuestStatus_Finish)
-        current = min(target, max(stored.get(key, 0), derived))
-        if current > stored.get(key, 0):
+            derived = finished[params[0]]
+        current = min(target, max(before, derived))
+        if current > before:
+            changed = True
             db.set_achieve(player, key, pb.Achieve(achieve_id=key, count=current).SerializeToString())
         stored[key] = current
+    if session is not None:
+        # A rollback can undo a newly derived achievement. Reuse only read-only results.
+        cacheable = (not changed and len(rows) <= 128 and len(roster) <= 128
+                     and sum(len(blob) for _, blob in rows) + sum(map(len, roster)) <= 16 * 1024)
+        session.newcomer_snapshot = _ProgressSnapshot(ordered, rows, needed, quest_ids, sources, stored) if cacheable else None
     return stored
 
 
@@ -77,16 +147,14 @@ def record(session, condition, params=()):
         from private_bless_tasks import record as prayer
         if condition==156:prayer(session,74,only=522002)
         else:prayer(session,condition)
-    current = _stored(session.player_id)
     changes = pb.AchieveNotice(status=pb.StatusCode_OK)
-    configs = res.index("Achieve", "achieve")
-    for task in tasks():
-        key = task["achieve_i_d"]
-        rule = configs[key]
-        if rule["new_achieve_condition"] != condition or tuple(rule.get("param",())) != params:
+    _, by_condition = _rules()
+    for key, expected, target in by_condition.get(condition, ()):
+        if expected != params:
             continue
-        before = current.get(key, 0)
-        if before >= rule["count_param"]:
+        raw = db.get_achieve(session.player_id, key)
+        before = pb.Achieve.FromString(raw).count if raw is not None else 0
+        if before >= target:
             continue
         after = changes.achieves.add(achieve_id=key, count=before + 1)
         db.set_achieve(session.player_id, key, after.SerializeToString())
@@ -104,8 +172,11 @@ def _mask(player):
 
 
 def update(session, instant, row, *, force):
-    counts = _counts(session.player_id)
+    counts = _counts(session.player_id, session)
     old = getattr(session, "newcomer_counts", {})
+    if not force and counts is old:
+        session.newcomer_checked = time.monotonic()
+        return
     changed = pb.AchieveNotice(status=pb.StatusCode_OK)
     for key, value in counts.items():
         if value and (force or old.get(key) != value):

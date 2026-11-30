@@ -79,6 +79,28 @@ def run(base, resources):
             assert len(call(second,"TempPackItemStore").items)==1
             assert storage(other,1000)>=2 and storage(pid,1000)==original
             assert not call(second,"TempPackItemStore").items
+            # Repair old non-contiguous slot keys and stale protobuf indices.
+            with host.lock, db.conn:
+                for slot, template, saved_index in ((2,1001,9),(5,1000,5)):
+                    item = make_item(template,1,other)
+                    item.pack_type = pb.ItemDetail.PackType_TempPack
+                    item.main_item.temp_pack_index = saved_index
+                    db.conn.execute("INSERT INTO private_temp_pack VALUES(?,?,?)", (other,slot,item.SerializeToString()))
+            normalized = call(second,"TempPackSort").temp_pack
+            assert [(i.item_id,i.temp_pack_index) for i in normalized.item_infos] == [(1000,1),(1001,2)]
+            with host.lock, db.conn:
+                db.conn.execute(f"""CREATE TEMP TRIGGER preserve_bag_slot BEFORE INSERT ON private_temp_pack
+                    WHEN NEW.player_id={other} AND NEW.slot=2 BEGIN SELECT RAISE(ABORT,'untouched slot'); END""")
+            try:
+                assert call(second,"TempPackSort").temp_pack == normalized
+                chest = box(other,45,[(1000,2),(1000,3)])
+                gains = pick(second,chest)
+                assert gains.status == pb.StatusCode_OK and amounts(i.main_item for i in gains.items) == [2,3]
+                updated = call(second,"TempPackSort").temp_pack
+                assert amounts(updated.item_infos) == [6,1] and updated.item_infos[1] == normalized.item_infos[1]
+            finally:
+                with host.lock, db.conn:
+                    db.conn.execute("DROP TRIGGER preserve_bag_slot")
             # A compatible weapon can be equipped without knowing another account's state.
             weapon=pick(first,box(pid,43,[(1101104,1)])).items[0]
             instance=weapon.main_item.weapon.instance_id

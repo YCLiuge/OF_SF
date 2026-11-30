@@ -27,6 +27,21 @@ def node_name(value):
     return isinstance(value, str) and NAME.fullmatch(value) is not None
 
 
+def channel_routes(owners):
+    """Index the scenes and channel assignments served by each presence node."""
+    routes = {}
+    for scene, assignment in owners.items():
+        nodes = (assignment,) if isinstance(assignment, str) else assignment
+        for index, node in enumerate(nodes):
+            routes.setdefault(node, {})[scene] = (index, len(nodes))
+    return routes
+
+
+def owns_room(routes, scene, channel):
+    stripe = routes.get(scene)
+    return stripe is not None and (channel - 1) % stripe[1] == stripe[0]
+
+
 @dataclass(frozen=True)
 class Node:
     host: str
@@ -84,11 +99,15 @@ class Topology:
         if not isinstance(scenes, dict) or not 1 <= len(scenes) <= 4096:
             raise ValueError("Expected 1..4096 explicitly assigned scene IDs")
         self.owners = {}
-        for scene, owner in scenes.items():
-            if (not re.fullmatch("[1-9][0-9]{0,9}", scene) or int(scene) > 2**31-1
-                    or not isinstance(owner,str) or owner not in self.nodes):
-                raise ValueError("Invalid scene or unknown owner")
-            self.owners[int(scene)] = owner
+        for scene, assignment in scenes.items():
+            if not re.fullmatch("[1-9][0-9]{0,9}", scene) or int(scene) > 2**31-1:
+                raise ValueError("Invalid scene")
+            names = [assignment] if isinstance(assignment, str) else assignment
+            if (not isinstance(names, list) or not 1 <= len(names) <= len(nodes)
+                    or not all(isinstance(name, str) and name in nodes for name in names)
+                    or len(set(names)) != len(names)):
+                raise ValueError("Expected distinct known owners for this scene's public channels")
+            self.owners[int(scene)] = assignment if isinstance(assignment, str) else tuple(names)
         # Local listening, NAT addresses and paths can differ on each machine.
         identity = {name: [node.pin, *node.uids] for name, node in self.nodes.items()}
         manifest = json.dumps([self.world, identity, scenes], sort_keys=True, separators=(",", ":"))

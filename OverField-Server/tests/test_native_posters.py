@@ -1,10 +1,12 @@
 """Verify all published gallery claims, actual currency changes and multi-star material consumption."""
 import argparse
 from collections import Counter
+from contextlib import closing
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 
-from local_game_service import LocalGameService, pb
+from local_game_service import LocalGameService, MsgId, pb
 from local_identity import LocalIdentity
 from private_dungeons import _table, progress
 from private_shop import balance
@@ -64,6 +66,15 @@ def run(root, resources):
                 character.equipment_presets[0].posters.add(poster_id=target)
                 character.equipment_presets[0].posters.add(poster_id=preset_copy,poster_index=1)
                 db.set_character(pid,character.character_id,character.SerializeToString())
+                # Older owners may only have the instance, or only an acquisition
+                # key written with leading zeros after consumption as a material.
+                alias = max(visible)
+                for template in (10010, alias):
+                    db.conn.execute("DELETE FROM claimed_rewards WHERE player_id=? AND system='got_ids' AND key=?",
+                                    (pid,str(template)))
+                db.del_item_detail(pid,cards[alias])
+                db.conn.execute("INSERT INTO claimed_rewards(player_id,system,key) VALUES(?,'got_ids',?)",
+                                (pid, "00" + str(alias)))
             assert set(listing(a))==visible and set(listing(a).values())=={pb.NotReward}
             assert claim(a,10020).status==pb.StatusCode_CFG_NOT_FOUND
             assert listing(b)=={} and claim(b,10010).status==pb.StatusCode_POSTER_ILLUSTRATION_NOT_ACTIVE
@@ -95,6 +106,39 @@ def run(root, resources):
             assert not listing(b)
             assert [progress(pid,k) for k in (60000245,60000246,80100702,80100704)]==[2,3,1,5]
             assert progress(peer,60000245)==progress(peer,60000246)==0
+            # An external import is eligible only after it commits. A retry must
+            # not grant a second payment even after reconnecting.
+            with closing(sqlite3.connect(root/"game.sqlite")) as importer:
+                row = (peer, "10010")
+                sql = "INSERT INTO claimed_rewards(player_id,system,key) VALUES(?,'got_ids',?)"
+                importer.execute(sql, row)
+                assert claim(b,10010).status == pb.StatusCode_POSTER_ILLUSTRATION_NOT_ACTIVE
+                importer.rollback()
+                assert claim(b,10010).status == pb.StatusCode_POSTER_ILLUSTRATION_NOT_ACTIVE
+                with importer:
+                    importer.execute(sql, row)
+            with host.lock:
+                session = host.active[accounts[1][0]]
+                before = [amount(peer,tid) for tid in (111,112)]
+                seq = session.sequence
+                db.conn.execute(f"""CREATE TEMP TRIGGER fail_gallery BEFORE INSERT ON items
+                    WHEN NEW.player_id={peer} AND NEW.item_id IN (111,112)
+                    BEGIN SELECT RAISE(ABORT, 'gallery test'); END""")
+                try:
+                    body = pb.PosterIllustrationRewardReq(poster_illustration_id=10010).SerializeToString()
+                    try:
+                        host._handle(session, MsgId.PosterIllustrationRewardReq, 10010, body)
+                    except sqlite3.IntegrityError as failure:
+                        assert str(failure) == "gallery test"
+                    else:
+                        raise AssertionError("Expected reward write to fail")
+                    assert not session.responses and session.sequence == seq
+                    assert [amount(peer,tid) for tid in (111,112)] == before
+                    assert not db.conn.execute("SELECT 1 FROM claimed_rewards WHERE player_id=? "
+                                               "AND system='poster_illustration'",(peer,)).fetchone()
+                finally:
+                    db.conn.execute("DROP TRIGGER fail_gallery")
+            assert claim(b,10010).status == pb.StatusCode_OK
     finally:
         host.stop()
     host.start()
@@ -105,6 +149,9 @@ def run(root, resources):
             assert len(listing(a))==112 and set(listing(a).values())=={pb.Reward}
             assert claim(a,10010).status==pb.StatusCode_POSTER_ILLUSTRATION_REWARDED
             assert all(amount(pid,tid)==first[tid]+units for tid,units in total.items())
+        b,again=enter(1)
+        with b:
+            assert again==peer and claim(b,10010).status==pb.StatusCode_POSTER_ILLUSTRATION_REWARDED
     finally:
         host.stop()
     print("PASS 112 native poster gallery awards with real receipts, visible/owned gating, multi-star materials, protected presets, repeat and restart.")

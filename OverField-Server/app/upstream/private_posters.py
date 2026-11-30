@@ -26,6 +26,19 @@ def unlocked(pid):
             if row["item_i_d"] in templates and catalog.get(row.get("illustration_i_d"),{}).get("is_show")}
 
 
+def reward_template(pid, illustration):
+    # unlocked() retains the last owned template when gallery entries share an illustration.
+    rows = _table("Poster", "poster").values()
+    template = next((row["item_i_d"] for row in reversed(rows) if row.get("illustration_i_d") == illustration), None)
+    if template is None:
+        return None
+    if db.conn.execute("SELECT 1 FROM claimed_rewards WHERE player_id=? AND system='got_ids' AND key=?",
+                       (pid, str(template))).fetchone():
+        return template
+    # Older saves may only have the instance (or a noncanonical numeric ledger key).
+    return unlocked(pid).get(illustration)
+
+
 def listing(session, req, rsp):
     pid = session.player_id
     owned = unlocked(pid)
@@ -49,7 +62,7 @@ def reward(session, req, rsp):
         return pb.StatusCode_CFG_NOT_FOUND
     if key in ledger(pid, "poster_illustration"):
         return pb.StatusCode_POSTER_ILLUSTRATION_REWARDED
-    template = unlocked(pid).get(key)
+    template = reward_template(pid, key)
     if not template:
         return pb.StatusCode_POSTER_ILLUSTRATION_NOT_ACTIVE
     quality = _table("Item","item")[template]["quality"]

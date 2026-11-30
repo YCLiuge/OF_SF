@@ -81,7 +81,15 @@ def _goals(template, instant):
             yield goal, field, period
 
 
-def _progress(player, row, goal, period, instant):
+def _season_draws(player, row, instant, limit):
+    start = datetime.fromisoformat(row["opening_time"]).replace(tzinfo=shop.CN).timestamp() if row.get("opening_time") else 0
+    # Once the highest visible threshold is met, older draws cannot affect this response.
+    return db.conn.execute("""SELECT COUNT(*) FROM (
+        SELECT 1 FROM gacha_record WHERE player_id=? AND gacha_time BETWEEN ? AND ? LIMIT ?
+        )""", (player, int(start), int(instant.timestamp()), limit)).fetchone()[0]
+
+
+def _progress(player, row, goal, period, instant, season_draws=None):
     aid, key = row["i_d"], goal["achieve_i_d"]
     rule = res.index("Achieve", "achieve")[key]
     limit = rule["count_param"]
@@ -89,10 +97,9 @@ def _progress(player, row, goal, period, instant):
     if condition == 82 and limit == 1:  # National daily login condition.
         return 1
     if condition == 38 and period == "season":  # The realm keeps timestamped recruit history.
-        start = datetime.fromisoformat(row["opening_time"]).replace(tzinfo=shop.CN).timestamp() if row.get("opening_time") else 0
-        count = db.conn.execute("SELECT COUNT(*) FROM gacha_record WHERE player_id=? AND gacha_time BETWEEN ? AND ?",
-                                (player, int(start), int(instant.timestamp()))).fetchone()[0]
-        return min(limit, count)
+        if season_draws is None:
+            return _season_draws(player, row, instant, limit)
+        return min(limit, season_draws)
     raw = db.get_achieve(player, key)
     count = pb.Achieve.FromString(raw).count if raw else 0
     if condition == 116:  # Count verified finishes even on realms without a generic achievement tracker.
@@ -138,11 +145,16 @@ def _pass_info(session, notice, row, template, instant):
         if info.has_buy and len(tier.get("battle_pass_reward", ())) > 1:
             info.payment_lv_reward_lst.append(level)
     claims = _claim_keys(player, "pass_goal")
-    for goal, field, period in _goals(template, instant):
+    goals = list(_goals(template, instant))
+    rules = res.index("Achieve", "achieve")
+    season_rules = (rules[goal["achieve_i_d"]] for goal, _, period in goals if period == "season")
+    draw_limit = max((rule["count_param"] for rule in season_rules if rule.get("new_achieve_condition") == 38), default=0)
+    season_draws = _season_draws(player, row, instant, draw_limit) if draw_limit else 0
+    for goal, field, period in goals:
         key = goal["achieve_i_d"]
         if f"{aid}:{key}:{period}" in claims:
             getattr(info, field).append(key)
-        notice.quest_info_lst.add(achieve_id=key, count=_progress(player, row, goal, period, instant))
+        notice.quest_info_lst.add(achieve_id=key, count=_progress(player, row, goal, period, instant, season_draws))
 
 
 def _wish_goal(row):

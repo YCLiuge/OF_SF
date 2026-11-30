@@ -13,6 +13,8 @@ services:
     security_opt: ["no-new-privileges:true"]
     environment:
       OF_GAME_HOST: ${OF_GAME_HOST:-127.0.0.1}
+      OF_GAME_DB_CACHE_KIB:
+      OF_GAME_SEND_MODE:
       OF_REGISTRATION: ${OF_REGISTRATION:-closed}
       OF_DISPATCH_URL: ${OF_DISPATCH_URL:-}
       OF_HTTP_HOSTS: ${OF_HTTP_HOSTS:-}

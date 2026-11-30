@@ -104,6 +104,23 @@ def test_world(root):
     topp = Topology(paths["a"])
     assert topp.uid_ranges["b"] == (200000000, 299999999)
     assert topp.owners == {101:"a", 102:"b", 103:"c"}
+    changed = json.loads(paths["a"].read_bytes())
+    striped = root / "channel-owners.json"
+    for assignment in ([], ["a","a"], ["a","missing"], ["a", 4]):
+        changed["scenes"]["101"] = assignment
+        striped.write_text(json.dumps(changed))
+        try:
+            Topology(striped)
+        except ValueError:
+            continue
+        raise AssertionError("Invalid channel assignment accepted")
+    changed["scenes"]["101"] = ["a","c"]
+    striped.write_text(json.dumps(changed))
+    original = Topology(striped)
+    assert original.owners[101] == ("a", "c")
+    changed["scenes"]["101"].reverse()
+    striped.write_text(json.dumps(changed))
+    assert Topology(striped).digest != original.digest
     for field, replacement in (("uids", list(topp.uid_ranges["a"])), ("cert", "a.pem"),
                                ("uids", [0xfffffffe, 0xffffffff])):
         changed = json.loads(paths["a"].read_bytes())

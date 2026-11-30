@@ -1,7 +1,9 @@
 """Private realm chat through normal native TCP, including history, partition changes and offline mailboxes."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import patch
 
 from local_game_service import LocalGameService,MsgId,pb
@@ -9,6 +11,7 @@ from local_game_wire import encode,receive
 from local_identity import LocalIdentity
 from test_game_realm import join,login
 from test_observed_initialization import call
+from utils import db as game_db
 
 NEAR,WORLD,DM=pb.ChatChannel_Default,pb.ChatChannel_ChatRoom,pb.ChatChannel_Private
 
@@ -29,6 +32,90 @@ def texts(notices):
 def history(notices,kind):
     return [m.text for mid,buf in notices if mid==MsgId.ChatMsgRecordInitNotice for notice in [pb.ChatMsgRecordInitNotice.FromString(buf)]
             if notice.type==kind for m in notice.msg]
+
+def check_history_prefetch(host, sender, sender_id, receiver, receiver_id, send):
+    import private_chat
+    import realm_uids
+
+    prepared = Event()
+    resume = Event()
+    snapshots = []
+    read_history = host.chat_history_readers._prepare_history
+    resource_limit = private_chat.global_value
+
+    def require_cold_fallback(*args):
+        raw = read_history(*args)
+        assert isinstance(raw, bytes), "The first access to a pair should use the normal handler"
+        return raw
+
+    def pause_after_read(*args):
+        snapshot = read_history(*args)
+        snapshots.append(snapshot)
+        prepared.set()
+        assert resume.wait(5), "Chat history preparation did not resume"
+        return snapshot
+
+    with patch("private_chat.global_value", side_effect=lambda key:
+               2 if key == "ChatMsgRecordLimit" else resource_limit(key)):
+        assert send(sender,DM,"prefetch first",receiver_id).status==pb.StatusCode_OK
+        assert send(sender,DM,"prefetch second",receiver_id).status==pb.StatusCode_OK
+        with patch.object(host.chat_history_readers, "_prepare_history", side_effect=require_cold_fallback):
+            first = call(receiver, "PrivateChatMsgRecord", target_player_id=sender_id)
+        assert first.status == pb.StatusCode_OK
+        assert [msg.text for msg in first.msg_record] == ["prefetch second", "prefetch first"]
+        with patch.object(host.chat_history_readers, "_prepare_history", side_effect=pause_after_read):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                try:
+                    with host.lock:
+                        reply = pool.submit(call, receiver, "PrivateChatMsgRecord", target_player_id=sender_id)
+                        assert prepared.wait(5), "History must be read while the gameplay lock is held"
+                    snapshot = pb.PrivateChatMsgRecordRsp.FromString(snapshots[0].payload)
+                    assert [msg.text for msg in snapshot.msg_record] == ["prefetch second", "prefetch first"]
+                    assert send(sender,DM,"prefetch newest",receiver_id).status==pb.StatusCode_OK
+                finally:
+                    resume.set()
+                result = reply.result(timeout=5)
+        assert result.status == pb.StatusCode_OK
+        assert [msg.text for msg in result.msg_record] == ["prefetch newest", "prefetch second"]
+        with patch("private_chat.transcript", side_effect=AssertionError("Unchanged history must use its prefetch")):
+            assert call(receiver, "PrivateChatMsgRecord", target_player_id=sender_id) == result
+        statements = []
+        with host.lock:
+            game_db.conn.set_trace_callback(statements.append)
+        try:
+            with patch("private_chat._decode_transcript", side_effect=AssertionError("The current cache should be reused")):
+                assert call(receiver, "PrivateChatMsgRecord", target_player_id=sender_id) == result
+        finally:
+            with host.lock:
+                game_db.conn.set_trace_callback(None)
+        assert not any("UPDATE private_chat_contacts" in sql for sql in statements)
+        with host.lock:
+            assert game_db.conn.execute(
+                "SELECT newest=read_to FROM private_chat_contacts WHERE player=? AND peer=?",
+                (receiver_id,sender_id)).fetchone() == (1,)
+
+        # A wire snapshot made before an operator installs a legacy UID mapping
+        # must be regenerated. The sender and the reader still address the same pair.
+        prepared.clear()
+        resume.clear()
+        alias = sender_id + 100_000
+        with patch.object(host.chat_history_readers, "_prepare_history", side_effect=pause_after_read):
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                reply = pool.submit(call, receiver, "PrivateChatMsgRecord", target_player_id=sender_id)
+                try:
+                    assert prepared.wait(5)
+                    with host.lock, game_db.conn:
+                        game_db.conn.execute("INSERT INTO realm_public_uids VALUES(?,?)", (sender_id, alias))
+                        realm_uids.refresh(game_db.conn)
+                finally:
+                    resume.set()
+                remapped = reply.result(timeout=5)
+        assert [msg.player_id for msg in remapped.msg_record] == [alias, alias]
+        assert call(receiver, "PrivateChatMsgRecord", target_player_id=alias) == remapped
+        with host.lock, game_db.conn:
+            game_db.conn.execute("DELETE FROM realm_public_uids WHERE player_id=?", (sender_id,))
+            realm_uids.refresh(game_db.conn)
+
 
 def run(root,resources):
     ident=LocalIdentity(root/"identity.sqlite3")
@@ -128,6 +215,12 @@ def run(root,resources):
                 assert [(o.player_id,o.is_new_msg) for o in offline]==[(pa,True)]
                 record=call(b,"PrivateChatMsgRecord",target_player_id=pa)
                 assert record.status==pb.StatusCode_OK and record.msg_record[0].text=="离线时的新消息" and len(record.msg_record)==3
+                with host.lock:
+                    game_db.conn.execute("""CREATE TEMP TRIGGER reject_redundant_chat_receipt
+                        BEFORE UPDATE OF read_to ON private_chat_contacts
+                        WHEN NEW.read_to=OLD.read_to AND NEW.newest=OLD.newest
+                        BEGIN SELECT RAISE(ABORT,'Redundant chat receipt update'); END""")
+                assert call(b,"PrivateChatMsgRecord",target_player_id=pa)==record
                 assert not any(mid==MsgId.PrivateChatOfflineNotice for mid,_ in cr)
                 assert call(a,"PrivateChatMsgRecord",target_player_id=pb_id).msg_record[0].text=="离线时的新消息"
                 assert c is not None and pc!=pa and pc!=pb_id
@@ -141,13 +234,15 @@ def run(root,resources):
                 db.execute("INSERT OR REPLACE INTO realm_rules VALUES(1,?)",(json.dumps({"world_min":14,"world_max":16}),))
             host=LocalGameService(ident,root,resources,port=0)
             host.start()
-            a,_,notice,_=connect(0)
-            with a:
+            a,pa,notice,_=connect(0)
+            b,pb_id,_,_=connect(1)
+            with a,b:
                 selected=[pb.ChangeChatChannelRsp.FromString(raw).channel_id for mid,raw in notice if mid==MsgId.ChangeChatChannelRsp]
                 assert selected==[14]
                 assert switch(a,13).status==pb.StatusCode_CHAT_CHANNEL_NOT_EXIST
                 assert switch(a,16).status==pb.StatusCode_OK
                 assert switch(a,17).status==pb.StatusCode_CHAT_CHANNEL_NOT_EXIST
+                check_history_prefetch(host,a,pa,b,pb_id,send)
     finally:
         host.stop()
     print("PASS native local/world/private chat: maps, world partitions 1..9999, DM pair isolation, offline unread/receipts, persistent history/selection, safe rendering and credentials.")

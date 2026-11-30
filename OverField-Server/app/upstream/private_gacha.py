@@ -17,7 +17,6 @@ import private_fashion_gacha as fashion
 
 
 def setup():
-    rewards.setup(db.conn)
     upgrade(db.conn,"authority.")
     fashion.setup()
     db.conn.execute("""CREATE TABLE IF NOT EXISTS private_gacha_picks (
@@ -26,6 +25,11 @@ def setup():
     db.conn.execute("""CREATE TABLE IF NOT EXISTS private_gacha_choices (
         player INTEGER PRIMARY KEY, selected INTEGER NOT NULL)""")
     db.conn.execute("CREATE INDEX IF NOT EXISTS private_gacha_history ON gacha_record(player_id,gacha_id,id)")
+    # Battle pass heartbeats check the newest draw across every pool. The rowid (id)
+    # implicitly follows player_id in this index. Seasonal goals use a separate time range.
+    db.conn.execute("CREATE INDEX IF NOT EXISTS private_gacha_player ON gacha_record(player_id)")
+    db.conn.execute("CREATE INDEX IF NOT EXISTS private_gacha_time ON gacha_record(player_id,gacha_time DESC)")
+    rewards.setup(db.conn)
 
 
 def active():
@@ -53,11 +57,11 @@ def pool_stats(pid, keys):
     # Probe only visible pools through each table's existing index, including on large old saves.
     values = ",".join("(?)" for _ in keys)
     rows = db.conn.execute(f"""WITH listed(pool) AS (VALUES {values})
-        SELECT pool,
-               (SELECT COUNT(*) FROM gacha_record WHERE player_id=? AND gacha_id=listed.pool),
+        SELECT listed.pool,
+               coalesce(c.pulls, (SELECT COUNT(*) FROM gacha_record WHERE player_id=? AND gacha_id=listed.pool)),
                EXISTS(SELECT 1 FROM private_gacha_picks p WHERE p.player=? AND p.pool=listed.pool),
                (SELECT guarantee FROM gacha_guarantee WHERE player_id=? AND gacha_id=listed.pool)
-          FROM listed""", (*keys, pid, pid, pid))
+          FROM listed LEFT JOIN private_gacha_counts c ON c.player=? AND c.pool=listed.pool""", (*keys, pid, pid, pid, pid))
     return {key: (total, picked, misses) for key, total, picked, misses in rows}
 
 
@@ -94,7 +98,7 @@ def selected(pid, pools, banner=CHOICE):
 
 def choice_info(pid, pools, stats=None, banner=CHOICE):
     pick = selected(pid, pools, banner)
-    count = stats[banner][0] if stats is not None else db.get_total_gacha_num(pid, banner)
+    count = stats[banner][0] if stats is not None else rewards.total(db.conn, pid, banner)
     result = pb.GachaInfo(gacha_id=banner, choose_pool_id=pick, gacha_times=count)
     if pick:
         misses = (stats[pick][2] or 0) if stats is not None else db.get_gacha_guarantee(pid, pick)
@@ -197,7 +201,8 @@ def known_poster(pid, template):
                                (pid,)).rowcount
     if migrated:
         db.conn.execute("""INSERT OR IGNORE INTO claimed_rewards(player_id,system,key)
-            SELECT player_id,'got_ids',CAST(item_id AS TEXT) FROM gacha_record WHERE player_id=?""", (pid,))
+            SELECT ?,'got_ids',CAST(item_id AS TEXT) FROM
+                (SELECT DISTINCT item_id FROM gacha_record WHERE player_id=?)""", (pid,pid))
         rows = db.conn.execute("SELECT item_detail_blob FROM items_s WHERE player_id=?", (pid,))
         for (raw,) in rows:
             item = pb.ItemDetail.FromString(raw).main_item
@@ -274,9 +279,11 @@ def draw(session, req, rsp, packet_id):
             rsp.ParseFromString(raw)
             return pb.StatusCode_OK
     status = gameplay.run(session, req, rsp, tutorial.draw if lesson else regular_draw)
-    if status == pb.StatusCode_OK and packet_id:
-        rsp.status = status
-        cache_after_commit(session, "gacha_receipts", request, (lesson, rsp.SerializeToString()))
+    if status == pb.StatusCode_OK:
+        rewards.learn_total(db.conn, session.player_id, rsp.info.gacha_id, rsp.info.gacha_times)
+        if packet_id:
+            rsp.status = status
+            cache_after_commit(session, "gacha_receipts", request, (lesson, rsp.SerializeToString()))
     return status
 
 
@@ -310,7 +317,7 @@ def regular_draw(session, req, rsp, pending):
     if count not in (1, 10):
         return pb.StatusCode_BAD_REQ
     ticket_id, price = config["consume_item" + key + "_i_d"], config["consume_item" + key + "_num"]
-    if config.get("max_times") and db.get_total_gacha_num(pid, key_id) + count > config["max_times"]:
+    if config.get("max_times") and rewards.total(db.conn, pid, key_id) + count > config["max_times"]:
         return pb.StatusCode_BAD_REQ
     pending.balances.change(ticket_id, -price)
     misses = pity_misses(pid, pool)
@@ -338,7 +345,7 @@ def history(session, req, rsp):
         return pb.StatusCode_BAD_REQ
     rsp.gacha_id, rsp.page = req.gacha_id, req.page
     pid = session.player_id
-    rsp.total_page = (db.get_total_gacha_num(pid, key_id) + 4) // 5
+    rsp.total_page = (rewards.total(db.conn, pid, key_id) + 4) // 5
     for item, when in db.conn.execute("""SELECT item_id,gacha_time FROM gacha_record
             WHERE player_id=? AND gacha_id=? ORDER BY id DESC LIMIT 5 OFFSET ?""",
             (pid, key_id, (req.page - 1) * 5)):
