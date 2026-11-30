@@ -5,6 +5,7 @@ from time import monotonic
 from network.msg_id import MsgId
 from proto import net_pb2 as pb
 from private_activity_rewards import _reward
+from private_gameplay_transaction import run
 import private_events
 import private_shop as shop
 from utils import db
@@ -135,14 +136,15 @@ def _pass_info(session, notice, row, template, instant):
     info.total_exp = _read(player, "pass_xp", aid)
     info.level, info.current_exp = _level(template, info.total_exp)
     info.week_exp = _read(player, "pass_week_xp", f"{aid}:{_period(instant)[1]}")
-    info.has_buy = bool(_read(player, "private_pass", template["i_d"]))
+    prepaid = bool(_read(player, "private_pass", template["i_d"]))
+    info.has_buy = prepaid or bool(_read(player, "pass_card", aid))
     keys = _claim_keys(player, "pass_level")
     for tier in template["battle_pass_level_ups"]:
         level = tier["level"]
         if f"{aid}:{level}:free" in keys:
             info.free_lv_reward_lst.append(level)
         # The existing private gift grants the entire premium track on purchase.
-        if info.has_buy and len(tier.get("battle_pass_reward", ())) > 1:
+        if (prepaid and len(tier.get("battle_pass_reward", ())) > 1) or f"{aid}:{level}:paid" in keys:
             info.payment_lv_reward_lst.append(level)
     claims = _claim_keys(player, "pass_goal")
     goals = list(_goals(template, instant))
@@ -214,7 +216,8 @@ def _progress_token(player, rows, instant):
                                   (player, *goals)))
     dungeons = tuple(db.conn.execute("SELECT dungeon_id,dungeon_blob FROM dungeons WHERE player_id=? ORDER BY dungeon_id", (player,)))
     last_draw = db.conn.execute("SELECT max(id) FROM gacha_record WHERE player_id=?", (player,)).fetchone()[0]
-    premium = tuple(_read(player, "private_pass", _template(row)["i_d"]) for row in rows)
+    premium = tuple((_read(player, "private_pass", _template(row)["i_d"]), _read(player, "pass_card", row["i_d"]))
+                    for row in rows)
     return saved, dungeons, last_draw, premium
 
 
@@ -234,24 +237,67 @@ def refresh_progress(session, instant):
     session.send(MsgId.ActivityBattlePassInfoNotice, notice, 0)
 
 
+def _grant_levels(session, rsp, rewards):
+    def settle(session, entries, reply, pending):
+        items = res.index("Item", "item")
+        for key, reward in entries:
+            item, quantity = reward["item_i_d"], reward["item_num"]
+            if item not in items or quantity <= 0:
+                return pb.StatusCode_CFG_NOT_FOUND
+            if db.conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,?,?)",
+                               (session.player_id, "pass_level", key)).rowcount:
+                pending.grant({item: quantity}, reply.rewards)
+        return pb.StatusCode_OK if reply.rewards else pb.StatusCode_BattlePass_LvRewarded
+
+    try:
+        return run(session, rewards, rsp, settle)
+    except (shop.UnsupportedGoods, ValueError):
+        return pb.StatusCode_CFG_NOT_FOUND
+
+
 def level_reward(session, req, rsp):
-    row, template, status = _open_pass(req, shop.now())
+    instant = shop.now()
+    row, template, status = _open_pass(req, instant)
     if status != pb.StatusCode_OK:
         return status
     player, aid = session.player_id, row["i_d"]
-    tier = next((t for t in template["battle_pass_level_ups"] if t["level"] == req.level), None)
-    if not tier:
-        return pb.StatusCode_CFG_NOT_FOUND
-    if not req.is_get_free_reward:
-        return (pb.StatusCode_BattlePass_LvRewarded if _read(player, "private_pass", template["i_d"])
-                else pb.StatusCode_BattlePass_Not_Buy)
     level, _ = _level(template, _read(player, "pass_xp", aid))
-    if level < req.level:
-        return pb.StatusCode_BattlePass_LevelLimit
-    reward = tier["battle_pass_reward"][0]
-    status = _reward(session, "pass_level", f"{aid}:{req.level}:free",
-                     {reward["item_i_d"]: reward["item_num"]}, rsp)
-    return pb.StatusCode_BattlePass_LvRewarded if status == pb.StatusCode_REPEAT_GET_REWARD else status
+    tiers = template["battle_pass_level_ups"]
+    prepaid = bool(_read(player, "private_pass", template["i_d"]))
+    activated = not prepaid and bool(_read(player, "pass_card", aid))
+    if req.level:
+        tier = next((t for t in tiers if t["level"] == req.level), None)
+        if not tier:
+            return pb.StatusCode_CFG_NOT_FOUND
+        if not req.is_get_free_reward and not activated:
+            return pb.StatusCode_BattlePass_LvRewarded if prepaid else pb.StatusCode_BattlePass_Not_Buy
+        if level < req.level:
+            return pb.StatusCode_BattlePass_LevelLimit
+        track = 0 if req.is_get_free_reward else 1
+        entries = tier.get("battle_pass_reward", ())
+        if track >= len(entries):
+            return pb.StatusCode_CFG_NOT_FOUND
+        key = f"{aid}:{req.level}:{'free' if track == 0 else 'paid'}"
+        return _grant_levels(session, rsp, [(key, entries[track])])
+
+    keys = _claim_keys(player, "pass_level")
+    earned = []
+    # The retail one-click request sends level=0 and covers both eligible tracks.
+    for tier in tiers:
+        if tier["level"] > level:
+            break
+        for track, reward in zip(("free", "paid") if activated else ("free",), tier.get("battle_pass_reward", ())):
+            key = f"{aid}:{tier['level']}:{track}"
+            if key not in keys:
+                earned.append((key, reward))
+    if earned:
+        status = _grant_levels(session, rsp, earned)
+        if status != pb.StatusCode_OK:
+            return status
+    notice = pb.ActivityBattlePassInfoNotice(status=pb.StatusCode_OK)
+    _pass_info(session, notice, row, template, instant)
+    session.send(MsgId.ActivityBattlePassInfoNotice, notice, 0)
+    return pb.StatusCode_OK
 
 
 def quest_reward(session, req, rsp):
@@ -260,29 +306,53 @@ def quest_reward(session, req, rsp):
     if status != pb.StatusCode_OK:
         return status
     player, aid = session.player_id, row["i_d"]
-    match = next(((goal, period) for goal, _, period in _goals(template, instant)
-                  if goal["achieve_i_d"] == req.achieve_id), None)
-    if not match:
+    matches = [(goal, period) for goal, _, period in _goals(template, instant)
+               if not req.achieve_id or goal["achieve_i_d"] == req.achieve_id]
+    if req.achieve_id and not matches:
         return pb.StatusCode_CFG_NOT_FOUND
-    goal, period = match
-    key = f"{aid}:{req.achieve_id}:{period}"
-    if key in _claim_keys(player, "pass_goal"):
-        return pb.StatusCode_BattlePass_QuestRewarded
-    if _progress(player, row, goal, period, instant) < res.index("Achieve", "achieve")[req.achieve_id]["count_param"]:
-        return pb.StatusCode_FAIL
     total = _read(player, "pass_xp", aid)
     week_key = f"{aid}:{_period(instant)[1]}"
     week = _read(player, "pass_week_xp", week_key)
-    exp = min(goal["exp"], max(0, template["max_exp"] - week), _max_total(template) - total)
-    if exp <= 0:
-        return pb.StatusCode_BattlePass_MaxLevel if total >= _max_total(template) else pb.StatusCode_FAIL
-    if not db.conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,?,?)",
+    max_total = _max_total(template)
+    max_week = template["max_exp"]
+    keys = _claim_keys(player, "pass_goal")
+    rules = res.index("Achieve", "achieve")
+    draw_limit = max((rules[g["achieve_i_d"]]["count_param"] for g, p in matches
+                      if p == "season" and rules[g["achieve_i_d"]].get("new_achieve_condition") == 38), default=0)
+    draws = _season_draws(player, row, instant, draw_limit) if draw_limit else 0
+    added = 0
+    for goal, period in matches:
+        goal_id = goal["achieve_i_d"]
+        key = f"{aid}:{goal_id}:{period}"
+        if key in keys:
+            if req.achieve_id:
+                return pb.StatusCode_BattlePass_QuestRewarded
+            continue
+        if _progress(player, row, goal, period, instant, draws) < rules[goal_id]["count_param"]:
+            if req.achieve_id:
+                return pb.StatusCode_FAIL
+            continue
+        exp = min(goal["exp"], max_week - week - added, max_total - total - added)
+        if exp <= 0:
+            if req.achieve_id:
+                return pb.StatusCode_BattlePass_MaxLevel if total >= max_total else pb.StatusCode_FAIL
+            break
+        if db.conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,?,?)",
                            (player, "pass_goal", key)).rowcount:
-        return pb.StatusCode_BattlePass_QuestRewarded
-    _write(player, "pass_xp", aid, total+exp)
-    _write(player, "pass_week_xp", week_key, week+exp)
-    rsp.add_exp, rsp.current_total_exp, rsp.current_week_exp = exp, total+exp, week+exp
-    rsp.current_lv, rsp.current_exp = _level(template, total+exp)
+            added += exp
+        elif req.achieve_id:
+            return pb.StatusCode_BattlePass_QuestRewarded
+        if req.achieve_id:
+            break
+    if added:
+        _write(player, "pass_xp", aid, total + added)
+        _write(player, "pass_week_xp", week_key, week + added)
+    rsp.add_exp, rsp.current_total_exp, rsp.current_week_exp = added, total + added, week + added
+    rsp.current_lv, rsp.current_exp = _level(template, total + added)
+    if not req.achieve_id:
+        notice = pb.ActivityBattlePassInfoNotice(status=pb.StatusCode_OK)
+        _pass_info(session, notice, row, template, instant)
+        session.send(MsgId.ActivityBattlePassInfoNotice, notice, 0)
     return pb.StatusCode_OK
 
 

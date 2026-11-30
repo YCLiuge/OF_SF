@@ -25,6 +25,13 @@ class Handler(PacketHandler):
             session.send(MsgId.ItemUseRsp,rsp,packet_id)
             return
         tag = res.index("Item", "item").get(req.item_id, {}).get("new_bag_item_tag")
+        if tag in (pb.EBagItemTag_MonthlyCard, pb.EBagItemTag_BattlePassCard):
+            from private_activation_cards import activate
+            return cached_mutation(session, "ItemUse", data, packet_id, activate)
+        if tag in (pb.EBagItemTag_MonthlyGiftCard, pb.EBagItemTag_BattlePassGiftCard):
+            rsp.status = pb.StatusCode_BAD_REQ
+            session.send(MsgId.ItemUseRsp, rsp, packet_id)
+            return
         if tag == pb.EBagItemTag_PetGrid:
             from private_pets import expand
             return cached_mutation(session, "ItemUse", data, packet_id, expand)

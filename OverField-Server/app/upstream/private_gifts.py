@@ -139,6 +139,13 @@ def claim(player, shop_id, grid_id, request_id, *, pool=0):
         extra.append((MsgId.ActivityGiftBuyNotice, pb.ActivityGiftBuyNotice(
             status=pb.StatusCode_OK, activity_gift_id=activity["i_d"])))
     if battle_pass:
+        # An activation card already opened this track. Selling the private
+        # all-rewards gift as well would pay its previously claimed tiers twice.
+        if any(db.conn.execute("SELECT 1 FROM player_kv WHERE player_id=? AND ns='pass_card' AND k=? AND v<>0",
+                               (player, str(row["i_d"]))).fetchone()
+               for row in res.index("Activity","activity").values()
+               if row.get("new_activity_type") == 3 and row.get("activity_i_d") == battle_pass["i_d"]):
+            return failure(pb.StatusCode_BattlePass_HasBuy)
         owns_pass = db.conn.execute("SELECT 1 FROM player_kv WHERE player_id=? AND ns='private_pass' AND k=?",
                                     (player,str(battle_pass["i_d"]))).fetchone()
         if not owns_pass:
