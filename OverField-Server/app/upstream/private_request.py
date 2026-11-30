@@ -54,6 +54,7 @@ def cached_mutation(session, name, data, packet_id, method, *, context=()):
         if packet_id and reply.status == pb.StatusCode_OK:
             cache_after_commit(session, "mutation_receipts", key, reply.SerializeToString())
     session.send(getattr(MsgId, name + "Rsp"), reply, packet_id)
+    return reply
 
 
 def handler(name, update, *, replay=False):

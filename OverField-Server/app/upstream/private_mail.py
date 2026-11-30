@@ -169,7 +169,8 @@ def claim(pid, mails, rsp):
                     receipt.items.extend(grant.items)
                     pack.items.extend(inventory.items)
                     gift_notices.extend(extra)
-                elif status in (pb.StatusCode_SHOP_GRID_BUY_NUM_LIMIT, pb.StatusCode_Activity_Close, pb.StatusCode_MAIL_NO_REWARD):
+                elif status in (pb.StatusCode_SHOP_GRID_BUY_NUM_LIMIT, pb.StatusCode_Activity_Close,
+                                pb.StatusCode_MAIL_NO_REWARD, pb.StatusCode_BattlePass_HasBuy):
                     # A different entry point may have exhausted this offer, or its season may have ended.
                     if rsp.operate_type == CLAIM:
                         rsp.status = status

@@ -7,6 +7,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from local_game_service import LocalGameService, MsgId, pb
+from local_game_wire import receive
 from local_identity import LocalIdentity
 from private_dungeons import _table
 from private_shop import CN
@@ -20,7 +21,7 @@ from utils import db
 def run(root, resources):
     pid_a = 7001
     identity = LocalIdentity(root/"identity.sqlite3")
-    accounts = [identity.create_profile(s) for s in ("扭蛋甲","扭蛋乙")]
+    accounts = [identity.create_profile(s) for s in ("扭蛋甲", "扭蛋乙", "扭蛋历史")]
     game = LocalGameService(identity, root, resources, port=0)
     all_wheels = [e for e in available() if e["kind"] == "turntable"]
     assert len(all_wheels)==50 and len({r["name"] for r in all_wheels})==28
@@ -36,7 +37,17 @@ def run(root, resources):
                    for w in frame.activities if w.activity_id==pid_a)
         return sock,pid,wheel
     def pull(s,seq,n=1):
-        return rpc(s,"ActivityTurntableDraw",seq,activity_id=pid_a,draw_times=n)
+        response, notices = rpc(s, "ActivityTurntableDraw", seq, activity_id=pid_a, draw_times=n)
+        assert not any(isinstance(frame, pb.ActivityTurntableDataNotice) for frame in notices), "draw snapshot arrived before the result"
+        if response.status == pb.StatusCode_OK:
+            for _ in range(25):
+                header, body = receive(s)
+                if header.msg_id == MsgId.ActivityTurntableDataNotice:
+                    notice = pb.ActivityTurntableDataNotice.FromString(body)
+                    assert len(notice.activities) == 1 and notice.activities[0].activity_id == pid_a
+                    return response, notice.activities[0]
+            raise AssertionError("missing draw snapshot after the result")
+        return response, None
     def history(s,seq,page):
         return rpc(s,"ActivityTurntableRecord",seq,activity_id=pid_a,page=page)[0]
     def choose_normal(items,**kw):
@@ -58,14 +69,19 @@ def run(root, resources):
                 assert pull(sock,13)[0].status==pb.StatusCode_ITEM_NOT_ENOUGH
                 assert not history(sock,14,1).records
                 with patch("private_turntable.random.choices",side_effect=choose_normal):
-                    assert len(pull(sock,15,10)[0].reward_indexes)==10
+                    ten, after_ten = pull(sock,15,10)
+                    assert len(ten.reward_indexes) == 10
+                    used = Counter(ten.reward_indexes)
+                    assert all(after_ten.items[i].remain_count == cell.remain_count - used[i] for i, cell in wheel.items.items())
                     with game.lock,db.conn:
                         assert balance(pid,126)==30
                         set_balance(pid,108,6)
                     discounted, notices = pull(sock,16)
                     assert discounted.status==pb.StatusCode_OK
-                    assert any(not m.activities[0].single_discount for m in notices if isinstance(m,pb.ActivityTurntableDataNotice))
+                    assert not notices.single_discount
                     assert pull(sock,16)[0]==discounted
+                    replay, fresh = pull(sock,15,10)
+                    assert replay == ten and fresh == notices
                     with game.lock:
                         assert balance(pid,108)==0 and balance(pid,126)==30
                 assert history(sock,17,1).total_page==2 and len(history(sock,18,2).records)==1
@@ -78,8 +94,7 @@ def run(root, resources):
                     result, notices=pull(sock,20,10)
                     assert result.status==pb.StatusCode_OK and len(result.reward_indexes)==3
                     assert result==pull(sock,20,10)[0]
-                assert any(all(i.remain_count==0 for i in m.activities[0].items.values())
-                           for m in notices if isinstance(m,pb.ActivityTurntableDataNotice))
+                assert all(i.remain_count == 0 for i in notices.items.values())
                 with game.lock:
                     gains=Counter()
                     for index,s in wheel.items.items():
@@ -111,6 +126,36 @@ def run(root, resources):
                 with game.lock:
                     assert balance(other,108)==0
                 configure(root,override,plaza=True)
+                past, imported, _ = connect(2)
+                past.close()
+                special = [index for index, cell in wheel.items.items() if cell.is_special]
+                ordinary = [index for index, cell in wheel.items.items() if not cell.is_special]
+                left = {special[-1]: 1}
+                needed = 9
+                for index in ordinary[1:]:
+                    left[index] = min(needed, wheel.items[index].remain_count)
+                    needed -= left[index]
+                assert needed == 0
+                rows = [(index, cell.item_id, cell.item_num) for index, cell in wheel.items.items()
+                        for _ in range(cell.remain_count - left.get(index, 0) + (index == ordinary[0]))]
+                with game.lock, db.conn:
+                    db.conn.executemany("INSERT INTO private_wheel_draws VALUES(?,?,?,?,?,?,?,1)",
+                                        ((imported, pid_a, seq, *row, int(when.timestamp())) for seq, row in enumerate(rows, 1)))
+                    set_balance(imported, 126, 10)
+                old_save, _, corrected = connect(2)
+                with old_save:
+                    assert corrected.items[ordinary[0]].remain_count == 0
+                    assert sum(cell.remain_count for cell in corrected.items.values()) == 10
+                    with patch("private_turntable.random.choices", side_effect=choose_normal):
+                        one, state = pull(old_save, 203)
+                    assert one.status == pb.StatusCode_OK and sum(cell.remain_count for cell in state.items.values()) == 9
+                    assert pull(old_save, 204, 10)[0].status == pb.StatusCode_TURNTABLE_NO_REWARD_REMAIN
+                    with patch("private_turntable.random.choices", side_effect=choose_theme):
+                        final, state = pull(old_save, 205)
+                    assert final.status == pb.StatusCode_OK and not any(cell.remain_count for cell in state.items.values())
+                    with game.lock:
+                        assert balance(imported, 126) == 8
+                    assert pull(old_save, 206)[0].status == pb.StatusCode_TURNTABLE_NO_REWARD_REMAIN
         finally:
             game.stop()
         game.start()

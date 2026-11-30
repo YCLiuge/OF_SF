@@ -13,6 +13,7 @@ import zipfile
 from local_identity import LocalIdentity
 from local_game_service import LocalGameService,MsgId,pb
 from local_game_wire import encode,receive
+from private_entitlements import CHAT_EMOTES_WITHOUT_SPRITES
 from private_profiles import create_profile_server
 from save_import_data import project_file
 from test_private_profiles import request
@@ -81,7 +82,7 @@ def read_inherited_role(client,catalog):
         elif header.msg_id==MsgId.AchieveActionUnLockNotice:
             actions.update(pb.AchieveActionUnLockNotice.FromString(raw).action_id_lst)
         elif header.msg_id==MsgId.ChatUnLockExpressionNotice:
-            assert set(pb.ChatUnLockExpressionNotice.FromString(raw).expression_id)==catalog.emoji
+            assert set(pb.ChatUnLockExpressionNotice.FromString(raw).expression_id)==catalog.emoji.difference(CHAT_EMOTES_WITHOUT_SPRITES)
             break
     else:
         raise AssertionError("Missing complete native collection notices")
@@ -150,6 +151,10 @@ def run(root,resources):
     fixture["decoded"]["rod_inventory"]=record("GetWeaponRsp",{"items":[
         {"main_item":{"item_id":1006006,"weapon":{"weapon_id":1006006,"instance_id":rod_id+1,"level":16,"star":1,"durability":202}}},
         {"main_item":{"item_id":1006010,"weapon":{"weapon_id":1006010,"instance_id":rod_id+2,"level":1,"star":1}}}]})
+    history_stamp = 1760976000
+    fixture["decoded"]["book"] = record("GetAchieveOneGroupRsp", {"current_group_achieve_info": {
+        "group_id": 60010000, "rewarded_achieve_id_lst": [60010012],
+        "finish_achieve_lst": [{"achieve_id": 60010012, "finish_time": history_stamp}]}})
     (folder/"snapshot.json").write_text(json.dumps(fixture),encoding="utf8")
     (folder/"private-server-import.json").write_text("DO-NOT-COPY",encoding="utf8")
     archive=root/"export.zip"
@@ -187,6 +192,7 @@ def run(root,resources):
         status,info=call("import-preview",{**auth,"data":data})
         assert status==200 and info["eligible"] and info["counts"]["探索员"]==1,info
         assert info["counts"]["可恢复宠物"]==1 and info["counts"]["缺少可用明细的宠物"]==2
+        assert info["counts"]["成就获得日期"] == 1
         assert any("共 3 只" in msg and "明细 1 只" in msg for msg in info["warnings"])
         assert db.conn.execute("SELECT COUNT(*) FROM private_slots").fetchone()[0]==0
         key={"preview_id":info["preview_id"]}
@@ -240,6 +246,8 @@ def run(root,resources):
         with db.conn:db.conn.execute("UPDATE players SET hide_value=hide_value|4 WHERE player_id=?",(pid,))
         assert call("import-undo",auth)[0]==200 and call("import-undo",auth)[0]==200
         assert db.conn.execute("SELECT sign,hide_value&6 FROM players WHERE player_id=?",(pid,)).fetchone()==("",4)
+        assert not db.conn.execute("SELECT 1 FROM player_kv WHERE player_id=? AND ns='achieve_finish' AND k='60010012'", (pid,)).fetchone()
+        assert not db.conn.execute("SELECT 1 FROM claimed_rewards WHERE player_id=? AND system='achieve_one' AND key='60010012'", (pid,)).fetchone()
         assert not any(pb.ItemDetail.FromString(raw).main_item.weapon.weapon_id in (1006005,1006006,1006010)
                        for raw in db.get_item_detail(pid,table="items_s"))
         assert not list(owned_pets(pid)) and not db.get_players_info(pid,"pet_instance_id")[0] and capacity(pid)==100
@@ -250,6 +258,9 @@ def run(root,resources):
         client,_,_=login(game.port,new["ticket"])
         with closing(client):
             main,scene=read_inherited_role(client,game.entitlements)
+            book = native_call(client, "GetAchieveOneGroup", group_id=60010000).current_group_achieve_info
+            assert [(row.achieve_id, row.finish_time) for row in book.finish_achieve_lst] == [(60010012, history_stamp)]
+            assert list(book.rewarded_achieve_id_lst) == [60010012]
             assert main.sign==sig and main.hide_value&2
             assert native_call(client,"OtherPlayerInfo",player_id=main.player_id).other_info.sign==sig
             assert native_call(client,"ChangeSign",sign="玩家已修改").sign=="玩家已修改"

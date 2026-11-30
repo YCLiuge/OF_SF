@@ -157,10 +157,13 @@ class Assets:
         import plaza_assets
         from realm_blessings import validate_plan
         series = RESOURCE_SERIES[getattr(self, "build", BUILD)]
-        if not series.edit_plaza:
-            return self.patch
-        config = validate_plan(config, active_only=True)
         stock_bundle = series.patches[self.patch].plaza_bundle
+        if not series.edit_plaza:
+            if stock_bundle not in plaza_assets.ITEM_ICON_SHEETS:
+                return self.patch
+            config = {}
+        else:
+            config = validate_plan(config, active_only=True)
         with self.plaza_lock:
             if config == self.plaza_config:
                 return self.plaza_version

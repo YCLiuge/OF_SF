@@ -8,6 +8,7 @@ from private_dungeons import _table, reward_items
 import private_shop as shop
 from private_gameplay_transaction import grant_typed
 from utils import db
+from utils.achievement_dates import group_dates
 
 
 def _claimed(player,system):
@@ -154,10 +155,13 @@ def one_group(session,req,rsp):
     info=rsp.current_group_achieve_info
     info.group_id=req.group_id
     singles=_claimed(player,"achieve_one")
+    dates=group_dates(db.conn,player,(row["achieve_condition_i_d"] for row in group))
     for row in group:
         key=row["achieve_condition_i_d"]
         raw=db.get_achieve(player,key)
         if raw:info.achieve_lst.add().ParseFromString(raw)
         if str(key) in singles:info.rewarded_achieve_id_lst.append(key)
+        if stamp := dates.get(key):
+            info.finish_achieve_lst.add(achieve_id=key,finish_time=stamp)
     rsp.is_reward=str(req.group_id) in _claimed(player,"achieve_group")
     return pb.StatusCode_OK

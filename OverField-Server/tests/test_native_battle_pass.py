@@ -79,6 +79,15 @@ def run(state, resources):
                                         (pid, 1, 1, int(clock[0].timestamp())))
                 assert goal(a, SEASON).status == pb.StatusCode_OK
                 assert goal(b, SEASON).status != pb.StatusCode_OK
+                with game.lock, db.conn:
+                    db.conn.executemany("INSERT INTO gacha_record(player_id,gacha_id,item_id,gacha_time) VALUES(?,?,?,?)",
+                                        ((bid, 1, 1, int(clock[0].timestamp())) for _ in range(20)))
+                combined = goal(b, 0, TEMPLATE)
+                assert combined.status == pb.StatusCode_OK and combined.add_exp > 0
+                assert combined.current_total_exp == 200 + combined.add_exp
+                assert goal(b, SEASON).status == pb.StatusCode_BattlePass_QuestRewarded
+                assert goal(b, SEASON + 1).status == pb.StatusCode_BattlePass_QuestRewarded
+                assert goal(b, 0).add_exp == 0
                 stars = count(pid, 102)
                 paid = call(a, "ActivityBattlePassBuyExp", activity_battle_pass_id=PASS)
                 assert paid.status == pb.StatusCode_OK and paid.battle_pass_lv >= 1 and count(pid, 102) == stars-50
@@ -86,6 +95,8 @@ def run(state, resources):
                 coin = count(pid, item["item_i_d"])
                 assert tier(a, 1).status == pb.StatusCode_OK and count(pid,item["item_i_d"]) == coin+item["item_num"]
                 assert tier(a, 1, aid=TEMPLATE).status == pb.StatusCode_BattlePass_LvRewarded
+                assert tier(a, 0).status == pb.StatusCode_OK
+                assert count(pid, item["item_i_d"]) == coin + item["item_num"]
                 assert wish_reward(a).status != pb.StatusCode_OK
                 assert call(a, "ActivityUploadWishTxt", activity_id=WISH, txt=" ").status != pb.StatusCode_OK
                 text = call(a, "ActivityUploadWishTxt", activity_id=WISH, txt="希望重逢")
@@ -108,13 +119,13 @@ def run(state, resources):
         game.start()
         try:
             a, _, info, wish = connect(0, draws=27)
-            b, _, other, wish_b = connect(1)
+            b, _, other, wish_b = connect(1, draws=20)
             with a,b:
-                assert info.has_buy and list(info.free_lv_reward_lst) == [1]
+                assert info.has_buy and list(info.free_lv_reward_lst) == list(range(1, paid.battle_pass_lv + 1))
                 assert len(info.payment_lv_reward_lst) == 70 and tier(a,1,False).status == pb.StatusCode_BattlePass_LvRewarded
                 assert set(info.season_achieve_reward_lst) == {SEASON} and list(info.daily_achieve_reward_lst) == [DAILY]
                 assert wish.param1 and wish.pool_achieve[0].is_reward and not wish_b.param1 and not wish_b.pool_achieve[0].is_reward
-                assert not other.has_buy and not other.free_lv_reward_lst and other.total_exp == 200
+                assert not other.has_buy and not other.free_lv_reward_lst and other.total_exp == combined.current_total_exp
                 clock[0] = datetime(2027,1,1,0,0,tzinfo=CN)
                 assert goal(a,DAILY).status == pb.StatusCode_Activity_Close
                 assert tier(a,1).status == pb.StatusCode_Activity_Close

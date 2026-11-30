@@ -1,4 +1,6 @@
 """Read national area and character achievement configuration against the current private role."""
+from collections import Counter
+
 from private_dungeons import _table, progress
 from private_region_devices import objectives
 from proto import net_pb2 as pb
@@ -38,6 +40,29 @@ def area_list(session, req, rsp):
     return pb.StatusCode_OK
 
 
+def _completed_medal_tracks(player, entries, tiers, claimed):
+    totals = Counter()
+    for entry in entries:
+        totals[entry["item_i_d"]] += entry["item_count"]
+    guaranteed = {tier["unlock_item_i_d"] for tier in tiers if tier["num"] in claimed
+                  and tier.get("reward_item_i_d") and tier["unlock_item_i_d"] in totals
+                  and tier["unlock_item_count"] >= totals[tier["unlock_item_i_d"]]}
+
+    # The old importer kept earned medals in the bag even when it omitted
+    # the character-specific progress and receipt lists. A partial stack
+    # cannot identify which events were completed.
+    possible = set()
+    for item in totals.keys() - guaranteed:
+        raw = db.get_item_detail(player, item)
+        stack = pb.ItemDetail.FromString(raw).main_item if raw else None
+        if stack and stack.HasField("base_item") and stack.base_item.num >= totals[item]:
+            possible.add(item)
+    if possible and db.conn.execute("""SELECT 1 FROM private_slots s JOIN private_import_receipt r ON r.slot=s.slot
+        WHERE s.player_id=? AND r.player=s.player_id AND r.state='applied'""", (player,)).fetchone():
+        guaranteed.update(possible)
+    return guaranteed
+
+
 def character_list(session, req, rsp):
     cid = req.character_id
     config = _table("Character","character").get(cid)
@@ -61,18 +86,21 @@ def character_list(session, req, rsp):
             suffix = key.split(":",1)[1]
             if 0 < len(suffix) <= 10 and suffix.isascii() and suffix.isdigit():
                 collection.add(int(suffix))
+    entries = achievement.get("achieve_info", ())
+    tiers = reward.get("achieve_reward_info", ())
+    full_tracks = _completed_medal_tracks(session.player_id, entries, tiers, indexes)
     accepted_badges = set()
-    for entry in achievement.get("achieve_info", ()):
+    for entry in entries:
         objective = entry["achieve_i_d"]
         cfg = _table("Achieve","achieve")[objective]
         target = cfg["count_param"]
         current = progress(session.player_id, objective)
         if cfg.get("param") == [cid]:
             current = max(current, facts.get(cfg.get("new_achieve_condition"), 0))
-        if objective in badges:
+        if objective in badges or entry["item_i_d"] in full_tracks:
             current = target
             accepted_badges.add(objective)
         rsp.character_achievement_lst.add(achieve_id=objective, count=min(current,target))
     rsp.rewarded_id_lst.extend(sorted(accepted_badges))
-    rsp.has_rewarded_ids.extend(sorted(indexes & {r["num"] for r in reward.get("achieve_reward_info", ())}))
+    rsp.has_rewarded_ids.extend(sorted(indexes & {r["num"] for r in tiers}))
     return pb.StatusCode_OK

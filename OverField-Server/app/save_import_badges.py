@@ -56,7 +56,7 @@ def restore(pid,tree):
         ach=pb.Achieve.FromString(raw) if raw else pb.Achieve(achieve_id=key)
         if count>ach.count:
             ach.count=count
-            db.set_achieve(pid,key,ach.SerializeToString())
+            db.set_achieve(pid,key,ach.SerializeToString(),record_finish=False)
     for key in tree["claimed"]:
         mark("badge_achieve",key)
 

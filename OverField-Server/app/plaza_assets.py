@@ -9,6 +9,8 @@ from realm_plaza import KOI, koi_deadline, controlled_activities, photo_deadline
 STOCK_BUNDLE = "e49d461782ed9bf3309d2c35662e132a"
 NOVEMBER_BUNDLE = "4479579c8fb33fb720ec2dadebe34778"
 EVENING_BUNDLE = "63fd83b3b51cecbc1d604f40f76db609"
+STEAM_BUNDLE = "8e5209607608c9f21858e9ab8cc1901c"
+STEAM_NOVEMBER_BUNDLE = "67119e90eb02d8f49e242dbf13ac9bf4"
 # TextAsset payload bounds verified against each digest-pinned serialized file.
 SHEETS = {"BlessingTree":(11185388,19948), "Scene": (10000616, 21774), "Activity": (8130600, 19041), "SeasonalMiniGames": (7522068, 191),
           "ActivityJinli": (11632344,39), "NPC": (11760004,14188), "ActivityFashionShow": (719004,186)}
@@ -19,9 +21,11 @@ SHEETS_EVENING = {"BlessingTree":(11267716,19948), "Scene":(10083472,21245), "Ac
                   "SeasonalMiniGames":(7604876,191),"ActivityJinli":(11714672,39),"NPC":(11842332,14188),
                   "ActivityFashionShow":(719004,186)}
 KNOWN_BUNDLES = {STOCK_BUNDLE:(SHEETS,b"39ae3d4a",0xb04965e4), NOVEMBER_BUNDLE:(SHEETS_NOVEMBER,b"af6e22c5",0xbad7850d),
-                 EVENING_BUNDLE:(SHEETS_EVENING,b"cd728b48",0x41ded439)}
-# These stock UI TextAssets were verified against both content digests.
-ITEM_ICON_SHEETS = {STOCK_BUNDLE: (5437228, 1140537), EVENING_BUNDLE: (5511884, 1144065)}
+                 EVENING_BUNDLE:(SHEETS_EVENING,b"cd728b48",0x41ded439),
+                 STEAM_BUNDLE:(None,b"7bcd2294",0xdf52437c), STEAM_NOVEMBER_BUNDLE:(None,b"1b2d0a89",0x387472f9)}
+# Each TextAsset offset is bound to the original bundle digest.
+ITEM_ICON_SHEETS = {STOCK_BUNDLE: (5437228, 1140537), EVENING_BUNDLE: (5511884, 1144065),
+                    STEAM_BUNDLE: (12229092, 1103433), STEAM_NOVEMBER_BUNDLE: (12362988, 1105738)}
 # Dungeon and Abyss TextAssets in each verified national PC package.
 ABYSS_SHEETS = {
     STOCK_BUNDLE: ((7668024, 50396), (8056280, 18080)),
@@ -31,6 +35,7 @@ _GIFT = b"Texture/Item/Item/Libao/"
 _CHEST = b"Texture/Item/Item/item_baoxiang_03"
 _NOSE = b"Texture/Item/Facejewelry/Fashion_31"
 _PET = b"Texture/Item/Pet/Item/"
+_ITEM = b"Texture/Item/Item/"
 ITEM_ICONS = {
     key: ((_GIFT + f"{'item' if key == 6023110 else 'Item'}_libao_{key}".encode(), _GIFT, _GIFT),
           (_CHEST, _CHEST, _GIFT))
@@ -43,6 +48,27 @@ ITEM_ICONS.update({
     200100000: ((_PET + b"Icon_BackpackExpansion", _PET, _PET),
                 (b"Texture/Icon/icon_beibaorongliang_01", _PET, _PET)),
 })
+
+
+def _card_icons(missing, available):
+    return ((_ITEM + missing, _ITEM + missing + b"_128", _ITEM),
+            (_ITEM + available, _ITEM + available + b"_128", _ITEM))
+
+
+# Use the installed activation-card art for the respective gift cards. The third
+# intimacy gift uses the first intimacy gift's art and clears its unused detail path.
+# These three rows together preserve the serialized TextAsset width.
+GIFT_ICON_FIXES = {
+    129: _card_icons(b"icon_yuekazengsong", b"icon_yuekajihuo"),
+    130: _card_icons(b"icon_BPkazengsong", b"icon_BPkajihuo"),
+    1503: ((_ITEM, _ITEM, _ITEM), (_ITEM + b"item_tangguo_01", _ITEM + b"item_tangguo_01", b"")),
+}
+
+
+def item_icon_replacements(digest):
+    if digest in (STEAM_BUNDLE, STEAM_NOVEMBER_BUNDLE):
+        return GIFT_ICON_FIXES
+    return ITEM_ICONS | GIFT_ICON_FIXES if digest == EVENING_BUNDLE else ITEM_ICONS
 
 # The 11/25 table rescheduled rows 45–58. Each replacement refers to the identical prefab path.
 NOVEMBER_THEME_ROWS={45:22,46:23,47:20,49:21,50:4,51:5,52:6,53:7,54:8,55:9,56:10,57:11,58:23}
@@ -125,7 +151,7 @@ def _replace_field(data, field, begin, end, payload):
     data[start:end] = _field_prefix(field, len(payload)) + payload
 
 
-def _edit_icons(node, offset, size):
+def _edit_icons(node, offset, size, replacements):
     if struct.unpack_from("<I", node, offset-4)[0] != size:
         raise ValueError("Unexpected UI TextAsset length")
     sheet = bytearray(node[offset:offset+size])
@@ -138,21 +164,21 @@ def _edit_icons(node, offset, size):
             continue
         row = bytearray(group[left:right])
         ident = next(_fields(row,0,len(row)))
-        if ident[0] != 1 or ident[2] is not None or ident[1] not in ITEM_ICONS:
+        if ident[0] != 1 or ident[2] is not None or ident[1] not in replacements:
             continue
         item = ident[1]
         if item in seen:
             raise ValueError("Duplicate native icon row")
         seen.add(item)
-        expected, replacements = ITEM_ICONS[item]
+        expected, icons = replacements[item]
         slots = [(a,b) for number,a,b in _fields(row,0,len(row)) if number == 2]
         if tuple(row[a:b] for a,b in slots) != expected:
             raise ValueError("Unexpected stock icon paths")
-        for (a,b), path in reversed(list(zip(slots,replacements))):
+        for (a,b), path in reversed(list(zip(slots,icons))):
             if row[a:b] != path:
                 _replace_field(row,2,a,b,path)
         _replace_field(group,1,left,right,row)
-    if seen != ITEM_ICONS.keys():
+    if seen != replacements.keys():
         raise ValueError("Missing native icon row")
     _replace_field(sheet,1,group_begin,group_end,group)
     if len(sheet) != size:
@@ -284,10 +310,10 @@ def updated_bundle(blob, config):
     if digest in ABYSS_SHEETS:
         _open_rotating_abyss(node, *ABYSS_SHEETS[digest])
     if digest in ITEM_ICON_SHEETS:
-        _edit_icons(node, *ITEM_ICON_SHEETS[digest])
-    if "theme" in config:
+        _edit_icons(node, *ITEM_ICON_SHEETS[digest], item_icon_replacements(digest))
+    if layout[0] and "theme" in config:
         _stage_dates(node, config, layout[0])
-    if config.get("blessings"):
+    if layout[0] and config.get("blessings"):
         from realm_blessings import dates
         edit_dates(node,layout[0],"BlessingTree",1,2,{row["id"]:dates(row) if row["enabled"] else (OFF_START,OFF_END)
                     for row in config["blessings"]})

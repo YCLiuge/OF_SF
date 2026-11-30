@@ -34,7 +34,7 @@ def state(player, event):
 
 
 def slots_left(slots, counts):
-    return {s["index"]: s["limit_num"] - counts.get(s["index"],0) for s in slots}
+    return {s["index"]: max(0, s["limit_num"] - counts.get(s["index"], 0)) for s in slots}
 
 
 def finished(slots, left):
@@ -67,6 +67,14 @@ def send(session, activities):
         session.send(MsgId.ActivityTurntableDataNotice, notice, 0)
 
 
+def send_after_draw(session, event):
+    from private_events import current, settings
+    activity = res.index("Activity", "activity")[event]
+    instant = shop.now()
+    if active := current(activity, instant, settings(instant)):
+        send(session, (active,))
+
+
 def draw(session, req, rsp):
     return run(session, req, rsp, settle)
 
@@ -87,7 +95,7 @@ def settle(session, req, rsp, pending):
     player, event = session.player_id, req.activity_id
     counts, discount = state(player,event)
     left = slots_left(slots,counts)
-    if finished(slots,left):
+    if finished(slots,left) or sum(left.values()) < req.draw_times:
         return pb.StatusCode_TURNTABLE_NO_REWARD_REMAIN
     discounted = discount and req.draw_times == 1
     if discounted:
@@ -106,7 +114,6 @@ def settle(session, req, rsp, pending):
         hit = random.choices(choices,weights=[s["weight"] for s in choices],k=1)[0]
         idx = hit["index"]
         left[idx] -= 1
-        counts[idx] = counts.get(idx,0) + 1
         gained[hit["item_i_d"]] += hit["item_num"]
         rsp.reward_indexes.append(idx)
         log.append((player,event,seq+step+1,idx,hit["item_i_d"],hit["item_num"],now,int(discounted)))
@@ -121,9 +128,6 @@ def settle(session, req, rsp, pending):
     pending.grant(gained,rsp.rewards)
     db.conn.executemany("INSERT INTO private_wheel_draws VALUES(?,?,?,?,?,?,?,?)",log)
     rsp.activity_id = event
-    notice = pb.ActivityTurntableDataNotice(status=pb.StatusCode_OK)
-    snapshot(notice,activity,slots,counts,discount and not discounted)
-    pending.notices.append((MsgId.ActivityTurntableDataNotice,notice))
     return pb.StatusCode_OK
 
 

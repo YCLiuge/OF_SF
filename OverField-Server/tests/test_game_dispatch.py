@@ -300,7 +300,7 @@ class MountedClient(unittest.TestCase):
 
     def test_item_icon_paths_from_stock_package(self):
         from copy import copy
-        from plaza_assets import ABYSS_SHEETS, ITEM_ICONS, ITEM_ICON_SHEETS, _fields
+        from plaza_assets import ABYSS_SHEETS, ITEM_ICON_SHEETS, _fields, item_icon_replacements
         from test_native_blessing_calendar import inspect_bundle
         assets = copy(self.dispatch.assets)
         assets.plaza_config = None
@@ -316,8 +316,9 @@ class MountedClient(unittest.TestCase):
         updated = inspect_bundle(next(data for name, data in files.items() if name.endswith(".bundle")))
         start, size = ITEM_ICON_SHEETS[digest]
         end = start + size
+        abyss_sheets = ABYSS_SHEETS.get(digest, ())
         untouched = 0
-        for offset, length in sorted(((start,size), *ABYSS_SHEETS[digest])):
+        for offset, length in sorted(((start,size), *abyss_sheets)):
             self.assertEqual(original[untouched:offset],updated[untouched:offset])
             untouched = offset + length
         self.assertEqual(original[untouched:],updated[untouched:])
@@ -328,15 +329,14 @@ class MountedClient(unittest.TestCase):
             return [{n: v if stop is None else data[v:stop] for n,v,stop in _fields(data,a,b)}
                     for field,a,b in _fields(data,*group) if field==1]
 
-        dungeon, abyss = ABYSS_SHEETS[digest]
-        for span, field, count in ((dungeon,2,141),(abyss,7,48)):
+        for span, field, count in zip(abyss_sheets, (2, 7), (141, 48)):
             before, after = records(original,span), records(updated,span)
             self.assertEqual(len(before),len(after))
             changed = [(old,new) for old,new in zip(before,after) if old != new]
             self.assertEqual(len(changed),count)
             for old,new in changed:
                 self.assertEqual(new,old | {field:0})
-                if span == dungeon:
+                if field == 2:
                     self.assertNotIn(old[1],range(99030001,99030013))
                 else:
                     self.assertIn(2,old)  # Scheduled season, with both dates preserved.
@@ -351,9 +351,9 @@ class MountedClient(unittest.TestCase):
             manifest = file.read().lower()
         art_root = b"assets/development/arts/ui/atlas/cn/resbundle/"
         expected = rows(original)
-        for item, (before, after) in ITEM_ICONS.items():
+        for item, (before, after) in item_icon_replacements(digest).items():
             self.assertEqual(expected[item], before)
-            for path in set(after) - set(before):
+            for path in (set(after) - set(before)) - {b""}:
                 self.assertIn(art_root + path.lower() + b".png", manifest)
             expected[item] = after
         self.assertEqual(rows(updated), expected)

@@ -1,4 +1,4 @@
-from private_request import cached_mutation, set_after_commit
+from private_request import cached_mutation
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 
@@ -25,21 +25,20 @@ class Handler(PacketHandler):
             session.send(MsgId.ItemUseRsp,rsp,packet_id)
             return
         tag = res.index("Item", "item").get(req.item_id, {}).get("new_bag_item_tag")
+        if tag in (pb.EBagItemTag_MonthlyCard, pb.EBagItemTag_BattlePassCard):
+            from private_activation_cards import activate
+            return cached_mutation(session, "ItemUse", data, packet_id, activate)
+        if tag in (pb.EBagItemTag_MonthlyGiftCard, pb.EBagItemTag_BattlePassGiftCard):
+            rsp.status = pb.StatusCode_BAD_REQ
+            session.send(MsgId.ItemUseRsp, rsp, packet_id)
+            return
         if tag == pb.EBagItemTag_PetGrid:
             from private_pets import expand
             return cached_mutation(session, "ItemUse", data, packet_id, expand)
-        potion = tag in (pb.EBagItemTag_Vitality, pb.EBagItemTag_Energy)
-        if potion or req.item_id in res.index("GiftBag","gift_bag"):
-            key=(packet_id,req.item_id,req.num,req.choose_item_id)
-            previous=getattr(session,"last_opened_gift",None)
-            if packet_id and previous and previous[0]==key:
-                rsp.ParseFromString(previous[1])
-            else:
-                rsp.status=use_potion(session,req,rsp) if potion else open_box(session,req,rsp)
-                if packet_id and rsp.status==StatusCode.StatusCode_OK:
-                    set_after_commit(session, "last_opened_gift", (key,rsp.SerializeToString()))
-            session.send(MsgId.ItemUseRsp,rsp,packet_id)
-            return
+        if tag in (pb.EBagItemTag_Vitality, pb.EBagItemTag_Energy):
+            return cached_mutation(session, "ItemUse", data, packet_id, use_potion)
+        if req.item_id in res.index("GiftBag", "gift_bag"):
+            return cached_mutation(session, "ItemUse", data, packet_id, open_box)
         rsp.status = StatusCode.StatusCode_OK
 
         item = db.get_item_detail(session.player_id, req.item_id)

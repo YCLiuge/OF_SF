@@ -5,6 +5,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from google.protobuf.message import DecodeError
 from network.msg_id import MsgId
+from private_poster_gifts import POSTER_BOXES
 from proto import net_pb2 as pb
 from utils import db, inventory_index
 from utils.pb_create import make_item
@@ -207,7 +208,8 @@ def buy(session,req,rsp):
             del amounts[template]
             for template_item,per_box in contents.items():
                 amounts[template_item]+=units*per_box
-    if any(i in shipped or i not in catalog or catalog[i]["new_bag_item_tag"] in UNSUPPORTED for i in amounts):
+    if any(i in shipped or i not in catalog or
+           (i not in POSTER_BOXES and catalog[i]["new_bag_item_tag"] in UNSUPPORTED) for i in amounts):
         return pb.StatusCode_MODULE_CLOSE
     tag=catalog[item]["new_bag_item_tag"]
     if not goods.get("is_repeated_in_bag") or tag==pb.EBagItemTag_Fashion:

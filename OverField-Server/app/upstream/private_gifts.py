@@ -5,6 +5,7 @@ import re
 from uuid import uuid4
 
 from network.msg_id import MsgId
+from private_poster_gifts import POSTER_BOXES, roll_posters
 from proto import net_pb2 as pb
 from utils import db
 from utils.res_loader import res
@@ -56,9 +57,17 @@ def open_box(session, req, reply):
     if not stock or stock.main_item.WhichOneof("item")!="base_item" or stock.main_item.base_item.num<req.num:
         return pb.StatusCode_ITEM_NOT_ENOUGH
     level=db.get_players_info(player,"level")[0]
-    contents=box_contents(player,req.item_id,level,req.choose_item_id)
-    if not contents:
-        return pb.StatusCode_BAD_REQ
+    if req.item_id in POSTER_BOXES:
+        if req.choose_item_id:
+            return pb.StatusCode_BAD_REQ
+        amounts = roll_posters(req.item_id, level, req.num)
+        if not amounts:
+            return pb.StatusCode_CFG_NOT_FOUND
+    else:
+        contents = box_contents(player, req.item_id, level, req.choose_item_id)
+        if not contents:
+            return pb.StatusCode_BAD_REQ
+        amounts = {item: count * req.num for item, count in contents.items()}
     if not db.conn.in_transaction:
         db.conn.execute("BEGIN")
     db.conn.execute("SAVEPOINT private_open_gift")
@@ -67,7 +76,7 @@ def open_box(session, req, reply):
         stock.main_item.base_item.num-=req.num
         db.set_item_detail(player,stock.SerializeToString(),req.item_id)
         notice.items.add().CopyFrom(stock)
-        shop.award(player,{i:n*req.num for i,n in contents.items()},reply,notice)
+        shop.award(player,amounts,reply,notice)
     except (shop.UnsupportedGoods,OverflowError):
         db.conn.execute("ROLLBACK TO private_open_gift")
         del reply.items[:]
@@ -139,6 +148,13 @@ def claim(player, shop_id, grid_id, request_id, *, pool=0):
         extra.append((MsgId.ActivityGiftBuyNotice, pb.ActivityGiftBuyNotice(
             status=pb.StatusCode_OK, activity_gift_id=activity["i_d"])))
     if battle_pass:
+        # An activation card already opened this track. Selling the private
+        # all-rewards gift as well would pay its previously claimed tiers twice.
+        if any(db.conn.execute("SELECT 1 FROM player_kv WHERE player_id=? AND ns='pass_card' AND k=? AND v<>0",
+                               (player, str(row["i_d"]))).fetchone()
+               for row in res.index("Activity","activity").values()
+               if row.get("new_activity_type") == 3 and row.get("activity_i_d") == battle_pass["i_d"]):
+            return failure(pb.StatusCode_BattlePass_HasBuy)
         owns_pass = db.conn.execute("SELECT 1 FROM player_kv WHERE player_id=? AND ns='private_pass' AND k=?",
                                     (player,str(battle_pass["i_d"]))).fetchone()
         if not owns_pass:

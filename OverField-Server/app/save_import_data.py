@@ -209,6 +209,59 @@ def source_badge_tree(snapshot,owner):
         return {"pages":rows,"achievements":[[k,v] for k,v in sorted(achievements.items())],"claimed":sorted(claimed)}
 
 
+def source_character_achievements(snapshot, mains, roster):
+    tracks = {}
+
+    def merge(record, badge_field, tier_field):
+        if not isinstance(record, dict) or (actor := integer(record.get("character_id"))) not in roster:
+            return
+        badges, tiers, goals = tracks.setdefault(actor, (set(), set(), {}))
+        badges.update(key for value in record.get(badge_field, ()) if (key := integer(value)))
+        tiers.update(key for value in record.get(tier_field, ()) if (key := integer(value)))
+        for entry in record.get("character_achievement_lst", ()):
+            if isinstance(entry, dict):
+                key, count = numbers(entry, ("achieve_id", "count"))
+                if key and count:
+                    goals[key] = max(count, goals.get(key, 0))
+
+    for main in mains:
+        for actor in main.get("characters", ()):
+            merge(actor, "rewarded_achievement_id_lst", "reward_index_lst")
+    for reply in documents(snapshot, "GetCharacterAchievementListRsp"):
+        merge(reply, "rewarded_id_lst", "has_rewarded_ids")
+    return [[actor, sorted(badges), sorted(tiers), [[key, count] for key, count in sorted(goals.items())]]
+            for actor, (badges, tiers, goals) in sorted(tracks.items()) if badges or tiers or goals]
+
+
+def source_achievement_book(snapshot):
+    dates, individual, groups = {}, set(), set()
+
+    def finish(entry):
+        if not isinstance(entry, dict):
+            return
+        key = integer(entry.get("achieve_id"))
+        stamp = integer(entry.get("finish_time"), 0x7fffffffffffffff)
+        if key and stamp >= 1672531200:
+            dates[key] = min(stamp, dates.get(key, stamp))
+
+    for reply in documents(snapshot, "GetAchieveOneGroupRsp"):
+        group = reply.get("current_group_achieve_info")
+        if not isinstance(group, dict):
+            continue
+        if reply.get("is_reward") is True and (key := integer(group.get("group_id"))):
+            groups.add(key)
+        individual.update(key for value in group.get("rewarded_achieve_id_lst", ()) if (key := integer(value)))
+        for entry in group.get("finish_achieve_lst", ()):
+            finish(entry)
+    for reply in documents(snapshot, "GetAchieveGroupListRsp"):
+        groups.update(key for value in reply.get("rewarded_group_id_lst", ()) if (key := integer(value)))
+    for notice in documents(snapshot, "AchieveFinishNotice"):
+        finish(notice.get("finish_info"))
+    if dates or individual or groups:
+        return {"dates": [[key, stamp] for key, stamp in sorted(dates.items())],
+                "individual": sorted(individual), "groups": sorted(groups)}
+
+
 def project(snapshot):
     if not isinstance(snapshot,dict) or snapshot.get("format")!="overfield-snapshot/1":
         raise BackupFormatError("请选择全进度工具导出的 snapshot.json 或完整 ZIP。")
@@ -261,6 +314,12 @@ def project(snapshot):
                             numbers(look,(slot+"_dye_scheme_index" for slot in WEAR)),
                             int(hide.get("hide_orn") is True),int(hide.get("hide_braid") is True)])
         data["heroes"].append([*core,skills,presets,integer(h.get("in_use_outfit_preset_index"),2)])
+    history = source_character_achievements(snapshot, mains, {actor[0] for actor in data["heroes"] if actor[0]})
+    if history:
+        data["character_achievements"] = history
+    book = source_achievement_book(snapshot)
+    if book:
+        data["achievement_book"] = book
     quest=main.get("quest_detail",{})
     for ch in quest.get("chapters",[]):
         data["chapters"].append([integer(ch.get("chapter_id")),[integer(i) for i in ch.get("rewarded_story_ids",[])]])

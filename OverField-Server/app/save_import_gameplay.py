@@ -55,7 +55,9 @@ def looks_for_actor(looks):
 
 def validate(data):
     from private_entitlements import CURRENCY_IDS
-    if type(data) is not dict or set(data)-{"team","loadouts","progress_location","head","gather_totals","pets","field_progress","fishing_rods","profile_sign","profile_birthday","badge_tree"}!={"format","player",*ARRAY_LIMITS} or data["format"]!=DATA_FORMAT:
+    optional = {"team", "loadouts", "progress_location", "head", "gather_totals", "pets", "field_progress",
+                "fishing_rods", "profile_sign", "profile_birthday", "badge_tree", "character_achievements", "achievement_book"}
+    if type(data) is not dict or set(data)-optional!={"format","player",*ARRAY_LIMITS} or data["format"]!=DATA_FORMAT:
         raise ValueError("invalid data format")
     for key,limit in ARRAY_LIMITS.items():
         rows(data[key],limit)
@@ -285,6 +287,19 @@ def validate(data):
                 ("星云树节点",sum(len(nodes) for _,nodes,_ in tree["pages"])),
                 ("星云树已领奖页面",sum(int(reward) for _,_,reward in tree["pages"])),
                 ("星云树成就进度",len(tree["achievements"])),("星云树已领成就",len(tree["claimed"]))) if count})
+    if "character_achievements" in data:
+        from save_import_achievements import validate_character
+        history = validate_character(data["character_achievements"], {actor[0] for actor in out["heroes"]})
+        if history:
+            out["character_achievements"] = history
+            totals["纪念日进度"] = len(history)
+    if "achievement_book" in data:
+        from save_import_achievements import validate_book
+        book = validate_book(data["achievement_book"])
+        if any(book.values()):
+            out["achievement_book"] = book
+            if book["dates"]:
+                totals["成就获得日期"] = len(book["dates"])
     if "pets" in data:
         from save_import_pets import validate as validate_pets
         pets=out["pets"]=validate_pets(data["pets"])
@@ -434,7 +449,10 @@ def restore(pid,plan):
         raw=db.get_achieve(pid,key)
         a=pb.Achieve.FromString(raw) if raw else pb.Achieve(achieve_id=key)
         a.count=max(a.count,count)
-        db.set_achieve(pid,key,a.SerializeToString())
+        db.set_achieve(pid,key,a.SerializeToString(),record_finish=False)
+    if "character_achievements" in plan or "achievement_book" in plan:
+        from save_import_achievements import restore as restore_achievements
+        restore_achievements(pid, plan)
     from save_import_location import restore as restore_location
     restore_location(pid,plan)
     if "field_progress" in plan:
