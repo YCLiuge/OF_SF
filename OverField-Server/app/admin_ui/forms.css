@@ -1,67 +1,136 @@
-/* Lists and record readers share the workspace reading width on desktop and mobile. */
-#result{
-  max-height:none;overflow:visible;padding:0;background:transparent;
-  white-space:normal;font:inherit;
+/* Shared form layouts, custom interactive lists, drawers, and reward pickers */
+.toolbar{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
 }
-#output:not([hidden]){
-  margin-top:22px;padding-top:18px;border-top:1px solid var(--line);
-}
-#output>h2,.output-head h2{font-size:16.5px;margin:0}
-.record-grid{
-  display:grid;
-  grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));
-  gap:12px;
-}
-.record-card{
-  min-width:0;display:flex;flex-direction:column;
-  border:1px solid var(--line);border-radius:10px;
-  padding:15px 17px;background:var(--surface-alt);
-  transition:border-color .15s ease,box-shadow .15s ease;
-}
-.record-card:hover{border-color:var(--line-strong);box-shadow:var(--shadow-sm)}
-.record-card h3{margin:0 0 4px;font-size:15px;color:var(--ink)}
-.record-card>p{margin:6px 0 8px;font-size:13.5px;color:var(--ink)}
-.record-card small,.list-tools span{color:var(--muted);font-size:12.5px}
-.record-card p,.result-facts dd{white-space:pre-wrap;overflow-wrap:anywhere}
-.record-card summary{color:var(--brand-ink);cursor:pointer;font-size:13px}
-.record-card details{margin-top:8px;padding:8px 0 0;border-top:1px dashed var(--line)}
-.record-card details ul{margin:8px 0 0;padding-left:18px;font-size:13px;display:grid;gap:4px}
+.toolbar .grow{flex:1;min-width:180px}
+.toolbar select{width:auto;min-width:118px}
 
-.result-facts{
-  display:grid;grid-template-columns:minmax(5.5em,auto) minmax(0,1fr);
-  gap:7px 14px;margin:10px 0 4px;font-size:13.5px;
-}
-.result-facts dt{color:var(--muted);font-weight:500}
-.result-facts dd{margin:0;color:var(--ink);font-variant-numeric:tabular-nums}
+.field-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.field-grid .span-2{grid-column:1/-1}
+.field{display:flex;flex-direction:column;gap:5px;min-width:0}
+.field>span,.field-label{font-size:12px;font-weight:600;color:var(--ink-secondary);display:flex;align-items:center;justify-content:space-between;gap:6px}
+.field small,.muted-note{font-size:12px;color:var(--muted)}
 
-.card-actions{
-  display:flex;flex-wrap:wrap;gap:8px;margin-top:auto;padding-top:12px;
+/* Custom Master-Detail Interactive List (replaces raw <select size>) */
+.item-stream{
+  display:flex;flex-direction:column;
+  max-height:540px;overflow-y:auto;
+  border-top:1px solid var(--border);
 }
-.card-actions .quiet{margin-top:0;padding:6px 12px;font-size:13px}
-
-.list-tools{
-  display:flex;align-items:center;gap:12px;margin:0 0 14px;flex-wrap:wrap;
+.stream-row{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  width:100%;text-align:left;padding:9px 14px;
+  background:transparent;border:0;border-bottom:1px solid var(--border);
+  border-radius:0;font-weight:450;color:var(--ink);
 }
-.list-tools input{max-width:26rem;flex:1;min-width:180px}
-.list-tools span{white-space:nowrap;font-variant-numeric:tabular-nums}
-.list-empty{color:var(--muted);padding:14px 2px;font-size:14px}
-
-.result-section-title{
-  font-size:15px;margin:18px 0 10px;color:var(--ink);
-  display:flex;align-items:center;gap:8px;
+.stream-row:last-child{border-bottom:0}
+.stream-row:hover{background:var(--panel-hover)}
+.stream-row[aria-selected=true]{
+  background:var(--accent-soft);
+  box-shadow:inset 3px 0 0 var(--accent);
 }
-.result-section-title:first-child{margin-top:0}
+.stream-row-main{min-width:0;flex:1}
+.stream-row-title{font-size:13px;font-weight:600;display:flex;align-items:center;gap:6px;overflow-wrap:anywhere}
+.stream-row-sub{font-size:11.5px;color:var(--muted);margin-top:2px}
 
-.pager-bar{
-  display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;
+.inspector-sticky{position:sticky;top:62px}
+.preset-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+
+/* Reward Preview List inside Event / Blessing Inspector */
+.tier-list{
+  max-height:220px;overflow-y:auto;margin-top:8px;
+  border:1px solid var(--border);border-radius:var(--radius-sm);
+  background:var(--panel-subtle);divide-y:var(--border);
 }
-.pager-bar .quiet{margin-top:0}
+.tier-row{
+  display:flex;align-items:baseline;justify-content:space-between;gap:10px;
+  padding:6px 10px;border-bottom:1px solid var(--border);font-size:12px;
+}
+.tier-row:last-child{border-bottom:0}
+.tier-row b{font-weight:600;white-space:nowrap;color:var(--ink-secondary)}
+.tier-row span{color:var(--muted);text-align:right;overflow-wrap:anywhere}
 
-#result .quiet{margin-top:10px}
-#result .card-actions .quiet,#result .pager-bar .quiet{margin-top:0}
-#fields input[type=search],#fields select,#fields textarea{max-width:100%}
-realm-overview[hidden]{display:none}
-@media(min-width:821px){
-  .desk:has(article:not([hidden])){padding-top:22px}
-  article h1{margin:0}
+/* Sea Plaza Entrances Matrix */
+.entrance-matrix{
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));
+  gap:6px;max-height:340px;overflow-y:auto;padding:2px;margin-top:10px;
+}
+.entrance-item{
+  display:flex;align-items:flex-start;gap:8px;padding:7px 9px;
+  border:1px solid var(--border);border-radius:var(--radius-sm);
+  background:var(--panel-subtle);cursor:pointer;font-size:12.5px;
+}
+.entrance-item:hover{border-color:var(--border-strong);background:var(--panel-hover)}
+.entrance-item:has(:checked){border-color:var(--accent);background:var(--accent-soft)}
+.entrance-item input{width:auto;margin:2px 0 0;accent-color:var(--accent);flex:none}
+
+/* Inline Drawer / Callout */
+.drawer{
+  padding:16px;background:var(--panel-subtle);
+  border:1px solid var(--accent-border);border-radius:var(--radius);
+  margin-bottom:14px;
+}
+.alert-banner{
+  padding:10px 14px;border-radius:var(--radius-sm);font-size:12.5px;
+  border:1px solid var(--border);background:var(--panel-subtle);color:var(--ink-secondary);
+}
+.alert-banner.warn{background:var(--warn-soft);border-color:var(--warn-border);color:var(--warn)}
+.alert-banner.ok{background:var(--ok-soft);border-color:var(--ok-border);color:var(--ok)}
+.alert-banner.danger{background:var(--danger-soft);border-color:var(--danger-border);color:var(--danger)}
+
+/* Mail Live Preview Card */
+.mail-preview{
+  margin-top:14px;padding:14px 16px;border-radius:var(--radius);
+  border:1px dashed var(--border-strong);background:var(--panel-subtle);
+}
+.mail-preview-head{display:flex;justify-content:space-between;gap:8px;border-bottom:1px solid var(--border);padding-bottom:8px;margin-bottom:8px}
+.mail-preview-body{font-size:12.5px;color:var(--ink-secondary);white-space:pre-wrap;min-height:44px}
+
+/* Reward Picker Studio */
+.picker-grid{
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));
+  gap:6px;max-height:280px;overflow-y:auto;margin:10px 0;padding:1px;
+}
+.picker-card{
+  display:flex;align-items:flex-start;gap:8px;padding:7px 9px;
+  border:1px solid var(--border);border-radius:var(--radius-sm);
+  background:var(--panel);cursor:pointer;min-width:0;
+}
+.picker-card:hover{border-color:var(--border-strong)}
+.picker-card:has(:checked){border-color:var(--accent);background:var(--accent-soft)}
+.picker-card input{width:auto;margin:2px 0 0;accent-color:var(--accent);flex:none}
+.picker-card strong{display:block;font-size:12.5px;line-height:1.3;overflow-wrap:anywhere}
+.picker-card small{display:block;font-size:11px;color:var(--muted);margin-top:2px;font-family:var(--mono)}
+
+.basket-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.basket-item{
+  display:flex;align-items:center;gap:8px;flex-wrap:wrap;
+  padding:7px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--panel-subtle);
+}
+.basket-item-name{flex:1;min-width:110px;font-size:12.5px;font-weight:550;overflow-wrap:anywhere}
+.basket-item input{width:88px;padding:4px 7px;font-family:var(--mono);text-align:right}
+.qty-presets{display:inline-flex;gap:3px}
+
+/* Rules Workbench Diff Highlight */
+.rule-card{
+  background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);
+}
+.rule-group-panel+.rule-group-panel{margin-top:12px}
+.cap-num-input{width:110px!important}
+.rule-field{
+  padding:10px 12px;border:1px solid var(--border);border-radius:var(--radius-sm);
+  background:var(--panel-subtle);transition:border-color .12s ease,background .12s ease;
+}
+.rule-field.modified{border-color:var(--warn);background:var(--warn-soft)}
+.spec-strip{display:flex;flex-wrap:wrap;gap:8px}
+.cli-box{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  padding:8px 11px;background:var(--panel-subtle);border:1px solid var(--border);
+  border-radius:var(--radius-sm);font:12px/1.4 var(--mono);overflow-x:auto;
+}
+
+@media(max-width:640px){
+  .field-grid{grid-template-columns:1fr}
+  .picker-grid{grid-template-columns:repeat(auto-fill,minmax(126px,1fr))}
+  .inspector-sticky{position:static}
 }

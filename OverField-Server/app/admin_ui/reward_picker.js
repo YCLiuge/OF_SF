@@ -1,92 +1,187 @@
-/* The server publishes only templates claimable by this delivery channel. */
-export function rewardPicker(channel, fetchPage) {
-  function element(tag, text) {
-    const el = document.createElement(tag);
-    if (text !== undefined) el.textContent = text;
-    return el;
-  }
-  function button(text, action) {
-    const el = element('button', text);
-    el.type = 'button'; el.className = 'quiet light'; el.onclick = action;
-    return el;
-  }
-  const host = element('fieldset'); host.className = 'reward-picker';
-  host.append(element('legend',channel === 'mail' ? '物品附件' : '兑换奖励'));
-  const search = element('input'); search.type = 'search';
-  search.placeholder = '搜索物品名称或编号'; search.setAttribute('aria-label', search.placeholder);
-  const group = element('select'); group.setAttribute('aria-label','奖励分类');
-  group.add(new Option('全部分类', ''));
-  const filters = element('div'); filters.className = 'reward-filters'; filters.append(search,group);
-  const cards = element('div'); cards.className = 'reward-cards';
-  const note = element('span'); note.setAttribute('role','status');
-  let offset = 0, pageSize = 24, generation = 0, timer, rows = [];
-  const prev = button('上一页', () => load(offset - pageSize));
-  const next = button('下一页', () => load(offset + pageSize));
-  const pager = element('div'); pager.className='reward-pages'; pager.append(note,prev,next);
-  const basket = element('div'); basket.className = 'basket';
-  const selected = new Map();
-  const value = element('input'); value.type='hidden'; value.name='rewards'; value.dataset.type='array';
-  host.append(filters, cards, pager, basket, value);
+import { api, h, fmtNum } from './api.js';
 
-  function sync() {
-    value.value = JSON.stringify([...selected].map(([item,row]) => ({item,quantity:row.quantity})));
-    host.dispatchEvent(new Event('input',{bubbles:true}));
+export function rewardPicker(channel, onChange = () => {}) {
+  const selected = new Map();
+  let offset = 0, pageSize = 24, generation = 0, timer = null, rows = [];
+
+  const search = h('input', {
+    type: 'search', class: 'grow',
+    placeholder: '搜索物品名称或编号…', 'aria-label': '搜索物品名称或编号',
+  });
+  const groupSelect = h('select', { 'aria-label': '奖励分类' }, h('option', { value: '' }, '全部分类'));
+  const cards = h('div', 'picker-grid');
+  const pageInfo = h('span', 'muted-note mono');
+  const prevBtn = h('button', { type: 'button', class: 'ghost-btn xs', onClick: () => load(offset - pageSize) }, '上一页');
+  const nextBtn = h('button', { type: 'button', class: 'ghost-btn xs', onClick: () => load(offset + pageSize) }, '下一页');
+  const basketTitle = h('span', 'field-label');
+  const basketList = h('div', 'basket-list');
+
+  function notifyChange() {
+    onChange(getValues());
   }
-  function renderSelection() {
-    basket.replaceChildren(element('h3','已选物品（'+selected.size+' / 16）'));
-    for (const [id,row] of selected) {
-      const line = element('div'); line.className='basket-row';
-      const label = element('label', row.name+' · '+id);
-      const count = element('input'); count.type='number'; count.min='1'; count.max=String(row.maximum);
-      count.step='1'; count.required=true; count.value=String(row.quantity); count.dataset.count=String(id);
-      count.setAttribute('aria-label',row.name+'数量'); count.title='可发放 1–'+row.maximum;
-      count.oninput=()=>{row.quantity=count.valueAsNumber;sync();};
-      const remove=button('移除',()=>{selected.delete(id); renderSelection(); draw(); sync();});
-      remove.setAttribute('aria-label','移除 '+row.name); line.append(label,count,remove); basket.append(line);
+
+  function getValues() {
+    return [...selected.entries()].map(([item, row]) => ({ item: Number(item), quantity: Number(row.quantity) }));
+  }
+
+  function renderBasket() {
+    basketTitle.textContent = `${channel === 'mail' ? '已选邮件附件' : '已选兑换奖励'}（${selected.size} / 16）`;
+    basketList.replaceChildren();
+    if (!selected.size) {
+      basketList.append(h('p', 'muted-note', channel === 'mail' ? '未添加附件（允许仅发送纯文本邮件）。' : '请从上方至少勾选 1 种奖励物品。'));
+      return;
     }
-    if (!selected.size) basket.append(element('p',channel==='mail' ? '可以只发送正文。' : '请选择至少一种奖励。'));
-  }
-  function draw() {
-    cards.replaceChildren();
-    for (const row of rows) {
-      const label=element('label'); label.className='reward-card';
-      const check=element('input'); check.type='checkbox'; check.checked=selected.has(row.id);
-      check.dataset.item=String(row.id);
-      check.disabled = !check.checked && selected.size>=16;
-      check.onchange=()=>{
-        if(check.checked) selected.set(row.id,{...row,quantity:1});
-        else selected.delete(row.id);
-        renderSelection(); sync();
-        for(const box of cards.querySelectorAll('input')) box.disabled = !box.checked && selected.size>=16;
+    for (const [id, row] of selected) {
+      const qtyInput = h('input', {
+        type: 'number', min: '1', max: String(row.maximum), step: '1', required: true,
+        value: String(row.quantity), dataset: { count: String(id) },
+        'aria-label': `${row.name}数量`,
+      });
+      qtyInput.oninput = () => {
+        row.quantity = qtyInput.valueAsNumber || 1;
+        notifyChange();
       };
-      const info=element('span'); info.append(element('strong',row.name),element('small',row.group+' · '+row.id));
-      label.append(check,info); cards.append(label);
+      const presets = [1, 10, 100, 1000].filter(n => n <= row.maximum);
+      const presetBtns = h('div', 'qty-presets',
+        ...presets.map(n =>
+          h('button', {
+            type: 'button', class: 'ghost-btn xs mono',
+            onClick: () => { row.quantity = n; qtyInput.value = String(n); notifyChange(); },
+          }, `×${n}`)
+        ),
+        row.maximum > 1 && !presets.includes(row.maximum) && h('button', {
+          type: 'button', class: 'ghost-btn xs mono',
+          onClick: () => { row.quantity = row.maximum; qtyInput.value = String(row.maximum); notifyChange(); },
+        }, 'MAX')
+      );
+      basketList.append(
+        h('div', 'basket-item',
+          h('span', 'basket-item-name', `${row.name} `, h('small', 'mono muted-note', `#${id}`)),
+          presetBtns,
+          qtyInput,
+          h('button', {
+            type: 'button', class: 'danger-btn xs', 'aria-label': `移除 ${row.name}`,
+            onClick: () => { selected.delete(id); renderBasket(); drawCards(); notifyChange(); },
+          }, '移除')
+        )
+      );
     }
-    if(!rows.length) cards.append(element('p','没有匹配的物品，试试其他名称或分类。'));
   }
-  function loading() {
-    prev.disabled=next.disabled=true; cards.replaceChildren(); note.textContent='正在读取物品…';
+
+  function drawCards() {
+    cards.replaceChildren();
+    if (!rows.length) {
+      cards.append(h('p', 'muted-note', '未找到匹配物品。'));
+      return;
+    }
+    for (const row of rows) {
+      const box = h('input', {
+        type: 'checkbox',
+        checked: selected.has(row.id),
+        disabled: !selected.has(row.id) && selected.size >= 16,
+        dataset: { item: String(row.id) },
+      });
+      box.onchange = () => {
+        if (box.checked) selected.set(row.id, { ...row, quantity: 1 });
+        else selected.delete(row.id);
+        renderBasket();
+        drawCards();
+        notifyChange();
+      };
+      cards.append(
+        h('label', 'picker-card',
+          box,
+          h('span', null,
+            h('strong', null, row.name),
+            h('small', null, `${row.group} · #${row.id} (≤${fmtNum(row.maximum)})`)
+          )
+        )
+      );
+    }
   }
-  async function load(start) {
+
+  async function load(start = 0) {
     clearTimeout(timer);
-    const serial=++generation; offset=Math.max(0,start); loading();
-    const params=new URLSearchParams({channel,offset:String(offset)});
-    if(group.value)params.set('group',group.value);
-    if(search.value.trim())params.set('query',search.value.trim());
+    const serial = ++generation;
+    offset = Math.max(0, start);
+    prevBtn.disabled = nextBtn.disabled = true;
+    pageInfo.textContent = '读取中…';
     try {
-      const result=await fetchPage(params);
-      if(serial!==generation)return;
-      if(group.options.length===1)for(const title of result.groups)group.add(new Option(title,title));
-      rows=result.items;pageSize=result.page_size;
-      note.textContent=result.total ? (offset+1)+'–'+(offset+rows.length)+' / '+result.total : '共 0 项';
-      prev.disabled=offset===0;next.disabled=offset+rows.length>=result.total;draw();
-    } catch(error) {
-      if(serial!==generation)return;
-      rows=[];note.textContent='物品目录读取失败';cards.replaceChildren(element('p',error.message),button('重新读取',()=>load(offset)));
+      const result = await api('rewards.catalog', {
+        channel,
+        offset,
+        group: groupSelect.value || undefined,
+        query: search.value.trim() || undefined,
+      });
+      if (serial !== generation) return;
+      if (groupSelect.options.length === 1) {
+        for (const g of result.groups || []) groupSelect.add(new Option(g, g));
+      }
+      rows = result.items || [];
+      pageSize = result.page_size || 24;
+      pageInfo.textContent = result.total ? `${offset + 1}–${offset + rows.length} / ${fmtNum(result.total)}` : '0 项';
+      prevBtn.disabled = offset === 0;
+      nextBtn.disabled = offset + rows.length >= result.total;
+      drawCards();
+    } catch (err) {
+      if (serial !== generation) return;
+      pageInfo.textContent = '读取失败';
+      cards.replaceChildren(h('p', 'alert-banner danger', err.message));
     }
   }
-  search.oninput=event=>{event.stopPropagation();clearTimeout(timer);generation++;loading();timer=setTimeout(()=>load(0),180);};
-  group.onchange=()=>load(0);
-  value.value='[]';renderSelection();load(0);
-  return {host, summary:()=>[...selected.values()].map(row=>row.name+' × '+row.quantity).join('、')};
+
+  search.oninput = () => {
+    clearTimeout(timer);
+    generation++;
+    timer = setTimeout(() => load(0), 160);
+  };
+  groupSelect.onchange = () => load(0);
+
+  const host = h('div', 'panel',
+    h('div', 'panel-head',
+      h('h3', null, channel === 'mail' ? '物品附件选择器' : '兑换码奖励选择器'),
+      pageInfo
+    ),
+    h('div', 'panel-body',
+      h('div', 'toolbar', search, groupSelect, prevBtn, nextBtn),
+      cards,
+      h('div', { style: undefined }, basketTitle, basketList)
+    )
+  );
+
+  renderBasket();
+  load(0);
+
+  return {
+    host,
+    values: getValues,
+    clear() { selected.clear(); renderBasket(); drawCards(); notifyChange(); },
+    setItems(items) {
+      selected.clear();
+      for (const it of items) {
+        if (selected.size >= 16) break;
+        selected.set(Number(it.id), {
+          id: Number(it.id),
+          name: it.name || `物品 ${it.id}`,
+          group: it.group || '',
+          maximum: it.maximum || 1000000,
+          quantity: Math.min(it.quantity || 1, it.maximum || 1000000),
+        });
+      }
+      renderBasket();
+      drawCards();
+      notifyChange();
+    },
+    addItem(row, qty = 1) {
+      if (!selected.has(row.id) && selected.size >= 16) return false;
+      const prev = selected.get(row.id);
+      const nextQty = Math.min((prev?.quantity || 0) + qty, row.maximum || 1000000);
+      selected.set(row.id, { ...row, quantity: nextQty });
+      renderBasket();
+      drawCards();
+      notifyChange();
+      return true;
+    },
+    summary: () => [...selected.values()].map(r => `${r.name} × ${r.quantity}`).join('、'),
+  };
 }

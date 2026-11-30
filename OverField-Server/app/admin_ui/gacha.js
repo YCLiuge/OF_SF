@@ -1,190 +1,339 @@
-const node = (tag, text, cls) => {
-  const el = document.createElement(tag);
-  if (text != null) el.textContent = text;
-  if (cls) el.className = cls;
-  return el;
-};
-function button(text, click, cls) {
-  const control = node('button', text, cls);
-  control.type = 'button';
-  control.onclick = click;
-  return control;
-}
-function select(label, options) {
-  const field = node('select');
-  field.setAttribute('aria-label',label);
-  for (const [value,title] of options) field.add(new Option(title,value));
-  return field;
-}
-function labeled(label, field) {
-  const wrapper = node('label',label);
-  wrapper.append(field);
-  return wrapper;
-}
-function metric(label, value) {
-  const cell = node('div');
-  cell.append(node('dt',label),node('dd',value));
-  return cell;
-}
-const perPage = 12;
-const statusLabel = {on:'已开启',off:'已停用',unset:'未配置'};
-const title = row => row.name || '未载入名称的卡池';
-const caption = row => [row.actor, row.edition, row.kind].filter(Boolean).join(' · ');
-const percent = points => Number((points/100).toFixed(2));
+import { api, h, notify } from './api.js';
 
-export function gachaPage(mode, catalog, current, mark = () => {}) {
-  const enable = mode === 'enable', editable = mode === 'set';
-  const draft = new Map(current.pools.map(row=>[row.id,structuredClone(row)]));
-  const banners = catalog.banners;
-  const byId = new Map(banners.map(b=>[b.id,b]));
-  const host = node('div',null,'gacha-page');
-  const tools = node('div',null,'gacha-tools');
-  const search = node('input');
-  search.type='search';search.placeholder='搜索卡池、探索员或映像名称';search.setAttribute('aria-label',search.placeholder);
-  const types = select('招募类型',[['','全部类型'],...[...new Set(banners.map(b=>b.kind).filter(Boolean))].map(k=>[k,k])]);
-  const filter = select('卡池状态',[['','全部状态'],...Object.entries(statusLabel)]);
-  tools.append(search,types,filter);
-  const count = node('p',null,'gacha-count'); count.setAttribute('aria-live','polite');
-  const gallery = node('div',null,'gacha-gallery');
-  const pages = node('div',null,'gacha-pager');
-  const detail = node('section',null,'gacha-detail'); detail.setAttribute('aria-label','所选卡池');
-  const grid = node('div',null,'gacha-layout');
-  const list = node('div');list.append(count,gallery,pages);grid.append(list,detail);host.append(tools,grid);
-  const target = node('input'); target.type='hidden';
-  if (enable) {target.name='id';target.dataset.type='integer';host.append(target);}
-  let selected, page=0;
-  const state = id => !draft.has(id)?'unset':draft.get(id).enabled?'on':'off';
+const PER_PAGE = 18;
+const STATUS_LABELS = { on: '已开启', off: '已停用', unset: '未配置' };
+const pct = pts => Number((pts / 100).toFixed(2));
 
-  function showDetail() {
-    detail.replaceChildren();
-    const row=byId.get(selected);
-    if (!row) {
-      detail.append(node('p',enable?'选择要开启的卡池':'请选择一个卡池查看详情','gacha-empty'));return;
+export async function renderGachaStudio(host, ctx) {
+  host.replaceChildren(
+    h('div', 'wb-header', h('div', null, h('h1', 'wb-title', '招募卡池工作台'), h('p', 'wb-sub', '正在加载 113 期卡池目录与概率配置…')))
+  );
+
+  let catalog, snapshot;
+  try {
+    [catalog, snapshot] = await Promise.all([
+      api('gacha.catalog'),
+      api('gacha.get', undefined, { snapshot: true }),
+    ]);
+  } catch (err) {
+    host.replaceChildren(h('div', 'alert-banner danger', '读取卡池失败：' + err.message));
+    return;
+  }
+
+  const banners = catalog.banners || [];
+  const byId = new Map(banners.map(b => [b.id, b]));
+  let baseTag = snapshot.tag;
+  let draft = new Map((snapshot.data.pools || []).map(p => [p.id, structuredClone(p)]));
+  let dirty = false;
+  let selected = banners[0]?.id;
+  let page = 0;
+
+  const searchInput = h('input', { type: 'search', class: 'grow', placeholder: '搜索卡池名、UP 探索员、映像或编号…', 'aria-label': '搜索卡池' });
+  const kinds = [...new Set(banners.map(b => b.kind).filter(Boolean))];
+  const kindSelect = h('select', { 'aria-label': '招募类型' },
+    h('option', { value: '' }, '全部类型'),
+    ...kinds.map(k => h('option', { value: k }, k))
+  );
+  const stateSelect = h('select', { 'aria-label': '卡池状态' },
+    h('option', { value: '' }, '全部状态'),
+    h('option', { value: 'on' }, '已开启'),
+    h('option', { value: 'off' }, '已停用'),
+    h('option', { value: 'unset' }, '未加入配置')
+  );
+
+  const countLabel = h('span', 'muted-note mono');
+  const gallery = h('div', 'gacha-gallery');
+  const pager = h('div', 'panel-foot');
+  const inspector = h('aside', 'panel gacha-inspector');
+
+  const saveBtn = h('button', { type: 'button', class: 'solid-btn sm', disabled: true, onClick: saveAll }, '保存全部修改');
+  const reloadBtn = h('button', { type: 'button', class: 'ghost-btn sm', onClick: () => renderGachaStudio(host, ctx) }, '重新读取');
+
+  function poolState(id) {
+    if (!draft.has(id)) return 'unset';
+    return draft.get(id).enabled ? 'on' : 'off';
+  }
+
+  function markDirty(flag = true) {
+    dirty = flag;
+    saveBtn.disabled = !dirty;
+    ctx.setDirty(dirty, { save: saveAll, discard: () => { ctx.setDirty(false); renderGachaStudio(host, ctx); } });
+  }
+
+  function validateDraft() {
+    for (const cfg of draft.values()) {
+      const w = Object.values(cfg.weights || {});
+      if (!Number.isInteger(cfg.pity) || cfg.pity < 1 || cfg.pity > 1000) {
+        throw Error(`请检查「${byId.get(cfg.id)?.name || cfg.id}」的保底抽数（1–1000）。`);
+      }
+      if (cfg.sr_pity != null && (!Number.isInteger(cfg.sr_pity) || cfg.sr_pity < 0 || cfg.sr_pity > 1000)) {
+        throw Error(`请检查「${byId.get(cfg.id)?.name || cfg.id}」的 SR 保底抽数。`);
+      }
+      if (w.some(v => !Number.isInteger(v) || v < 0 || v > 10000) || w.reduce((a, b) => a + b, 0) !== 10000) {
+        throw Error(`「${byId.get(cfg.id)?.name || cfg.id}」各奖励组概率合计须精确等于 100%。`);
+      }
     }
-    const cfg=draft.get(selected);
-    detail.append(node('h3',title(row)),node('p',caption(row),'gacha-subtitle'));
-    const facts = node('dl',null,'gacha-facts');
-    facts.append(metric('区服状态', statusLabel[state(selected)]),metric('招募道具',row.ticket_name || '招募券'));
-    if (row.opening || row.closing) facts.append(metric('原版排期（北京时间）',(row.opening || '不限')+' 至 '+(row.closing || '不限')));
-    detail.append(facts);
-    if (enable) {
-      detail.append(node('p',cfg?.enabled?'这个卡池已经开启。':'确认后，这一期卡池将在区服中开启。','hint'));
+  }
+
+  async function saveAll() {
+    try {
+      validateDraft();
+      saveBtn.disabled = true;
+      await api('gacha.set', { pools: [...draft.values()] }, { tag: baseTag });
+      ctx.setDirty(false);
+      notify('招募卡池与概率配置已保存生效');
+      await renderGachaStudio(host, ctx);
+    } catch (err) {
+      notify(err.message);
+      saveBtn.disabled = !dirty;
+    }
+  }
+
+  async function quickEnable(bannerId, e) {
+    e.stopPropagation();
+    if (dirty) {
+      const preset = draft.get(bannerId) || catalog.presets[bannerId];
+      if (preset) {
+        draft.set(bannerId, { ...structuredClone(preset), enabled: true });
+        selected = bannerId;
+        markDirty(true);
+        drawGallery(false);
+        return;
+      }
+    }
+    const row = byId.get(bannerId);
+    if (!window.confirm(`立即在线开启卡池「${row?.name || bannerId}」？`)) return;
+    try {
+      const updated = await api('gacha.enable', { id: bannerId });
+      draft = new Map((updated.pools || []).map(p => [p.id, structuredClone(p)]));
+      const fresh = await api('gacha.get', undefined, { snapshot: true });
+      baseTag = fresh.tag;
+      selected = bannerId;
+      notify(`已开启卡池「${row?.name || bannerId}」`);
+      drawGallery(false);
+    } catch (err) {
+      notify(err.message);
+    }
+  }
+
+  function renderInspector() {
+    const row = byId.get(selected);
+    if (!row) {
+      inspector.replaceChildren(h('div', 'panel-body', h('p', 'muted-note', '点击左侧任意卡池查看与编辑保底及掉率参数。')));
       return;
     }
-    if (editable) {
-      const control=select('区服设置',[['on','开启'],['off','停用'],['unset','从区服配置移除']]);
-      control.value=state(selected);control.dataset.control='mode';
-      control.onchange=()=>{
-        if (control.value==='unset') draft.delete(selected);
-        else draft.set(selected,{...structuredClone(cfg || catalog.presets[selected]),enabled:control.value==='on'});
-        mark();render(false);
-      };
-      detail.append(labeled('区服设置',control));
-    }
-    if (!cfg) {detail.append(node('p','此期尚未加入区服配置。','hint'));return;}
-    const settings = node('div',null,'editor-grid');
-    function numeric(text,value,min,max,step,change,required=true) {
-      const input=node('input');input.type='number';input.min=min;input.max=max;input.step=step;
-      input.value=value ?? '';input.required=required;
-      input.oninput=()=>{change(input.value===''?null:input.valueAsNumber);mark();};
-      settings.append(labeled(text,input)); return input;
-    }
-    if (editable) {
-      numeric('最高稀有度保底抽数',cfg.pity,1,1000,1,v=>{cfg.pity=v;}).readOnly=selected===4000;
-      if (selected===2000) numeric('SR 保底抽数（可留空）',cfg.sr_pity,0,1000,1,v=>{
-        if(v===null) delete cfg.sr_pity; else cfg.sr_pity=v;
-      },false);
-      detail.append(settings);
-    } else {
-      facts.append(metric('最高稀有度保底',cfg.pity+' 抽'));
-      if (cfg.sr_pity!=null) facts.append(metric('SR 保底',cfg.sr_pity+' 抽'));
-    }
-    detail.append(node('h4','奖励概率'));
-    const rewards = node('div',null,'gacha-rates');
-    const meter = node('progress',null,'rate-progress'); meter.max = 10000; meter.value = 0;
-    const total = node('p',null,'gacha-total');
-    const sum=()=>Object.values(cfg.weights).reduce((n,v)=>n+v,0);
-    function updateTotal(){
-      const points=sum();
-      const ok = Number.isFinite(points) && points === 10000;
-      meter.value = Number.isFinite(points) ? Math.max(0, Math.min(10000, points)) : 0;
-      meter.classList.toggle('over', !Number.isFinite(points) || points > 10000);
-      meter.classList.toggle('under', Number.isFinite(points) && points < 10000);
-      total.textContent=Number.isFinite(points) ? '合计 '+percent(points)+'%'+(ok?'':' · 调整至 100% 后可保存') : '每项概率限 0 至 100%，最多两位小数';
-      total.classList.toggle('invalid',!ok);
-    }
-    for(const key of row.groups) {
-      const caption=row.group_names?.[key] || '其他奖励';
-      if (!editable) {
-        const line=node('div',null,'gacha-rate');line.append(node('span',caption),node('b',percent(cfg.weights[key] || 0)+'%'));rewards.append(line);continue;
+    const st = poolState(selected);
+    const cfg = draft.get(selected);
+
+    const head = h('div', 'panel-head',
+      h('div', null,
+        h('h2', null, row.name || `卡池 ${row.id}`),
+        h('span', 'muted-note', [row.actor, row.edition, row.kind, `#${row.id}`].filter(Boolean).join(' · '))
+      ),
+      h('span', `tag ${st === 'on' ? 'ok' : st === 'off' ? 'warn' : ''}`, STATUS_LABELS[st])
+    );
+
+    const modeSelect = h('select', { 'aria-label': '区服启用状态', dataset: { control: 'mode' } },
+      h('option', { value: 'on' }, '开启此卡池'),
+      h('option', { value: 'off' }, '停用（保留自定义参数）'),
+      h('option', { value: 'unset' }, '移出区服配置')
+    );
+    modeSelect.value = st;
+    modeSelect.onchange = () => {
+      if (modeSelect.value === 'unset') {
+        draft.delete(selected);
+      } else {
+        const seed = cfg || catalog.presets[selected];
+        if (!seed) {
+          notify('该卡池缺少默认模板');
+          modeSelect.value = st;
+          return;
+        }
+        draft.set(selected, { ...structuredClone(seed), enabled: modeSelect.value === 'on' });
       }
-      const field=node('input');field.type='number';field.min=0;field.max=100;field.step='0.01';field.required=true;
-      field.value=percent(cfg.weights[key] || 0);
-      field.oninput=()=>{
-        cfg.weights[key]=field.validity.valid ? Math.round(field.valueAsNumber*100) : NaN;
-        updateTotal();mark();
-      };
-      rewards.append(labeled(caption+'（%）',field));
+      markDirty(true);
+      drawGallery(false);
+    };
+
+    const body = h('div', 'panel-body',
+      h('dl', 'kv-list',
+        h('div', 'kv-row', h('dt', null, '消耗道具'), h('dd', null, row.ticket_name || '招募券')),
+        (row.opening || row.closing) && h('div', 'kv-row', h('dt', null, '原表窗口'), h('dd', 'mono', `${row.opening || '不限'} → ${row.closing || '不限'}`))
+      ),
+      h('label', 'field', h('span', null, '区服启用状态'), modeSelect)
+    );
+
+    if (!cfg) {
+      body.append(
+        h('p', { class: 'muted-note', style: undefined }, '当前未纳入区服配置。切换上方状态为「开启此卡池」即可载入预设概率并编辑。')
+      );
+      inspector.replaceChildren(head, body);
+      return;
     }
-    updateTotal();detail.append(rewards,meter,total);
-  }
-  function render(resetSelection) {
-    const term=search.value.trim().toLowerCase();
-    const visible=banners.filter(b=>(!types.value || types.value===b.kind) && (!filter.value || filter.value===state(b.id)) &&
-      [b.name,b.actor,b.alias,b.edition,b.kind,b.id].filter(v=>v!=null).join(' ').toLowerCase().includes(term));
-    const maxPage=Math.max(1,Math.ceil(visible.length/perPage));
-    page=Math.min(page,maxPage-1);
-    const shown=visible.slice(page*perPage,(page+1)*perPage);
-    if (resetSelection || !shown.some(b=>b.id===selected)) selected=enable?undefined:shown[0]?.id;
-    target.value=selected ?? '';
-    if (enable) mark(selected!==undefined && state(selected)!=='on');
-    count.textContent='共 '+visible.length+' 个卡池';
-    gallery.replaceChildren();pages.replaceChildren();
-    if (!visible.length) gallery.append(node('p','没有符合条件的卡池。','gacha-empty'));
-    for(const banner of shown) {
-      const card=button(null,()=>{
-        selected=banner.id;target.value=selected;
-        for (const other of gallery.querySelectorAll('button')) other.setAttribute('aria-pressed',String(other===card));
-        if (enable) mark(state(selected)!=='on');
-        showDetail();
-        if (window.matchMedia('(max-width:1060px)').matches) detail.scrollIntoView({block:'nearest'});
-      });
-      card.className='gacha-card';card.dataset.pool=banner.id;card.setAttribute('aria-pressed',String(banner.id===selected));
-      if (banner.image) {
-        const img=node('img');img.src=banner.image;img.alt='';img.loading='lazy';img.decoding='async';card.append(img);
-      }
-      const body=node('span',null,'gacha-card-body');
-      body.append(node('small',banner.edition || banner.kind || '招募'),node('strong',title(banner)));
-      if(banner.actor)body.append(node('span',banner.actor,'gacha-actor'));
-      if(!banner.image) {
-        body.append(node('span',banner.ticket_name || '招募券','gacha-actor'));
-        const config=draft.get(banner.id);
-        if(config)body.append(node('small',config.pity+' 抽保底'));
-      }
-      body.append(node('small',statusLabel[state(banner.id)],'gacha-state '+state(banner.id)));
-      card.append(body); gallery.append(card);
-    }
-    if(maxPage>1){
-      const prev=button('上一页',()=>{page--;render(true);},'quiet light'),next=button('下一页',()=>{page++;render(true);},'quiet light');
-      prev.disabled=page===0;next.disabled=page===maxPage-1;pages.append(prev,node('span',(page+1)+' / '+maxPage),next);
-    }
-    showDetail();
-  }
-  function refilter(){page=0;render(true);}
-  search.oninput=refilter;types.onchange=refilter;filter.onchange=refilter;
-  render(true);
-  return {host,values(){
-    if(enable) {
-      if(!target.value || state(selected)==='on')throw Error('请选择尚未开启的卡池。');
-      return {id:selected};
-    }
-    const invalid=[...draft.values()].find(cfg=>{
-      const weights=Object.values(cfg.weights);
-      return !Number.isInteger(cfg.pity) || cfg.pity<1 || cfg.pity>1000 ||
-        (cfg.sr_pity!=null && (!Number.isInteger(cfg.sr_pity)||cfg.sr_pity<0||cfg.sr_pity>1000)) ||
-        weights.some(w=>!Number.isInteger(w)||w<0||w>10000) || weights.reduce((n,w)=>n+w,0)!==10000;
+
+    const pityGrid = h('div', { class: 'field-grid', style: undefined });
+    const pityInput = h('input', {
+      type: 'number', class: 'mono', min: '1', max: '1000', step: '1',
+      value: String(cfg.pity ?? 70), readOnly: selected === 4000,
     });
-    if (invalid) throw Error('请检查「'+title(byId.get(invalid.id))+'」的保底抽数和奖励概率，概率合计须为 100%。');
-    return {pools:[...draft.values()]};
-  }};
+    pityInput.oninput = () => { cfg.pity = pityInput.value === '' ? null : pityInput.valueAsNumber; markDirty(true); };
+    pityGrid.append(h('label', 'field', h('span', null, 'SSR / 最高稀有度保底抽数'), pityInput));
+
+    if (selected === 2000) {
+      const srInput = h('input', {
+        type: 'number', class: 'mono', min: '0', max: '1000', step: '1',
+        value: cfg.sr_pity ?? '', placeholder: '留空不设',
+      });
+      srInput.oninput = () => {
+        if (srInput.value === '') delete cfg.sr_pity;
+        else cfg.sr_pity = srInput.valueAsNumber;
+        markDirty(true);
+      };
+      pityGrid.append(h('label', 'field', h('span', null, 'SR 保底抽数'), srInput));
+    }
+
+    const rateBox = h('div', 'rate-editor');
+    const meter = h('progress', { class: 'rate-meter', max: '10000', value: '0' });
+    const sumLine = h('div', 'rate-sum');
+
+    function syncTotal() {
+      const pts = Object.values(cfg.weights).reduce((a, b) => a + b, 0);
+      const ok = Number.isFinite(pts) && pts === 10000;
+      meter.value = Number.isFinite(pts) ? Math.max(0, Math.min(10000, pts)) : 0;
+      meter.classList.toggle('under', Number.isFinite(pts) && pts < 10000);
+      meter.classList.toggle('over', !Number.isFinite(pts) || pts > 10000);
+      sumLine.classList.toggle('invalid', !ok);
+      sumLine.replaceChildren(
+        h('span', null, ok ? '概率校验通过' : '合计须精确等于 100%'),
+        h('span', null, Number.isFinite(pts) ? `${pct(pts)}%` : '格式无效')
+      );
+    }
+
+    for (const groupKey of row.groups) {
+      const gName = row.group_names?.[groupKey] || `奖励组 ${groupKey}`;
+      const num = h('input', {
+        type: 'number', min: '0', max: '100', step: '0.01', required: true,
+        value: String(pct(cfg.weights[groupKey] || 0)), 'aria-label': `${gName}概率百分比`,
+      });
+      num.oninput = () => {
+        cfg.weights[groupKey] = num.validity.valid ? Math.round(num.valueAsNumber * 100) : NaN;
+        syncTotal();
+        markDirty(true);
+      };
+      rateBox.append(h('label', 'rate-row', h('span', null, `${gName} (%)`), num));
+    }
+    syncTotal();
+
+    const preset = catalog.presets?.[selected];
+    const resetPresetBtn = preset && h('button', {
+      type: 'button', class: 'ghost-btn xs',
+      onClick: () => {
+        draft.set(selected, { ...structuredClone(preset), enabled: cfg.enabled });
+        markDirty(true);
+        renderInspector();
+      },
+    }, '恢复默认保底与概率');
+
+    body.append(
+      h('div', { style: undefined }, pityGrid),
+      h('div', 'toolbar', h('strong', { class: 'field-label' }, '奖励组掉率分配'), resetPresetBtn),
+      rateBox,
+      meter,
+      sumLine
+    );
+
+    inspector.replaceChildren(head, body);
+  }
+
+  function drawGallery(resetSelection = false) {
+    const term = searchInput.value.trim().toLowerCase();
+    const visible = banners.filter(b =>
+      (!kindSelect.value || b.kind === kindSelect.value) &&
+      (!stateSelect.value || poolState(b.id) === stateSelect.value) &&
+      [b.name, b.actor, b.alias, b.edition, b.kind, b.id].filter(Boolean).join(' ').toLowerCase().includes(term)
+    );
+    const enabledTotal = [...draft.values()].filter(p => p.enabled).length;
+    countLabel.textContent = `匹配 ${visible.length} / ${banners.length} 期 · 当前已开启 ${enabledTotal} 期`;
+
+    const maxPage = Math.max(1, Math.ceil(visible.length / PER_PAGE));
+    page = Math.min(page, maxPage - 1);
+    const slice = visible.slice(page * PER_PAGE, (page + 1) * PER_PAGE);
+    if (resetSelection || !visible.some(b => b.id === selected)) {
+      selected = slice[0]?.id;
+    }
+
+    gallery.replaceChildren();
+    if (!slice.length) {
+      gallery.append(h('p', 'muted-note', '没有符合筛选条件的卡池。'));
+    }
+    for (const b of slice) {
+      const st = poolState(b.id);
+      const card = h('div', {
+        class: 'gacha-card', role: 'button', tabIndex: '0',
+        dataset: { pool: String(b.id) },
+        'aria-pressed': String(b.id === selected),
+        onClick: () => {
+          selected = b.id;
+          for (const el of gallery.querySelectorAll('.gacha-card')) {
+            el.setAttribute('aria-pressed', String(Number(el.dataset.pool) === selected));
+          }
+          renderInspector();
+        },
+        onKeydown: e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); card.click(); } },
+      },
+        h('div', 'gacha-art',
+          b.image
+            ? h('img', { src: b.image, alt: '', loading: 'lazy', decoding: 'async' })
+            : h('span', 'gacha-art-fallback', b.ticket_name || 'RECRUIT'),
+          h('span', 'gacha-id-chip', `#${b.id}`)
+        ),
+        h('div', 'gacha-card-body',
+          h('strong', null, b.name || `卡池 ${b.id}`),
+          h('span', 'gacha-card-meta', [b.actor, b.edition || b.kind].filter(Boolean).join(' · ') || '常驻招募'),
+          h('div', 'gacha-card-foot',
+            h('span', `tag ${st === 'on' ? 'ok' : st === 'off' ? 'warn' : ''}`, STATUS_LABELS[st]),
+            st !== 'on'
+              ? h('button', { type: 'button', class: 'ghost-btn xs', onClick: e => quickEnable(b.id, e) }, '开启')
+              : h('span', 'mono muted-note', `${draft.get(b.id)?.pity ?? 70}抽`)
+          )
+        )
+      );
+      gallery.append(card);
+    }
+
+    pager.hidden = maxPage <= 1;
+    pager.replaceChildren(
+      h('span', 'muted-note mono', `第 ${page + 1} / ${maxPage} 页`),
+      h('div', 'row-actions',
+        h('button', { type: 'button', class: 'ghost-btn sm', disabled: page === 0, onClick: () => { page--; drawGallery(false); } }, '上一页'),
+        h('button', { type: 'button', class: 'ghost-btn sm', disabled: page >= maxPage - 1, onClick: () => { page++; drawGallery(false); } }, '下一页')
+      )
+    );
+
+    renderInspector();
+  }
+
+  searchInput.oninput = () => { page = 0; drawGallery(true); };
+  kindSelect.onchange = () => { page = 0; drawGallery(true); };
+  stateSelect.onchange = () => { page = 0; drawGallery(true); };
+
+  const header = h('div', 'wb-header',
+    h('div', null,
+      h('h1', 'wb-title', '招募卡池工作台'),
+      h('p', 'wb-sub', '可视化检索全部 113 期角色/映像/时装卡池，支持单池一键开启及保底、万分比掉率深度调优')
+    ),
+    h('div', 'wb-actions', reloadBtn, saveBtn)
+  );
+
+  const leftPanel = h('section', 'panel',
+    h('div', 'panel-head',
+      h('div', 'toolbar', searchInput, kindSelect, stateSelect),
+      countLabel
+    ),
+    h('div', 'panel-body', gallery),
+    pager
+  );
+
+  host.replaceChildren(header, h('div', 'gacha-studio', leftPanel, inspector));
+  drawGallery(true);
 }

@@ -63,12 +63,21 @@ OPERATIONS = {
         ("request_id","scope","title","body")),
     "mail.list": operation("any","按时间倒序查看服主投递记录、范围及发送时的接收人数。",
         {"before":ID,"limit":{"type":"integer","minimum":1,"maximum":100},"include_names":{"type":"boolean"}},read_only=True),
+    "accounts.list": operation("any", "分页浏览与搜索本服注册账号与角色概览。",
+        {"query": {"type": "string", "minLength": 0}, "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+         "offset": {"type": "integer", "minimum": 0, "maximum": 1000000}}, read_only=True),
     "accounts.find": operation("any","精确查找本服登录账号、游戏名或公开 UID。",
         {"field":{"type":"string","enum":["username","nickname","uid"]},"value":STRING},("field","value"),read_only=True),
     "accounts.reset": operation("any","为选中的本服账号设置新密码。旧登录票和重连凭据立即失效。",
         {"username":STRING,"account_ref":STRING,"password_version":{"type":"integer","minimum":0},
          "new_password":{"type":"string","format":"password","minLength":8,"maxLength":128,"writeOnly":True}},
         ("username","account_ref","password_version","new_password")),
+    "gm.list": operation("any", "读取本服游戏内 GM 授权名单与最近审计记录。",
+        {"limit": {"type": "integer", "minimum": 1, "maximum": 200}}, read_only=True),
+    "gm.grant": operation("any", "按登录账号或公开 UID 授予游戏内 /gm 管理权限。",
+        {"username": STRING, "uid": ID}, minimum=1),
+    "gm.revoke": operation("any", "按登录账号或公开 UID 撤销游戏内 /gm 管理权限。",
+        {"username": STRING, "uid": ID}, minimum=1),
     "reports.list": operation("any","查询玩家主动提交的举报，可分页查看待处理或已处理的记录。",
                               {"before":ID,"limit":{"type":"integer","minimum":1,"maximum":100},
                                "resolved":{"type":"boolean"}},read_only=True),
@@ -105,6 +114,7 @@ OPERATIONS = {
     "capacity.set": operation("any", "调整游戏连接上限，在线玩家可继续游戏。",
                               {"limit": {"type": "integer", "minimum": 1, "maximum": realm_rules.MAX_GAME_CONNECTIONS}}, ("limit",)),
     "realm.status": operation("any", "Read local lifecycle and persistent record counts.", read_only=True),
+    "realm.telemetry": operation("any", "读取区服运行指标、数据库体积、排期摘要与近期活跃角色。", read_only=True),
     "realm.stop": operation("running", "Request graceful shutdown of this server instance."),
     "rules.catalog": operation("any", "查看副本星级奖励可用的原版奖励组合。", read_only=True),
     "rules.schedule": operation("any", "预设下次启动时生效的玩法参数。", NEXT_START_RULES, minimum=1),
@@ -244,7 +254,8 @@ def validate(value, schema, name="input"):
         for child in value:
             validate(child, schema["items"], name + "[]")
     elif kind == "string":
-        if not value or ("enum" in schema and value not in schema["enum"]) or "\x00" in value:
+        min_len = schema.get("minLength", 1)
+        if len(value) < min_len or ("enum" in schema and value not in schema["enum"]) or "\x00" in value:
             raise ValueError("Invalid " + name)
     elif (("minimum" in schema and value < schema["minimum"])
           or ("maximum" in schema and value > schema["maximum"])):
@@ -264,10 +275,22 @@ def run(state, name, data, request_stop, expected=None, live_capacity=None):
             from realm_reward_catalog import label_history
             return label_history(result, (reward["item"] for batch in result["batches"] for reward in batch["rewards"]))
         return result
+    if name == "accounts.list":
+        from realm_telemetry import list_accounts
+        return list_accounts(state, data)
     if name in ("accounts.find","accounts.reset"):
         import realm_account_admin
         if name=="accounts.find":return realm_account_admin.find(state,data["field"],data["value"])
         return realm_account_admin.reset(state,data)
+    if name == "gm.list":
+        from realm_telemetry import gm_overview
+        return gm_overview(state, data.get("limit", 40))
+    if name in ("gm.grant", "gm.revoke"):
+        import realm_gm
+        if ("username" in data) == ("uid" in data):
+            raise ValueError("请指定 username 或 uid 其中一项。")
+        verb = "grant" if name == "gm.grant" else "revoke"
+        return realm_gm.operator(state, verb, account=data.get("username"), uid=data.get("uid"))
     if name in ("capacity.get", "capacity.set"):
         if live_capacity is not None:
             return live_capacity(data.get("limit"))
@@ -336,6 +359,13 @@ def run(state, name, data, request_stop, expected=None, live_capacity=None):
         return realm_gacha.configure(state, data, expected=expected)
     if name == "realm.status":
         return status(state)
+    if name == "realm.telemetry":
+        from realm_telemetry import collect_telemetry
+        cap = live_capacity(None) if live_capacity is not None else {
+            "limit": (realm_rules.configure(state, {}) if (state / "identity.sqlite3").is_file() else realm_rules.RealmRules()).game_connections,
+            "used": None,
+        }
+        return collect_telemetry(state, status(state), cap)
     if name == "realm.stop":
         if status(state)["lifecycle"] not in ("running", "stopping"):
             raise ValueError("The selected realm has no running server")
