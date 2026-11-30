@@ -215,7 +215,7 @@ def installed_source(selected, *, required=True):
     if errors:
         raise ValueError(errors[0])
     if required:
-        raise ValueError("没有找到兼容的《开放空间》PC 安装。请选择游戏实体目录、渠道启动器目录或游戏库。")
+        raise ValueError("没有找到兼容的 OF PC 安装。请选择游戏实体目录、渠道启动器目录或游戏库。")
     return None
 
 

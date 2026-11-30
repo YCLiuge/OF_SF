@@ -16,7 +16,7 @@ from local_identity import SLOT, PROFILE_KEY, _digest, chosen_name, visible_nick
 from profile_issuance import authorizes_game_key
 
 PREFIX = "/local/v1/accounts/"
-ROUTES = {PREFIX+k for k in ("challenge","lookup","register","login","change-password","bind","launch","claim-gift","import-preview","import-apply","import-undo")}
+ROUTES = {PREFIX+k for k in ("challenge","lookup","check-nickname","register","login","change-password","bind","launch","claim-gift","import-preview","import-apply","import-undo")}
 USER = re.compile(r"[A-Za-z0-9_.\-\u3400-\u4dbf\u4e00-\u9fff]{3,40}\Z")
 N, R, P = 32768, 8, 1
 SALT_SIZE = 16
@@ -159,6 +159,23 @@ def name_taken(identity,db,slot,key):
         UNION ALL SELECT 1 FROM realm_import_name_reservations WHERE name_key=? AND slot!=? LIMIT 1""",
         (key,slot,key,slot)).fetchone()
     return bool(reserved) or matches_played(identity,slot,key)
+
+
+def check_nickname(identity,body):
+    if not isinstance(body,dict) or not set(body)<={"nickname","slot"} or "nickname" not in body:
+        raise AccountError(400,"invalid_request")
+    slot=body.get("slot","")
+    if not isinstance(slot,str) or (slot!="" and not SLOT.fullmatch(slot)):
+        raise AccountError(400,"invalid_request")
+    try:
+        display,key=nickname(body["nickname"])
+    except AccountError:
+        return {"available":False,"code":"invalid_nickname"}
+    with closing(sqlite3.connect(identity.path)) as db:
+        taken=name_taken(identity,db,slot,key)
+    if taken:
+        return {"available":False,"code":"nickname_taken"}
+    return {"available":True,"nickname":display}
 
 
 def recover_name(identity,db,slot):
@@ -453,12 +470,14 @@ class AccountService:
         bucket, limit = peer, 30
         shared=gateway_source in self.shared_sources
         if gateway_source is not None:
-            family = "login" if action=="change-password" else (action if action in ("challenge","lookup","register","login") else "other")
+            family = "login" if action=="change-password" else (action if action in ("challenge","lookup","check-nickname","register","login") else "other")
             bucket = (gateway_source, family)
             if shared:
-                limit=120 if family in ("challenge","lookup","register") else 240
+                limit=300 if family=="check-nickname" else (120 if family in ("challenge","lookup","register") else 240)
             else:
-                limit=6 if family=="register" else 30
+                limit=6 if family=="register" else (60 if family=="check-nickname" else 30)
+        elif action=="check-nickname":
+            limit=60
         with self.lock:
             if bucket not in self.attempts and len(self.attempts)>=4096:
                 self.attempts=OrderedDict((k,v) for k,v in self.attempts.items() if v and v[-1]>=now-60)
@@ -487,6 +506,8 @@ class AccountService:
                 with closing(sqlite3.connect(self.identity.path)) as db:
                     exists=db.execute("SELECT 1 FROM realm_accounts WHERE username=? COLLATE NOCASE",(user,)).fetchone() is not None
                 return self.captcha.lookup_proof(source,user,exists)
+            if action=="check-nickname":
+                return check_nickname(self.identity,body)
             if path==PREFIX+"launch":
                 return reserve_native(self.identity,body)
             if path==PREFIX+"claim-gift":

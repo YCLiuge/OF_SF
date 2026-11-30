@@ -4,8 +4,8 @@ const node = (tag, text, cls) => {
   if (cls) el.className = cls;
   return el;
 };
-function button(text, click) {
-  const control = node('button', text);
+function button(text, click, cls) {
+  const control = node('button', text, cls);
   control.type = 'button';
   control.onclick = click;
   return control;
@@ -68,7 +68,7 @@ export function gachaPage(mode, catalog, current, mark = () => {}) {
     if (row.opening || row.closing) facts.append(metric('原版排期（北京时间）',(row.opening || '不限')+' 至 '+(row.closing || '不限')));
     detail.append(facts);
     if (enable) {
-      detail.append(node('p',cfg?.enabled?'这个卡池已经开启。':'确认后，这一期卡池将在区服中开启。'));
+      detail.append(node('p',cfg?.enabled?'这个卡池已经开启。':'确认后，这一期卡池将在区服中开启。','hint'));
       return;
     }
     if (editable) {
@@ -81,7 +81,7 @@ export function gachaPage(mode, catalog, current, mark = () => {}) {
       };
       detail.append(labeled('区服设置',control));
     }
-    if (!cfg) {detail.append(node('p','此期尚未加入区服配置。'));return;}
+    if (!cfg) {detail.append(node('p','此期尚未加入区服配置。','hint'));return;}
     const settings = node('div',null,'editor-grid');
     function numeric(text,value,min,max,step,change,required=true) {
       const input=node('input');input.type='number';input.min=min;input.max=max;input.step=step;
@@ -100,12 +100,18 @@ export function gachaPage(mode, catalog, current, mark = () => {}) {
       if (cfg.sr_pity!=null) facts.append(metric('SR 保底',cfg.sr_pity+' 抽'));
     }
     detail.append(node('h4','奖励概率'));
-    const rewards = node('div',null,'gacha-rates'), total=node('p',null,'gacha-total');
+    const rewards = node('div',null,'gacha-rates');
+    const meter = node('progress',null,'rate-progress'); meter.max = 10000; meter.value = 0;
+    const total = node('p',null,'gacha-total');
     const sum=()=>Object.values(cfg.weights).reduce((n,v)=>n+v,0);
     function updateTotal(){
       const points=sum();
-      total.textContent=Number.isFinite(points) ? '合计 '+percent(points)+'%'+(points===10000?'':' · 调整至 100% 后可保存') : '每项概率限 0 至 100%，最多两位小数';
-      total.classList.toggle('invalid',sum()!==10000);
+      const ok = Number.isFinite(points) && points === 10000;
+      meter.value = Number.isFinite(points) ? Math.max(0, Math.min(10000, points)) : 0;
+      meter.classList.toggle('over', !Number.isFinite(points) || points > 10000);
+      meter.classList.toggle('under', Number.isFinite(points) && points < 10000);
+      total.textContent=Number.isFinite(points) ? '合计 '+percent(points)+'%'+(ok?'':' · 调整至 100% 后可保存') : '每项概率限 0 至 100%，最多两位小数';
+      total.classList.toggle('invalid',!ok);
     }
     for(const key of row.groups) {
       const caption=row.group_names?.[key] || '其他奖励';
@@ -120,7 +126,7 @@ export function gachaPage(mode, catalog, current, mark = () => {}) {
       };
       rewards.append(labeled(caption+'（%）',field));
     }
-    updateTotal();detail.append(rewards,total);
+    updateTotal();detail.append(rewards,meter,total);
   }
   function render(resetSelection) {
     const term=search.value.trim().toLowerCase();
@@ -141,7 +147,7 @@ export function gachaPage(mode, catalog, current, mark = () => {}) {
         for (const other of gallery.querySelectorAll('button')) other.setAttribute('aria-pressed',String(other===card));
         if (enable) mark(state(selected)!=='on');
         showDetail();
-        if (window.matchMedia('(max-width:1000px)').matches) detail.scrollIntoView({block:'nearest'});
+        if (window.matchMedia('(max-width:1060px)').matches) detail.scrollIntoView({block:'nearest'});
       });
       card.className='gacha-card';card.dataset.pool=banner.id;card.setAttribute('aria-pressed',String(banner.id===selected));
       if (banner.image) {
@@ -159,7 +165,7 @@ export function gachaPage(mode, catalog, current, mark = () => {}) {
       card.append(body); gallery.append(card);
     }
     if(maxPage>1){
-      const prev=button('上一页',()=>{page--;render(true);}),next=button('下一页',()=>{page++;render(true);});
+      const prev=button('上一页',()=>{page--;render(true);},'quiet light'),next=button('下一页',()=>{page++;render(true);},'quiet light');
       prev.disabled=page===0;next.disabled=page===maxPage-1;pages.append(prev,node('span',(page+1)+' / '+maxPage),next);
     }
     showDetail();

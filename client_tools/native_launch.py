@@ -305,7 +305,7 @@ def local_start(home,tools,src,url,remote,account_native=False,private_channel=F
 def preflight(url):
     info=json_call(url,'/dispatch/region_info','POST')
     if not info.get('status') or not info.get('is_server_open') or not info.get('gate_tcp_ip') or not 0<int(info.get('gate_tcp_port',0))<65536:
-        raise ValueError('该地址未返回可用的《开放空间》玩法网关。')
+        raise ValueError('该地址未返回可用的 OF 玩法网关。')
     if not loopback(urlsplit(url).hostname) or not loopback(str(info['gate_tcp_ip'])):
         raise ValueError('当前原客户端使用正式渠道登录。请选择本机验证网关；远端玩法服需使用私服签发的档案接入。')
     return info

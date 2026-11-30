@@ -45,7 +45,7 @@ namespace OverField.PrivateLauncher {
         internal LaunchWindow(string directory, bool settings, bool picker) {
             inGame=picker;
             home = directory;
-            Text = picker?"开放空间 · 选择服务器":"开放空间 · 私服启动器";
+            Text = picker?"OF_SF · 选择服务器":"OF_SF · 区服启动器";
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleMode = AutoScaleMode.Dpi;
             AutoScaleDimensions = new SizeF(96,96);
@@ -122,7 +122,7 @@ namespace OverField.PrivateLauncher {
             var choices=new ContextMenuStrip();
             choices.Items.Add("选择客户端或安装介质所在目录…",null,delegate{BrowseSource();});
             choices.Items.Add("选择 ISO 或客户端 ZIP…",null,delegate{
-                using(var dialog=new OpenFileDialog{Title="选择原版《开放空间》1.1.12 安装介质",Filter="原版安装介质 (*.iso;*.zip)|*.iso;*.zip",CheckFileExists=true,Multiselect=false}){
+                using(var dialog=new OpenFileDialog{Title="选择原版 OF 1.1.12 安装介质",Filter="原版安装介质 (*.iso;*.zip)|*.iso;*.zip",CheckFileExists=true,Multiselect=false}){
                     if(File.Exists(source.Text))dialog.FileName=source.Text;
                     if(dialog.ShowDialog(this)==DialogResult.OK)source.Text=dialog.FileName;
                 }

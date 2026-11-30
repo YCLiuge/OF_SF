@@ -93,11 +93,13 @@ namespace OverField.PrivateLauncher {
         readonly TextBox user=new TextBox(),password=new TextBox(),nickname=new TextBox(),profile=new TextBox();
         readonly Button browse=PrivateService.Button("选择档案…"),submit=PrivateService.Button("登录");
         readonly Label status=PrivateService.Label(""),nickLabel=PrivateService.Label("游戏名"),proofLabel=PrivateService.Label("角色档案");
-        readonly TableLayoutPanel grid=new TableLayoutPanel();bool working;
+        readonly TableLayoutPanel grid=new TableLayoutPanel();bool working,nameBlocked;
+        readonly Timer nickTimer=new Timer{Interval=550};
+        int nickCheckGen;
         internal Data Session {get;private set;}
         internal PrivateAccountWindow(string directory,Data destination,string initialProfile) {
             home=directory;server=destination;
-            Text="开放空间 · 私服账号";Font=new Font("Microsoft YaHei UI",9);
+            Text="OF_SF · 区服账号";Font=new Font("Microsoft YaHei UI",9);
             AutoScaleMode=AutoScaleMode.Dpi;AutoScaleDimensions=new SizeF(96,96);StartPosition=FormStartPosition.CenterParent;
             ClientSize=new Size(540,376);MinimumSize=new Size(500,364);
             grid.Dock=DockStyle.Fill;grid.Padding=new Padding(18,12,18,10);grid.ColumnCount=3;grid.RowCount=10;
@@ -120,7 +122,36 @@ namespace OverField.PrivateLauncher {
             grid.Controls.Add(submit,1,8);submit.Anchor=AnchorStyles.Right;submit.Click+=delegate{Send();};AcceptButton=submit;
             status.AutoEllipsis=false;Row(status,9);
             action.SelectedIndexChanged+=delegate{Mode();};action.SelectedIndex=0;
+            nickname.TextChanged+=delegate{ScheduleNicknameCheck();};
+            nickTimer.Tick+=delegate{nickTimer.Stop();RunNicknameCheck();};
             FormClosing+=delegate(object sender,FormClosingEventArgs e){if(working)e.Cancel=true;};
+            FormClosed+=delegate{nickTimer.Stop();nickTimer.Dispose();};
+        }
+        void ScheduleNicknameCheck(){
+            nickTimer.Stop();nickCheckGen++;nameBlocked=false;
+            if(action.SelectedIndex==0)return;
+            string name=nickname.Text.Trim();
+            if(name==""){status.Text=action.SelectedIndex==2?"填原游戏名可保留它，或填写新的唯一游戏名。":"游戏名留空由区服自动分配，填写时会自动查重。";return;}
+            if(StringInfo.ParseCombiningCharacters(name).Length>16){nameBlocked=true;status.Text="游戏名须为 1 到 16 个可显示字符。";return;}
+            status.Text="正在检查角色名是否可用…";
+            nickTimer.Start();
+        }
+        void RunNicknameCheck(){
+            if(action.SelectedIndex==0)return;
+            string name=nickname.Text.Trim();
+            if(name=="")return;
+            int gen=++nickCheckGen;
+            PrivateService.Finish(this,PrivateService.Request(home,server,"check-nickname",new Data{{"nickname",name}}),delegate(Data res){
+                if(gen!=nickCheckGen||action.SelectedIndex==0||nickname.Text.Trim()!=name)return;
+                if(PrivateService.Okay(res)){
+                    object avail;bool ok=res.TryGetValue("available",out avail)&&avail is bool&&(bool)avail;
+                    if(ok){nameBlocked=false;status.Text="该角色名可用。";}
+                    else if(PrivateService.Text(res,"code")=="nickname_taken"){nameBlocked=true;status.Text="这个游戏名已有人使用，请换一个再试。";}
+                    else{nameBlocked=true;status.Text="游戏名须为 1 到 16 个可显示字符。";}
+                }else if(PrivateService.Text(res,"code")=="unsupported_nickname_check"){
+                    status.Text="该版本区服将在提交时校验角色名是否重名。";
+                }
+            });
         }
         void Row(Control ctl,int row){grid.Controls.Add(ctl,0,row);grid.SetColumnSpan(ctl,3);}
         void Field(string label,TextBox box,int row) {
@@ -148,6 +179,8 @@ namespace OverField.PrivateLauncher {
                 status.Text="请输入私服密码；注册密码须为 8–128 个字符。";password.Focus();return;}
             if(reg && ((bind && String.IsNullOrWhiteSpace(name)) || StringInfo.ParseCombiningCharacters(name).Length>16)){
                 status.Text="游戏名须为 1 到 16 个可显示字符。";nickname.Focus();return;}
+            if(reg && nameBlocked && name!=""){
+                status.Text="这个游戏名已有人使用，请换一个再试。";nickname.Focus();nickname.SelectAll();return;}
             if(bind && !File.Exists(profile.Text)){status.Text="请先选择自己在该私服的角色档案。";return;}
             var form=new Data{{"username",account},{"password",password.Text}};
             if(reg)form["nickname"]=name;if(bind)form["profile"]=Path.GetFullPath(profile.Text);
@@ -178,7 +211,7 @@ namespace OverField.PrivateLauncher {
         int selection;
         Data release;
         internal MaintenanceWindow(string location,Data address) {
-            home=location;server=address;Text="开放空间 · 区服公告";Font=new Font("Microsoft YaHei UI",9);
+            home=location;server=address;Text="OF_SF · 区服公告";Font=new Font("Microsoft YaHei UI",9);
             StartPosition=FormStartPosition.CenterParent;ClientSize=new Size(760,490);MinimumSize=new Size(540,340);
             var panel=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=3,Padding=new Padding(15)};
             panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));panel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,100));panel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,76));
