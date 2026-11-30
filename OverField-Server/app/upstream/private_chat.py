@@ -16,6 +16,7 @@ from server.scene_data import channel_members, online_session
 from utils import db
 from utils.res_loader import res
 from private_chat_text import message_text
+from private_entitlements import CHAT_EMOTES_WITHOUT_SPRITES
 from private_friends import peer_exists,state
 
 NEAR,WORLD,DM=pb.ChatChannel_Default,pb.ChatChannel_ChatRoom,pb.ChatChannel_Private
@@ -135,8 +136,16 @@ def _transcript_rows(conn, key, limit):
     return conn.execute("SELECT seq,body " + _TRANSCRIPT, (*key, limit)).fetchall()
 
 
+def _display_message(msg):
+    if msg.expression in CHAT_EMOTES_WITHOUT_SPRITES:
+        if not msg.text:
+            msg.text = CHAT_EMOTES_WITHOUT_SPRITES[msg.expression] or "[此版本无表情图片]"
+        msg.ClearField("expression")
+    return msg
+
+
 def _decode_transcript(rows):
-    return [pb.ChatMsgData.FromString(body) for _, body in rows]
+    return [_display_message(pb.ChatMsgData.FromString(body)) for _, body in rows]
 
 
 def transcript(key,newest=False):
@@ -311,6 +320,9 @@ def _append(session, kind, peer, text, expression):
     if kind==DM:
         unread(player,peer,seq,True)
         unread(peer,player,seq,False)
+    # The stored expression above also drives the original duplicate and unlock rules.
+    # Adapt only the client-facing message, including the sender's response text.
+    _display_message(msg)
     notice=pb.ChatMsgNotice(status=pb.StatusCode_OK,type=kind,msg=msg)
     if kind == DM:
         target = online_session(peer)
@@ -323,7 +335,7 @@ def _append(session, kind, peer, text, expression):
         if len(wire) > MAX_BODY:
             # Old saves can contain invalid profile strings. The append must still roll back.
             raise ValueError("response too large")
-    return TextResult(pb.SendChatMsgRsp(status=pb.StatusCode_OK, text=text), recipients, wire)
+    return TextResult(pb.SendChatMsgRsp(status=pb.StatusCode_OK, text=msg.text), recipients, wire)
 
 
 def append_text(session, prepared):

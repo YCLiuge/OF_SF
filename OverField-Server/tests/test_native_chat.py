@@ -243,6 +243,22 @@ def run(root,resources):
                 assert switch(a,16).status==pb.StatusCode_OK
                 assert switch(a,17).status==pb.StatusCode_CHAT_CHANNEL_NOT_EXIST
                 check_history_prefetch(host,a,pa,b,pb_id,send)
+                barrier(b)
+                for sticker, entered, shown in ((622027, "", "[莫 | 真相大白]"), (612031, "", "[此版本无表情图片]"),
+                                                 (622028, "原消息文字", "原消息文字"), (622025, "", "")):
+                    response=send(a,DM,entered,pb_id,sticker)
+                    assert response.status==pb.StatusCode_OK and response.text==shown
+                    messages=[pb.ChatMsgNotice.FromString(buf).msg for mid,buf in barrier(b) if mid==MsgId.ChatMsgNotice]
+                    assert len(messages)==1 and messages[0].text==shown
+                    assert messages[0].expression==(622025 if sticker==622025 else 0)
+                    # Direct and cached history give the same presentation as the live notice.
+                    for _ in range(2):
+                        assert call(b,"PrivateChatMsgRecord",target_player_id=pa).msg_record[0]==messages[0]
+                    with host.storage_lock:
+                        raw=game_db.conn.execute("SELECT body FROM private_chat_messages WHERE kind=? AND author=? ORDER BY seq DESC LIMIT 1",
+                                                 (DM,pa)).fetchone()[0]
+                        original=pb.ChatMsgData.FromString(raw)
+                        assert (original.expression,original.text)==(sticker,entered)
     finally:
         host.stop()
     print("PASS native local/world/private chat: maps, world partitions 1..9999, DM pair isolation, offline unread/receipts, persistent history/selection, safe rendering and credentials.")

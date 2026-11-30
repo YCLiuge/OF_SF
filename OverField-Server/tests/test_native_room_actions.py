@@ -3,12 +3,14 @@ import argparse
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import time
 from unittest.mock import patch
 
 from local_game_service import LocalGameService, MsgId, pb
 from local_game_wire import encode,receive
 from local_identity import LocalIdentity
 from private_friends import set_state
+from private_room_actions import multiplayer_actions
 from private_shop import balance
 from test_game_realm import join_after_intro,login,next_msg
 from test_native_gacha import call
@@ -23,7 +25,8 @@ def drain(sock):
         header,data=receive(sock)
         if header.msg_id==MsgId.PlayerPingRsp and header.packet_id==400:
             return result
-        for key in ("ClapResultNotice","ThrowDiceNotice","ThrowDiceResultNotice","SendMultipleActionCompleteNotice","SendActionNotice"):
+        for key in ("ClapResultNotice","ThrowDiceNotice","ThrowDiceResultNotice","SendMultipleActionCompleteNotice",
+                    "SendActionNotice","SendMultipleActionNotice"):
             if header.msg_id==getattr(MsgId,key):
                 result.append(getattr(pb,key).FromString(data))
 
@@ -40,8 +43,8 @@ def run(root,resources):
     def swap(sock,channel):
         assert call(sock,"ChangeSceneChannel",channel+70,scene_id=9999,channel_label=channel).status==pb.StatusCode_OK
         next_msg(sock,MsgId.SceneDataNotice,pb.SceneDataNotice)
-    def accept(sock,src,action,packet):
-        return call(sock,"MultipleActionAccept",packet,action_id=action,from_player_id=src,status=pb.StatusCode_OK)
+    def accept(sock,src,action,packet,**fields):
+        return call(sock,"MultipleActionAccept",packet,action_id=action,from_player_id=src,**fields)
     try:
         with ExitStack() as stack:
             players=[]
@@ -84,15 +87,18 @@ def run(root,resources):
             assert not drain(c)
             assert accept(b,aa,10000,40).status==pb.StatusCode_MULTIPLE_ACTION_INVALID
             assert call(a,"SendAction",41,action_id=10000).status==pb.StatusCode_OK
-            invite=drain(b)[0]
-            assert invite.multiple_need_count==2 and invite.end_time>0
+            invite, offer = drain(b)
+            assert isinstance(invite, pb.SendActionNotice) and invite.multiple_need_count == 1
+            assert isinstance(offer, pb.SendMultipleActionNotice) and offer.from_player_id == aa
+            assert offer.action_id == invite.action_id == 10000
+            assert invite.end_time == offer.end_time and time.time() < invite.end_time <= time.time() + 60
             assert accept(c,aa,10000,42).status==pb.StatusCode_MULTIPLE_ACTION_INVALID
             assert accept(b,aa,10000,43).status==pb.StatusCode_FRIEND_INTIMACY_NOT_ENOUGH
             with host.lock,db.conn:
                 for owner,peer in ((aa,bb),(bb,aa)):
                     set_state(owner,peer,pb.FriendStatus_FRIEND)
                     db.set_friend_info(owner,peer,"friend_intimacy",100)
-            assert accept(b,aa,10000,44).status==pb.StatusCode_OK
+            assert accept(b,aa,10000,44,status=pb.StatusCode_OK).status==pb.StatusCode_OK
             assert list(drain(a)[-1].action_player_ids)==[aa,bb]
             assert accept(b,aa,10000,45).status==pb.StatusCode_MULTIPLE_ACTION_INVALID
             call(a,"SendAction",46,action_id=10010)
@@ -103,6 +109,35 @@ def run(root,resources):
             swap(a,1)
             assert accept(b,aa,10010,48).status==pb.StatusCode_MULTIPLE_ACTION_INVALID
             assert not drain(c)
+
+            swap(c,1)
+            with host.lock, db.conn:
+                for owner, peer in ((aa,bb),(bb,aa)):
+                    db.set_friend_info(owner,peer,"friend_intimacy",800)
+            actions = multiplayer_actions()
+            assert actions[10010]["starter_play_action_i_d"] == 10011
+            assert actions[10010]["requester_play_action_i_d"] == 10012
+            for i, (action, detail) in enumerate(actions.items()):
+                assert detail["player_number"] == 2
+                packet = 500 + 4*i
+                assert call(a,"SendAction",packet,action_id=action).status == pb.StatusCode_OK
+                invited, observed = drain(b), drain(c)
+                assert invited == observed and len(invited) == 2
+                animation, offered = invited
+                assert isinstance(animation,pb.SendActionNotice) and animation.multiple_need_count == 1
+                assert isinstance(offered,pb.SendMultipleActionNotice) and offered.end_time == animation.end_time
+                assert offered.action_id == action and offered.from_player_id == aa
+                if action == 10010:
+                    assert accept(b,aa,action,packet+1,status=pb.StatusCode_FAIL).status == pb.StatusCode_OK
+                    assert not drain(a) and not drain(b) and not drain(c)
+                # The retail 1977 packet omits status. Both performers and the
+                # observer must receive one 1980 with the starter first.
+                assert accept(b,aa,action,packet+2).status == pb.StatusCode_OK
+                complete = pb.SendMultipleActionCompleteNotice(status=pb.StatusCode_OK, action_id=action,
+                                     from_player_id=aa, action_player_ids=[aa,bb])
+                assert all(drain(sock) == [complete] for sock in (a,b,c))
+                assert accept(b,aa,action,packet+2).status == pb.StatusCode_OK
+                assert all(not drain(sock) for sock in (a,b,c))
     finally:
         host.stop()
     print("PASS native facing/proximity high-five, scoped dice with materials and ties, timed two-player invitations, retries and channel-change cleanup.")

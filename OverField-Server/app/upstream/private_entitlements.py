@@ -9,6 +9,13 @@ from utils.res_loader import res
 INITIAL_BALANCE = 1_000_000
 VERSION = "national-1.1.12-v1"
 HEAD_VERSION = "national-1.1.12-heads-v1"
+# The TapTap and Steam PC packages have no sprite for these hidden Chat rows.
+# Only the two detective stickers have text in the original catalog.
+CHAT_EMOTES_WITHOUT_SPRITES = {
+    612031: None, 612032: None, 612033: None, 612034: None,
+    622027: "[莫 | 真相大白]", 622028: "[莫 | 糟糕啦]",
+    641027: None, 641028: None,
+}
 # Item bag tag 9 also includes stamina, progression counters, store products and
 # physical-merchandise redemption markers. Only spendable currencies belong here.
 CURRENCY_IDS = (
@@ -213,7 +220,7 @@ def notify(session):
     unlocks(session,actions)
     session.send(MsgId.AchieveActionUnLockNotice,actions,0)
     emoji = pb.ChatUnLockExpressionNotice(status=pb.StatusCode_OK)
-    emoji.expression_id.extend(sorted(data.emoji))
+    emoji.expression_id.extend(sorted(data.emoji.difference(CHAT_EMOTES_WITHOUT_SPRITES)))
     session.send(MsgId.ChatUnLockExpressionNotice,emoji,0)
 
 
