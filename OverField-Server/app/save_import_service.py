@@ -65,6 +65,8 @@ def snapshot(conn,pid):
     snapshot_field(conn,pid,result)
     from save_import_badges import snapshot as snapshot_badges
     snapshot_badges(conn,pid,result)
+    from save_import_achievements import snapshot as snapshot_achievements
+    snapshot_achievements(conn,pid,result)
     for table,(key,col) in BLOBS.items():
         for identifier,blob in conn.execute(f"SELECT {key},{col} FROM {table} WHERE player_id=?",(pid,)):
             result[table,identifier]=blob
@@ -104,6 +106,9 @@ def restore_prior(conn,pid,table,key,value):
         return undo(conn,pid,table,key,value)
     if table in ("badge_nodes","badge_page","badge_achieve"):
         from save_import_badges import undo
+        return undo(conn,pid,table,key,value)
+    if table in ("achieve_finish", "achieve_one", "achieve_group"):
+        from save_import_achievements import undo
         return undo(conn,pid,table,key,value)
     if table=="pet_capacity":
         if value is None:

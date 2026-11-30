@@ -2,12 +2,104 @@
 import argparse
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from local_game_service import LocalGameService, pb
 from local_identity import LocalIdentity
+from network.msg_id import MsgId
+from private_dungeons import _table, report
+from save_import_data import project
+from save_import_gameplay import restore, validate
+from save_import_service import restore_prior, snapshot
 from test_game_realm import join, login
 from test_native_gacha import call
 from utils import db
+from utils.pb_create import make_item
+
+
+def test_migrated_history(game, a, player, b, peer):
+    blue = 401003
+    goals = {key: _table("Achieve", "achieve")[key]["count_param"] for key in range(44010030, 44010038)}
+    source_stamp = 1760976000
+    book_goal, level_goal, date_unknown = 60010021, 60010012, 60010031
+
+    def character(sock):
+        return call(sock, "GetCharacterAchievementList", 33, character_id=blue)
+
+    def book(sock):
+        return call(sock, "GetAchieveOneGroup", 34, group_id=60010000).current_group_achieve_info
+
+    def frame(name, **data):
+        return {"name": name, "frames": [{"ok": True, "decoded": {"status": 1, **data}}]}
+
+    source = {"format": "overfield-snapshot/1", "decoded": {
+        "main": frame("PlayerMainDataRsp", level=1, player_id=9100, characters=[{
+            "character_id": blue, "level": 1, "max_level": 20, "reward_index_lst": list(range(1, 9)),
+            "rewarded_achievement_id_lst": [44010030, 41010010]}]),
+        "blue": frame("GetCharacterAchievementListRsp", character_id=blue, has_rewarded_ids=[9, 10, 999],
+                      character_achievement_lst=[{"achieve_id": 44010037, "count": 2}]),
+        "book": frame("GetAchieveOneGroupRsp", current_group_achieve_info={"group_id": 60010000,
+            "rewarded_achieve_id_lst": [book_goal], "finish_achieve_lst": [
+                {"achieve_id": book_goal, "finish_time": source_stamp},
+                {"achieve_id": level_goal, "finish_time": 0},
+                {"achieve_id": date_unknown, "finish_time": 2**62}]}),
+        "notice": frame("AchieveFinishNotice", finish_info={"achieve_id": book_goal, "finish_time": source_stamp + 3600}),
+        "groups": frame("GetAchieveGroupListRsp", rewarded_group_id_lst=[60020000])}}
+    with game.lock, db.conn:
+        plan, counts = validate(project(source))
+        assert counts["纪念日进度"] == counts["成就获得日期"] == 1
+        assert plan["character_achievements"] == [[blue, [44010030], list(range(1, 11)), [(44010037, 2)]]]
+        baseline = snapshot(db.conn, player)
+        restore(player, plan)
+        applied = snapshot(db.conn, player)
+        assert applied["achieve_finish", book_goal] == source_stamp
+        assert applied["achieve_one", book_goal] == applied["achieve_group", 60020000] == 0
+        for kind, key in applied.keys() | baseline.keys():
+            if applied.get((kind, key)) != baseline.get((kind, key)):
+                restore_prior(db.conn, player, kind, key, baseline.get((kind, key)))
+        assert snapshot(db.conn, player) == baseline
+        restore(player, plan)
+        assert snapshot(db.conn, player) == applied
+    restored = character(a)
+    assert {row.achieve_id: row.count for row in restored.character_achievement_lst} == goals
+    assert list(restored.rewarded_id_lst) == list(goals) and list(restored.has_rewarded_ids) == list(range(1, 11))
+    assert not restored.is_unlocked_payment
+    assert call(a, "GetCharacterAchievementBadgeAward", 36, character_id=blue, achievement_id=44010037).status == pb.StatusCode_REPEAT_GET_REWARD
+    assert call(a, "GetCharacterAchievementAward", 37, character_id=blue, reward_index=8).status == pb.StatusCode_REPEAT_GET_REWARD
+
+    with game.lock, db.conn:
+        db.add_character(peer, blue)
+        medals = make_item(54103, 11, peer)
+        db.set_item_detail(peer, medals.SerializeToString(), 54103)
+    assert not character(b).rewarded_id_lst
+    with game.lock, db.conn:
+        slot, = db.conn.execute("SELECT slot FROM private_slots WHERE player_id=?", (peer,)).fetchone()
+        db.conn.execute("INSERT INTO private_import_receipt VALUES (?,?,?,?,?,?)", (slot, peer, "legacy", "{}", "applied", 1))
+    legacy = character(b)
+    assert {row.achieve_id: row.count for row in legacy.character_achievement_lst} == goals
+    assert list(legacy.rewarded_id_lst) == list(goals) and not legacy.has_rewarded_ids
+    assert call(b, "GetCharacterAchievementAward", 37, character_id=blue, reward_index=8).status == pb.StatusCode_OK
+    assert call(b, "GetCharacterAchievementAward", 37, character_id=blue, reward_index=8).status == pb.StatusCode_REPEAT_GET_REWARD
+
+    messages = []
+    session = SimpleNamespace(player_id=player, send=lambda message, data, _seq: messages.append((message, data)))
+    new_stamp = 1761580800
+    with game.lock, db.conn:
+        db.set_achieve(player, date_unknown, pb.Achieve(achieve_id=date_unknown, count=1).SerializeToString(), record_finish=False)
+        with patch("utils.achievement_dates.time", return_value=new_stamp):
+            report(session, [(level_goal, 14)])
+            report(session, [(level_goal, 15)])
+        with patch("utils.achievement_dates.time", return_value=new_stamp + 7200):
+            report(session, [(level_goal, 17)])
+    finishes = [data.finish_info for message, data in messages if message == MsgId.AchieveFinishNotice]
+    assert [(notice.achieve_id, notice.finish_time) for notice in finishes] == [(level_goal, new_stamp)]
+    info = book(a)
+    assert {entry.achieve_id: entry.finish_time for entry in info.finish_achieve_lst} == {book_goal: source_stamp, level_goal: new_stamp}
+    assert book_goal in info.rewarded_achieve_id_lst
+    assert not book(b).finish_achieve_lst
+    assert call(a, "GetOneAchieveAward", 39, achieve_id=book_goal).status == pb.StatusCode_REPEAT_GET_REWARD
+    return info
 
 
 def run(root, resources):
@@ -83,6 +175,7 @@ def run(root, resources):
                 assert character(a)==got
             with game.lock:
                 assert unchanged==db.get_characters(pid,hero)[0]
+            book = test_migrated_history(game, a, pid, b, peer)
     finally:
         game.stop()
     game.start()
@@ -92,9 +185,10 @@ def run(root, resources):
         with a,b:
             assert character(a)==got and values(area(a,1001).achieves)==stage2
             assert values(character(b).character_achievement_lst)==initial and area(b,1001)==default
+            assert call(a, "GetAchieveOneGroup", 34, group_id=60010000).current_group_achieve_info == book
     finally:
         game.stop()
-    print("PASS national area tiers/conditions, legitimate empty guide device, saved character facts/receipts, two roles and restart.")
+    print("PASS area tiers, character facts and inherited medals, imported and live achievement dates, undo, role isolation and restart.")
 
 
 if __name__=="__main__":

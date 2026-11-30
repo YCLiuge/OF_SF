@@ -43,8 +43,12 @@ def receive(session, req, rsp, badge):
     else:
         if row.get("new_reward_price_type") and not char.is_unlock_payment:
             return pb.StatusCode_MODULE_CLOSE
-        wallet = balance(session.player_id, row["unlock_item_i_d"])
-        if not wallet or wallet.main_item.base_item.num < row["unlock_item_count"]:
+        medal = row["unlock_item_i_d"]
+        wallet = balance(session.player_id, medal)
+        recorded = set(info.rewarded_id_lst)
+        earned = sum(r["item_count"] for r in res.index("Character", "character_achieve")[config["character_achieve_i_d"]]["achieve_info"]
+                     if r["item_i_d"] == medal and r["achieve_i_d"] in recorded)
+        if max(wallet.main_item.base_item.num if wallet else 0, earned) < row["unlock_item_count"]:
             return pb.StatusCode_Quest_Not_Finish
         template, quantity = row.get("reward_item_i_d"), row.get("reward_item_count", 0)
         system, stored, items = "chr_achieve", char.reward_index_lst, rsp.items

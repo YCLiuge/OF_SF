@@ -8,6 +8,7 @@ import time
 from proto import net_pb2 as pb
 from private_bottle_intro import SCENE as BOTTLE_PATH
 from utils import db
+from utils.achievement_dates import definitions as achievement_date_definitions
 from utils.pb_create import make_SceneTeam, make_item
 from utils.res_loader import res
 
@@ -92,13 +93,18 @@ def progress(pid, achievement):
 
 def report(session, counts):
     notice = pb.AchieveNotice(status=pb.StatusCode_OK)
+    finished = []
     for achievement, count in counts:
         if count <= progress(session.player_id, achievement):
             continue
         changed = notice.achieves.add(achieve_id=achievement, count=count)
-        db.set_achieve(session.player_id, achievement, changed.SerializeToString())
+        stamp = db.set_achieve(session.player_id, achievement, changed.SerializeToString())
+        if stamp:
+            finished.append(pb.FinishAchieveInfo(achieve_id=achievement, finish_time=stamp))
     if notice.achieves:
         session.send(MsgId.AchieveNotice, notice, 0)
+    for entry in finished:
+        session.send(MsgId.AchieveFinishNotice, pb.AchieveFinishNotice(status=pb.StatusCode_OK, finish_info=entry), 0)
 
 
 def track(session, data):
@@ -354,12 +360,17 @@ def reward_items(pid, reward_id):
 
 def credit_player_experience(pid, amount):
     level,exp=db.conn.execute("SELECT level,exp FROM players WHERE player_id=?",(pid,)).fetchone()
+    before=level
     exp+=amount
     levels=_table("Level","player_level")
     while level+1 in levels and levels[level].get("need_exp",0)>0 and exp>=levels[level]["need_exp"]:
         exp-=levels[level]["need_exp"]
         level+=1
     db.conn.execute("UPDATE players SET level=?,exp=? WHERE player_id=?",(level,exp,pid))
+    if level>before:
+        for key,target in achievement_date_definitions()[1]:
+            if before<target<=level and progress(pid,key)<target:
+                db.set_achieve(pid,key,pb.Achieve(achieve_id=key,count=target).SerializeToString())
     return pb.PlayerLevelExpNotice(status=pb.StatusCode_OK,level=level,exp=exp)
 
 

@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from config import Config
 from utils.res_loader import res
+from utils.achievement_dates import record_transition
 from utils.achievement_schema import repair_achievement_schema
 from utils.inventory_index import setup as setup_inventory_index
 from proto.net_pb2 import (
@@ -937,11 +938,13 @@ def get_achieve(player_id, achieve_id):
     return None
 
 
-def set_achieve(player_id, achieve_id, achieve_blob):
+def set_achieve(player_id, achieve_id, achieve_blob, *, record_finish=True):
+    completed_at = record_transition(db, player_id, achieve_id, achieve_blob) if record_finish else 0
     db.execute(
         "INSERT OR REPLACE INTO achieve (player_id, achieve_id, achieve_blob) VALUES (?, ?, ?)",
         (player_id, achieve_id, achieve_blob),
     )
+    return completed_at
 
 
 def get_quest(player_id, quest_id=None):
