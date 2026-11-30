@@ -154,8 +154,7 @@ class Assets:
         self.from_cache = cached_count
 
     def select_plaza(self, config):
-        from plaza_assets import ABYSS_SHEETS, ITEM_ICON_SHEETS, build
-        import combat_audio_assets
+        import plaza_assets
         from realm_blessings import validate_plan
         series = RESOURCE_SERIES[getattr(self, "build", BUILD)]
         if not series.edit_plaza:
@@ -165,8 +164,17 @@ class Assets:
         with self.plaza_lock:
             if config == self.plaza_config:
                 return self.plaza_version
-            edit_plaza = bool(config or stock_bundle in ABYSS_SHEETS or stock_bundle in ITEM_ICON_SHEETS)
-            audio = (self.private_copy and getattr(self, "build", BUILD) == combat_audio_assets.BUILD
+            icon_sheets = getattr(plaza_assets, "ITEM_ICON_SHEETS", ())
+            abyss_sheets = getattr(plaza_assets, "ABYSS_SHEETS", ())
+            edit_plaza = bool(config or stock_bundle in icon_sheets or stock_bundle in abyss_sheets)
+            try:
+                import combat_audio_assets
+            except ModuleNotFoundError as error:
+                if error.name != "combat_audio_assets":
+                    raise
+                combat_audio_assets = None  # Older server source trees lack the audio correction.
+            audio = (combat_audio_assets is not None and self.private_copy
+                     and getattr(self, "build", BUILD) == combat_audio_assets.BUILD
                      and self.patch == combat_audio_assets.PATCH)
             if edit_plaza or audio:
                 manifest_name = PREFIX + "_" + self.patch + ".bytes"
@@ -177,7 +185,7 @@ class Assets:
                     bundle = src.read()
                 version, files = self.patch, {}
                 if edit_plaza:
-                    version, files = build(manifest, bundle, config, self.patch, PREFIX)
+                    version, files = plaza_assets.build(manifest, bundle, config, self.patch, PREFIX)
                 if audio:
                     version, files = combat_audio_assets.apply(manifest, version, files, self.open_stock, PREFIX)
                 if not files:

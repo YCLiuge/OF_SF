@@ -122,6 +122,9 @@ class RecognizedChannelError(ValueError):
 def verify_retail(source, *, settings=True):
     record = record_for_source(source, settings=settings)
     if record is not None:
+        if for_build(record["build"]) is None:
+            label = record.get("publisher_version") or record["build"]
+            raise RecognizedChannelError(f"已识别{record['channel']} {label}（构建 {record['build']}）。此渠道的区服登录尚未验证，可从原渠道游玩。")
         if not supported_manifest(source):
             raise ValueError("客户端的活动资源清单未通过验证。请在原渠道完成国服 1.1.12 更新。")
         return record

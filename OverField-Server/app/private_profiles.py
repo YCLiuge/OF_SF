@@ -160,7 +160,7 @@ class ProfileHandler(BaseHTTPRequestHandler):
                     raise AccountError(403,"remote_account_mode_disabled")
                 if set(body)!={"slot","ticket"}:
                     raise ValueError()
-                prepared=remote.prepare(body["slot"],body["ticket"])
+                prepared=remote.channel_pending(remote.prepare(body["slot"],body["ticket"]))
                 if prepared.pending is None:
                     raise AccountError(503,"remote_prepare_unavailable")
                 self._reply(200,{"ok":True,"slot":prepared.slot,"pending":prepared.pending,

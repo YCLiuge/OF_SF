@@ -4,13 +4,15 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
+from threading import Lock
 from typing import Callable
 
 from local_identity import SLOT,TICKET
-from realm_accounts import FIRST_LAUNCH_TTL,PENDING
+from realm_accounts import FIRST_LAUNCH_TTL,PENDING,RESUME_GRACE
 from native_recovery import NativeRecovery
 from remote_realm import RemoteRealm,REALM
 from ssh_game_channel import SshChannels,port_value
@@ -43,6 +45,10 @@ class RemotePassword:
     def __init__(self,identity,channels,http_port,game_port):
         self.identity,self.channels=identity,channels
         self.http_port,self.game_port=http_port,game_port
+        self._lock=Lock()
+        self._legacy_pending={}
+        self._channel_resume={}
+        self._active_channel=None
 
     @classmethod
     def configured(cls,identity,bind):
@@ -91,11 +97,48 @@ class RemotePassword:
     def activate(self,prepared):
         return prepared.legacy if prepared.legacy is not None else self._exchange(prepared.slot,{"pending":prepared.pending})
 
+    def channel_pending(self,prepared):
+        """Ensure a prepared login has a pending token usable by OFChannelLogin."""
+        if prepared.pending is not None or prepared.legacy is None:
+            return prepared
+        token="ofh_"+secrets.token_urlsafe(32)
+        with self._lock:
+            now=time.monotonic()
+            self._legacy_pending={k:v for k,v in self._legacy_pending.items() if v[1]>now}
+            self._legacy_pending[(prepared.slot,token)]=(prepared.legacy,now+prepared.expires_in)
+        return PreparedLogin(prepared.slot,prepared.expires_in,pending=token,legacy=prepared.legacy)
+
     def connect_ticket(self,slot,ticket):
-        """Activate a pending remote launch ticket supplied directly by the game client."""
+        """Activate or resume a pending remote launch ticket supplied directly by the game client."""
         if not isinstance(slot,str) or not SLOT.fullmatch(slot) or not isinstance(ticket,str) or not PENDING.fullmatch(ticket):
             raise ValueError("Invalid private launch ticket")
-        return self.connect(self.activate(PreparedLogin(slot,0,pending=ticket)))
+        key=(slot,ticket)
+        saved=legacy=None
+        with self._lock:
+            now=time.monotonic()
+            self._legacy_pending={k:v for k,v in self._legacy_pending.items() if v[1]>now}
+            self._channel_resume={k:v for k,v in self._channel_resume.items() if v[1]>now}
+            if key in self._legacy_pending:
+                legacy=self._legacy_pending.pop(key)[0]
+            elif key in self._channel_resume:
+                saved=self._channel_resume.pop(key)[0]
+        if legacy is not None:
+            login=legacy
+        elif saved is not None:
+            login=self.resume(saved)
+        else:
+            login=self.activate(PreparedLogin(slot,0,pending=ticket))
+        if login.resume_token:
+            mark=object()
+            with self._lock:
+                self._active_channel=mark
+            def remember_disconnect(grant=login,token_key=key,session_mark=mark):
+                with self._lock:
+                    if self._active_channel is session_mark:
+                        self._active_channel=None
+                        self._channel_resume[token_key]=(grant,time.monotonic()+RESUME_GRACE)
+            login=replace(login,on_disconnect=remember_disconnect)
+        return self.connect(login)
 
     def resume(self,login):
         for delay in (0,.2,.5):

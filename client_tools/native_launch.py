@@ -180,7 +180,7 @@ def revision(server,url,state,remote,account_native=False):
         version.update(file.read_bytes())
     version.update((server/"of.py").read_bytes())
     version.update(b"preselected-realm-v3")
-    version.update(json.dumps([url,str(state),remote,account_native,managed_game_port()],sort_keys=True).encode())
+    version.update(json.dumps([url,str(state.resolve()),remote,account_native,managed_game_port()],sort_keys=True).encode())
     return version.hexdigest()[:32]
 
 
@@ -204,7 +204,7 @@ def stop_owned(server,state_dir,marker,old):
     if not old.get("tag") or status.get("nativeSession")!=old["tag"]:
         raise ValueError("该端口的服务由其他程序启动，请关闭对应服务或使用其他端口。")
     state=Path(old["state"]).resolve()
-    if state.parent!=state_dir or not re.fullmatch(r"(?:realm|remote-[a-f0-9]{20})",state.name):
+    if state.parent!=state_dir.resolve() or not re.fullmatch(r"(?:realm|remote-[a-f0-9]{20})",state.name):
         raise ValueError("启动器的区服状态路径不匹配。")
     subprocess.run([sys.executable,"-B",str(server/"of.py"),"--state",str(state),"stop"],
                    cwd=server,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
@@ -223,7 +223,7 @@ def local_start(home,tools,src,url,remote,account_native=False,private_channel=F
     record=next((row for row in channel_records() if row["build"]==version),None)
     assembly = plain_path(src/"GameAssembly.dll")
     launcher = plain_path(src/"launcher.exe")
-    if record is not None:
+    if record is not None and for_build(version) is not None:
         expected_assembly=record["files"]["GameAssembly.dll"]
         expected_launcher=record["files"]["launcher.exe"]
     elif version==BUILD:
@@ -259,14 +259,12 @@ def local_start(home,tools,src,url,remote,account_native=False,private_channel=F
                OF_GAME_PORT=str(managed_game_port()),OF_STAGE_DIAGNOSTICS="1",OF_QUICKSDK_VERIFY_URL=VERIFY_URL,
                OF_QUICKSDK_CREATE_PLAYERS="1",OF_NATIVE_SESSION=desired,OF_NATIVE_PICKER="launcher",
                OF_ACCOUNT_REGISTRATION="open",OF_PRIVATE_CLIENT_EXE=str((src/"launcher.exe").resolve()))
-    if account_native and not private_channel:
+    if account_native:
         env["OF_ACCOUNT_NATIVE"]="1"
     if remote.get("publicTls"):
-        if not (account_native or private_channel):
+        if not account_native:
             raise ValueError("公开区服须使用本服的私服账号。")
-        env["OF_PLAYER_REALM_TLS"]=remote["publicTls"]
-        if account_native and not private_channel:
-            env["OF_REMOTE_ACCOUNT_NATIVE"]="1"
+        env.update(OF_PLAYER_REALM_TLS=remote["publicTls"], OF_REMOTE_ACCOUNT_NATIVE="1")
         if remote.get("caFile"):
             env["OF_PLAYER_REALM_CA"]=remote["caFile"]
     elif remote:
