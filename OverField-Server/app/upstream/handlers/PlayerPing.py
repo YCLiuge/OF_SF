@@ -1,6 +1,13 @@
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
 from proto.net_pb2 import PlayerPingReq, PlayerPingRsp, StatusCode
+import private_arcade_wallet
+import private_bless_tasks
+import private_events
+import private_field_gathering
+import private_fireworks
+import private_life_skills
+import private_mail
 import time
 
 
@@ -16,29 +23,22 @@ class Handler(PacketHandler):
         rsp.server_time_ms = int(time.time() * 1000)
 
         session.send(MsgId.PlayerPingRsp, rsp, packet_id)
-        from private_events import UNREAD_SETTINGS, refresh as refresh_events
         calendar = hasattr(session, "event_calendar")
-        raw, mail_bounds = UNREAD_SETTINGS, None
+        raw, mail_bounds = private_events.UNREAD_SETTINGS, None
         if getattr(session, "logged_in", False):
-            from private_fireworks import update as fireworks
-            from private_mail import heartbeat_settings, poll as check_mail
             if calendar:
-                raw, mail_bounds = heartbeat_settings(session)
-            fireworks(session, raw=raw)
-            check_mail(session, bounds=mail_bounds)
-            from private_bless_tasks import tick as prayer_tick
-            prayer_tick(session)
-            from private_field_gathering import tick as gather_tick
-            gather_tick(session)
+                raw, mail_bounds = private_mail.heartbeat_settings(session)
+            private_fireworks.update(session, raw=raw)
+            private_mail.poll(session, bounds=mail_bounds)
+            private_bless_tasks.tick(session)
+            private_field_gathering.tick(session)
             if getattr(session,"fishing_cast",None):
                 from private_fishing import tick as settle_cast
                 settle_cast(session)
-            from private_arcade_wallet import recover
-            recover(session)
+            private_arcade_wallet.recover(session)
             if getattr(session,"mp_room_team",0):
                 from private_mp_rooms import tick
                 tick(session)
-            from private_life_skills import refresh
-            refresh(session)
+            private_life_skills.refresh(session)
         if calendar:
-            refresh_events(session, raw=raw)
+            private_events.refresh(session, raw=raw)

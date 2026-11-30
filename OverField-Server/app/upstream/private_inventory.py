@@ -260,6 +260,10 @@ def page(session, req, rsp, kind, *, reader=None):
         result = inventory_index.committed_page(reader, session.player_id, kind, templates, start, end)
         if result is None:
             return None
+    return fill_page(rsp, kind, start, result)
+
+
+def fill_page(rsp, kind, start, result):
     total, rows = result
     rsp.total_num = total
     rsp.end_index = min(start, total) + len(rows)

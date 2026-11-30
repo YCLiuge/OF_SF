@@ -8,6 +8,10 @@ _DIRTY = """SELECT 1 FROM private_inventory_index WHERE player_id=? AND kind IS 
 _INVALIDATE = """INSERT INTO private_inventory_index(player_id, instance_id)
     VALUES (NEW.player_id, NEW.instance_id)
     ON CONFLICT(player_id, instance_id) DO UPDATE SET kind=NULL, template_id=NULL;"""
+_REVISION_TRIGGERS = ("private_inventory_revision_insert", "private_inventory_revision_update",
+                      "private_inventory_revision_delete")
+_NEW_REVISION = """INSERT INTO private_inventory_revision(player_id, token) VALUES (NEW.player_id, randomblob(16))
+    ON CONFLICT(player_id) DO UPDATE SET token=excluded.token;"""
 
 
 @contextmanager
@@ -60,6 +64,47 @@ def setup(conn):
     # Dirty rows enter this index only after their template ID is decoded.
     conn.execute("""CREATE INDEX IF NOT EXISTS private_inventory_template
         ON private_inventory_index(player_id, template_id) WHERE template_id IS NOT NULL""")
+
+
+def configure_revisions(conn, enabled):
+    """Install tracking on the writer before starting workers. Old saves need no row backfill."""
+    if not enabled:
+        if conn.execute("SELECT 1 FROM sqlite_schema WHERE name=?", (_REVISION_TRIGGERS[0],)).fetchone():
+            with _savepoint(conn):
+                for name in _REVISION_TRIGGERS:
+                    conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+                conn.execute("DELETE FROM private_inventory_epoch")
+        return
+    with _savepoint(conn):
+        conn.execute("""CREATE TABLE IF NOT EXISTS private_inventory_epoch (
+            id INTEGER PRIMARY KEY CHECK(id=1), token BLOB NOT NULL)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS private_inventory_revision (
+            player_id INTEGER PRIMARY KEY, token BLOB NOT NULL)""")
+        # Every startup, including the first startup after restoring a backup, gets its own epoch.
+        conn.execute("INSERT OR REPLACE INTO private_inventory_epoch VALUES (1, randomblob(16))")
+        conn.execute(f"""CREATE TRIGGER IF NOT EXISTS {_REVISION_TRIGGERS[0]} AFTER INSERT ON items_s BEGIN
+            {_NEW_REVISION}
+        END""")
+        conn.execute(f"""CREATE TRIGGER IF NOT EXISTS {_REVISION_TRIGGERS[1]}
+            AFTER UPDATE OF player_id, instance_id, item_detail_blob ON items_s
+            WHEN OLD.player_id IS NOT NEW.player_id OR OLD.instance_id IS NOT NEW.instance_id
+                OR OLD.item_detail_blob IS NOT NEW.item_detail_blob
+            BEGIN
+                INSERT INTO private_inventory_revision(player_id, token)
+                    SELECT OLD.player_id, randomblob(16) WHERE OLD.player_id IS NOT NEW.player_id
+                    ON CONFLICT(player_id) DO UPDATE SET token=excluded.token;
+                {_NEW_REVISION}
+            END""")
+        conn.execute(f"""CREATE TRIGGER IF NOT EXISTS {_REVISION_TRIGGERS[2]} AFTER DELETE ON items_s BEGIN
+            INSERT INTO private_inventory_revision(player_id, token) VALUES (OLD.player_id, randomblob(16))
+            ON CONFLICT(player_id) DO UPDATE SET token=excluded.token;
+        END""")
+
+
+def role_revision(conn, player):
+    row = conn.execute("""SELECT e.token, r.token FROM private_inventory_epoch e
+        LEFT JOIN private_inventory_revision r ON r.player_id=? WHERE e.id=1""", (player,)).fetchone()
+    return row[0] + (row[1] or bytes(16)) if row else None
 
 
 def _refresh(conn, player):
@@ -119,12 +164,16 @@ def page(conn, player, kind, templates, start, end):
         return _select_page(conn, player, kind, templates, start, end)
 
 
-def committed_page(reader, player, kind, templates, start, end):
-    # Pin the dirty check, total and blobs to one WAL snapshot. Only the writer repairs rows.
+def committed_page(reader, player, kind, templates, start, end, *, with_revision=False):
+    # Pin the revision, dirty check, total and blobs to one WAL snapshot. Only the writer repairs rows.
     with _savepoint(reader):
         if reader.execute(_DIRTY, (player,)).fetchone():
             return None
-        return _select_page(reader, player, kind, templates, start, end)
+        result = _select_page(reader, player, kind, templates, start, end)
+        if with_revision:
+            revision = role_revision(reader, player)
+            return (revision, result) if revision is not None else None
+        return result
 
 
 def contains_template(conn, player, template):

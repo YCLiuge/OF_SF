@@ -8,11 +8,11 @@ import struct
 import subprocess
 import sys
 from threading import Event, Lock, Thread, Timer
-import time
 
 
 _REQUEST = struct.Struct("!IIII")
 _SIZE = struct.Struct("!I")
+_REVISION_BYTES = 32  # 16-byte database epoch followed by the owner's 16-byte change token.
 _KINDS = ("weapon", "armor", "poster", "pet")
 _TIMEOUT = 0.25
 _START_TIMEOUT = 10.0
@@ -120,10 +120,11 @@ class _Worker:
                         if size > MAX_BODY:
                             raise ValueError("oversized inventory worker response")
                         if size:
+                            revision = process.stdout.read(_REVISION_BYTES)
                             data = process.stdout.read(size)
-                            if len(data) != size:
+                            if len(revision) != _REVISION_BYTES or len(data) != size:
                                 raise EOFError("incomplete inventory worker response")
-                            job.payload = data
+                            job.payload = (revision, data)
                     finally:
                         job.done.set()
             except (OSError, EOFError, ValueError, struct.error):
@@ -164,16 +165,24 @@ class _Worker:
 class InventoryReadWorkers:
     @classmethod
     def configured(cls, path, conn):
+        from utils import inventory_index
+
         count = int(os.environ.get("OF_INVENTORY_READ_WORKERS", "0"))
         if not 0 <= count <= 4:
             raise ValueError("OF_INVENTORY_READ_WORKERS must be in 0..4")
-        if not count or conn.execute("PRAGMA main.journal_mode").fetchone()[0] != "wal":
+        try:
+            enabled = count and conn.execute("PRAGMA main.journal_mode").fetchone()[0] == "wal"
+            if conn is not None:
+                inventory_index.configure_revisions(conn, enabled)
+        except sqlite3.Error:
+            _log.warning("Inventory revision setup unavailable, using the gameplay handler", exc_info=True)
+            return None
+        if not enabled:
             return None
         return cls(path, count)
 
     def __init__(self, path, count):
         self.shards = []
-        self.retry_after = 0.0
         try:
             for _ in range(count):
                 self.shards.append(_Worker(path))
@@ -185,11 +194,6 @@ class InventoryReadWorkers:
         request = _REQUEST.pack(uid, _KINDS.index(kind), start, end)
         return self.shards[uid % len(self.shards)].read(request)
 
-    def version_changed(self):
-        # Every reader sees writes to the same main database. Avoid repeated
-        # worker RPCs during a burst of writes, then probe again automatically.
-        self.retry_after = time.monotonic() + 0.05
-
     def close(self):
         for shard in self.shards:
             shard.close()
@@ -197,7 +201,6 @@ class InventoryReadWorkers:
 
 def _serve(path):
     from contextlib import closing
-    from types import SimpleNamespace
 
     app = Path(__file__).resolve().parent
     platform = "win64" if sys.platform == "win32" else "linux-x86_64"
@@ -205,8 +208,9 @@ def _serve(path):
                     str(app.parent / "vendor" / platform)]
     from google.protobuf.message import DecodeError
     from local_game_wire import MAX_BODY
-    from private_inventory import page
+    from private_inventory import fill_page
     from proto import net_pb2 as pb
+    from utils import inventory_index
 
     replies = (pb.GetWeaponRsp, pb.GetArmorRsp, pb.GetPosterRsp, pb.GetPetRsp)
     with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0, isolation_level=None)) as reader:
@@ -219,18 +223,21 @@ def _serve(path):
             uid, kind, start, end = _REQUEST.unpack(raw)
             payload = b""
             if kind < len(replies) and 128 <= end - start <= 512:
-                req = SimpleNamespace(start_index=start, end_index=end)
                 response = replies[kind]()
                 try:
-                    status = page(SimpleNamespace(player_id=uid), req, response, _KINDS[kind], reader=reader)
-                    if status == pb.StatusCode_OK:
-                        response.status = status
+                    snapshot = inventory_index.committed_page(reader, uid, _KINDS[kind], None, start, end,
+                                                              with_revision=True)
+                    if snapshot is not None:
+                        revision, result = snapshot
+                        response.status = fill_page(response, _KINDS[kind], start, result)
                         if response.ByteSize() <= MAX_BODY:
                             payload = response.SerializeToString()
                 except (sqlite3.Error, DecodeError):
                     pass  # The authoritative handler reports dirty or invalid saves.
             output.write(_SIZE.pack(len(payload)))
-            output.write(payload)
+            if payload:
+                output.write(revision)
+                output.write(payload)
             output.flush()
 
 

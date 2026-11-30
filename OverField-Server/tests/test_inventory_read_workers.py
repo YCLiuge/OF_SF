@@ -12,6 +12,7 @@ from inventory_read_workers import InventoryReadWorkers
 from local_game_service import LocalGameService, MsgId, pb
 from local_game_wire import MAX_BODY, encode, receive
 from local_identity import LocalIdentity
+from save_import_service import restore_prior
 from test_game_realm import login, join_after_intro
 from test_inventory_projection import blob, RPC
 from test_observed_initialization import call
@@ -25,13 +26,89 @@ def wait_ready(pool):
         sleep(0.01)
 
 
+def revision_lifecycle(root):
+    # An existing save with clean projected rows has no historical revision records.
+    file = root / "legacy.sqlite"
+    with closing(sqlite3.connect(file)) as writer, closing(sqlite3.connect(file)) as external:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("""CREATE TABLE items_s(player_id INTEGER, instance_id INTEGER, item_detail_blob BLOB,
+                          PRIMARY KEY(player_id, instance_id))""")
+        original = blob("weapon", 101, 1)
+        with writer:
+            writer.execute("INSERT INTO items_s VALUES(7,1,?)", (original,))
+        inventory_index.setup(writer)
+        inventory_index.page(writer, 7, "weapon", None, 0, 1)
+        configure = inventory_index.configure_revisions
+        def tokens():
+            return tuple(inventory_index.role_revision(external, pid) for pid in (7, 8))
+        configure(writer, False)
+        assert not writer.execute("SELECT 1 FROM sqlite_schema WHERE name='private_inventory_epoch'").fetchone()
+        configure(writer, True)
+        assert not writer.in_transaction
+        first = tokens()
+        revision, (_, rows) = inventory_index.committed_page(external, 7, "weapon", None, 0, 1, with_revision=True)
+        assert rows == [(original,)] and revision == first[0]
+        external.execute("UPDATE items_s SET item_detail_blob=item_detail_blob")
+        external.commit()
+        assert tokens() == first
+        external.execute("UPDATE items_s SET item_detail_blob=?", (blob("armor", 201, 1),))
+        assert tokens()[0] != first[0] and tokens()[1] == first[1]
+        assert inventory_index.role_revision(writer, 7) == first[0]
+        external.rollback()
+        assert tokens() == first
+        with external:
+            external.execute("UPDATE items_s SET player_id=8")
+        moved = tokens()
+        assert all(x != y for x, y in zip(first, moved))
+        with external:
+            external.execute("UPDATE items_s SET instance_id=2")
+        renamed = tokens()
+        assert renamed[0] == moved[0] and renamed[1] != moved[1]
+        # A logical archive restore can delete and recreate the same owner/key/blob.
+        with external:
+            restore_prior(external, 8, "items_s", 2, None)
+            restore_prior(external, 7, "items_s", 1, original)
+        restored = tokens()
+        assert restored[0] not in (first[0], moved[0]) and restored[1] != renamed[1]
+        with closing(sqlite3.connect(root / "backup.sqlite")) as backup:
+            writer.backup(backup)
+            configure(backup, True)
+            assert inventory_index.role_revision(backup, 7) != restored[0]
+        # Disabling drops every write trigger. An untracked mutation costs no revision write.
+        configure(writer, False)
+        assert tokens() == (None, None)
+        assert not writer.execute("""SELECT name FROM sqlite_schema WHERE type='trigger'
+            AND name GLOB 'private_inventory_revision_*'""").fetchall()
+        before = external.execute("SELECT * FROM private_inventory_revision ORDER BY player_id").fetchall()
+        with external:
+            external.execute("DELETE FROM items_s")
+        assert external.execute("SELECT * FROM private_inventory_revision ORDER BY player_id").fetchall() == before
+        configure(writer, True)
+        assert all(x != y for x, y in zip(restored, tokens()))
+        # Enclosing transactions retain control of source rows and optional schema changes.
+        writer.execute("BEGIN")
+        configure(writer, False)
+        assert writer.in_transaction and inventory_index.role_revision(writer, 7) is None
+        writer.rollback()
+        assert inventory_index.role_revision(writer, 7) == tokens()[0]
+    # A failed optional migration rolls back its DDL and leaves the realm on its original handler.
+    with closing(sqlite3.connect(root / "missing-source.sqlite")) as damaged:
+        damaged.execute("PRAGMA journal_mode=WAL")
+        with patch.dict("os.environ", {"OF_INVENTORY_READ_WORKERS": "1"}), patch(
+                "inventory_read_workers._log.warning") as warning:
+            assert InventoryReadWorkers.configured(file, damaged) is None
+            warning.assert_called_once()
+        assert not damaged.in_transaction
+        assert not damaged.execute("SELECT 1 FROM sqlite_schema WHERE name='private_inventory_epoch'").fetchone()
+
+
 def verify_revision(host, sock, session, first):
     # Queue another request on the same socket while the old snapshot is held.
     # After a WAL commit the worker response must be discarded, then the usual
     # handler repairs the dirty index before replying in the original packet order.
     pool = host.inventory_readers
     read = pool.read
-    for mutation in ("commit", "challenge"):
+    for mutation in ("other-owner", "commit", "challenge"):
         captured = Event()
         resume = Event()
 
@@ -42,13 +119,19 @@ def verify_revision(host, sock, session, first):
             assert resume.wait(5)
             return data
 
-        with patch.object(pool, "read", side_effect=hold):
+        with patch.object(pool, "read", side_effect=hold), patch.object(
+                host, "_dispatch_gameplay", wraps=host._dispatch_gameplay) as fallback:
             sock.sendall(encode(MsgId.GetWeaponReq, pb.GetWeaponReq(end_index=128).SerializeToString(), 401)
                          + encode(MsgId.PlayerPingReq, pb.PlayerPingReq(client_time_ms=987).SerializeToString(), 402))
             try:
                 assert captured.wait(5)
                 with host.lock:
-                    if mutation == "commit":
+                    if mutation == "other-owner":
+                        with db.conn:
+                            db.conn.execute("INSERT INTO players(player_id) VALUES(?)", (770001,))
+                            db.conn.execute("INSERT INTO items_s VALUES (?,?,?)",
+                                            (770001, 1, blob("weapon", 101, 1)))
+                    elif mutation == "commit":
                         with db.conn:
                             db.conn.execute("INSERT INTO items_s VALUES (?,?,?)",
                                             (session.player_id, 770000, blob("weapon", 101, 770000)))
@@ -60,7 +143,9 @@ def verify_revision(host, sock, session, first):
                 h, body = receive(sock)
                 assert (h.msg_id, h.packet_id) == (MsgId.GetWeaponRsp, 401)
                 reply = pb.GetWeaponRsp.FromString(body)
-                if mutation == "commit":
+                if mutation == "other-owner":
+                    assert reply.SerializeToString() == first.SerializeToString()
+                elif mutation == "commit":
                     assert reply.status == pb.StatusCode_OK and reply.total_num == first.total_num + 1
                 else:
                     assert reply.status == pb.StatusCode_PLAYER_OPERATION_LOCKED
@@ -70,12 +155,8 @@ def verify_revision(host, sock, session, first):
             finally:
                 with host.lock:
                     session.action_challenge = False
-        if mutation == "commit":
-            assert pool.retry_after > 0
-            with patch.object(pool, "retry_after", monotonic() + 60), patch.object(
-                    pool, "read", side_effect=AssertionError("worker should be in backoff")):
-                assert call(sock, "GetWeapon", end_index=128).total_num == first.total_num + 1
-            sleep(max(0, pool.retry_after - monotonic()))
+            bag_fallbacks = [entry for entry in fallback.call_args_list if entry.args[1] == MsgId.GetWeaponReq]
+            assert len(bag_fallbacks) == int(mutation != "other-owner")
 
 
 def check_requests(host, sock, session):
@@ -167,6 +248,7 @@ def check_requests(host, sock, session):
 
 
 def run(root, resources):
+    revision_lifecycle(root)
     identity = LocalIdentity(root / "identity.sqlite3")
     slot, key = identity.create_profile("分页测试")
     with patch.dict("os.environ", {"OF_INVENTORY_READ_WORKERS": "0"}):

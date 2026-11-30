@@ -1,8 +1,10 @@
 """Replay a public plaza heartbeat while a separate operator connection changes mail and events."""
 import argparse
 from datetime import datetime
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -14,6 +16,37 @@ from realm_mail import send
 from test_game_realm import join_after_intro, login
 from test_native_events import rpc
 from utils import db
+
+
+def check_fireworks_schedule(session, instant):
+    import private_fireworks
+    # Guests in different public channels share the schedule, but each receives
+    # an independent protobuf. Clock, operator and resource changes take effect immediately.
+    peer = SimpleNamespace(scene_id=session.scene_id, dungeon=session.dungeon,
+                           realm_rules=session.realm_rules, channel_id=session.realm_rules.public_min)
+    end = instant.replace(hour=20, minute=2, second=0, microsecond=0)
+    def settings(close):
+        return json.dumps({"events": [dict(id=5082, enabled=True, opens_at="2026-11-24 00:00:00",
+                                          closes_at=close)]})
+    raw = settings("2026-11-24 20:02:00")
+    longer = settings("2026-11-24 20:05:00")
+    with patch.object(private_fireworks, "schedule", wraps=private_fireworks.schedule) as calculate:
+        original = private_fireworks.show(session, end, raw)
+        assert original.fireworks_duration_time == 121
+        original.fireworks_duration_time = 1
+        assert private_fireworks.show(peer, end.replace(microsecond=999999), raw).fireworks_duration_time == 121
+        assert calculate.call_count == 1
+        assert private_fireworks.show(peer, end, longer).fireworks_duration_time == 301
+        assert calculate.call_count == 2
+        # A new immutable catalog can use the very same persisted settings.
+        tables = private_fireworks.res._tables
+        with patch.dict(tables, Activity=dict(tables["Activity"])):
+            assert private_fireworks.show(peer, end, longer).fireworks_duration_time == 301
+        assert calculate.call_count == 3
+        assert private_fireworks.show(peer, end.replace(second=1), raw) is None
+        assert private_fireworks.show(peer, end.replace(second=1, microsecond=500000), raw) is None
+        assert calculate.call_count == 4
+        assert private_fireworks.show(peer, end, raw).fireworks_duration_time == 121
 
 
 def run(root, resources):
@@ -31,6 +64,8 @@ def run(root, resources):
             sock, _, pid = login(realm.port, identity.issue_ticket(*account))
             with sock:
                 join_after_intro(sock)
+                with realm.lock:
+                    check_fireworks_schedule(realm.active[account[0]], clock[0])
                 handler = realm.handlers[MsgId.PlayerPingReq]
                 original = handler.handle
                 frames, queries = [], []

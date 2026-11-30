@@ -11,6 +11,9 @@ import realm_plaza
 from realm_events import SAKURA
 
 
+_last_show = None
+
+
 def window(instant,raw):
     """Use the operator's active plaza schedule, then the original event/theme dates."""
     plaza=private_events._decoded(raw).get("plaza")
@@ -39,7 +42,18 @@ def show(session,instant,raw=private_events.UNREAD_SETTINGS):
     hour=show_hour()
     if instant.hour!=hour or instant.minute>=10:
         return None
-    return schedule(instant,private_events.raw_settings() if raw is private_events.UNREAD_SETTINGS else raw)
+    if raw is private_events.UNREAD_SETTINGS:
+        raw = private_events.raw_settings()
+    # Operator and authored windows compare local timestamps to the second.
+    # Retain immutable wire bytes only while the inputs match, including a resource reload.
+    global _last_show
+    key = (instant.replace(microsecond=0), instant.tzinfo, hour, raw)
+    activities, scene = res["Activity"], res["Scene"]
+    cached = _last_show
+    if cached is None or cached[0] != key or cached[1] is not activities or cached[2] is not scene:
+        entry = schedule(instant, raw)
+        cached = _last_show = (key, activities, scene, entry.SerializeToString() if entry else None)
+    return pb.FireworksInfo.FromString(cached[3]) if cached[3] else None
 
 
 def show_hour():

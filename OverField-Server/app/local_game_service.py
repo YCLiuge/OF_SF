@@ -19,6 +19,9 @@ UPSTREAM = Path(__file__).resolve().parent / "upstream"
 sys.path.insert(0, str(UPSTREAM))
 
 from google.protobuf.message import DecodeError
+from game_performance import (
+    GamePerformance, acquire as timed_acquire, timed_lock, timed_transaction, wait_for_batch,
+)
 from realm_database import WalReaders, open_game_database
 from network.msg_id import MsgId
 from proto import net_pb2 as pb
@@ -58,11 +61,18 @@ class _GameplayLock:
     """Full access always takes storage before scene. Public movement needs only scene."""
     def __init__(self, storage, scene):
         self.storage, self.scene = storage, scene
+        self.profile = False
 
     def acquire(self):
-        self.storage.acquire()
+        if self.profile:
+            timed_acquire(self.storage, "storage")
+        else:
+            self.storage.acquire()
         try:
-            self.scene.acquire()
+            if self.profile:
+                timed_acquire(self.scene, "scene")
+            else:
+                self.scene.acquire()
         except BaseException:
             self.storage.release()
             raise
@@ -101,13 +111,13 @@ class _WriteQueues:
                 job.ready = Event()
             room.append(job)
         if job.ready is not None:
-            job.ready.wait()
+            wait_for_batch(job.ready)
         if not job.finished:
             # A busy room hands leadership to its next sender after a bounded commit.
             # Keep queued jobs visible while waiting for SQLite so they can share that commit.
             batch = (job,)
             try:
-                with storage:
+                with timed_lock(storage, "storage"):
                     with self.lock:
                         batch = list(islice(room, 32))
                     commit(batch)
@@ -359,63 +369,6 @@ class _TCP(socketserver.ThreadingTCPServer):
         if sys.platform=='win32' and hasattr(socket,'SO_EXCLUSIVEADDRUSE'):
             self.socket.setsockopt(socket.SOL_SOCKET,socket.SO_EXCLUSIVEADDRUSE,1)
         super().server_bind()
-
-    def service_actions(self):
-        super().service_actions()
-        # The accept loop also ticks while every player is idle.
-        now = time.monotonic()
-        if now>=self.owner.next_import_cleanup:
-            self.owner.next_import_cleanup=now+60
-            from save_import_service import cleanup_expired
-            with self.owner.lock:
-                try:
-                    with db.conn:cleanup_expired(db.conn)
-                except sqlite3.Error:
-                    _log.exception("Could not prune expired import tickets and previews")
-        if self.owner.gomoku.due():
-            with self.owner.lock:
-                try:
-                    with db.conn:
-                        self.owner.gomoku.expire()
-                    self.owner._publish_pending()
-                except sqlite3.Error:
-                    self.owner._discard_pending()
-                    self.owner.gomoku.next_alarm=1
-                    _log.exception("Could not settle expired chessboards, will retry")
-        if self.owner.campfires.due():
-            with self.owner.lock:
-                try:
-                    if self.owner.campfires.expire():
-                        self.owner._publish_pending()
-                except sqlite3.Error:
-                    _log.exception("Could not expire campfires, will retry")
-        if now >= self.owner.next_moon_cleanup:
-            self.owner.next_moon_cleanup = now + 30
-            with self.owner.lock:
-                try:
-                    from private_moon_spots import expire
-                    with db.conn:
-                        expire(self.owner.scene_members)
-                    self.owner._publish_pending()
-                except sqlite3.Error:
-                    self.owner._discard_pending()
-                    _log.exception("Could not expire wish beacons, will retry")
-        if now >= self.owner.next_pose_flush:
-            self.owner.next_pose_flush = now + self.owner.pose_flush_interval
-            if not (self.owner.pending_poses or self.owner.pending_dungeon_poses or self.owner.pending_reclaims):
-                return
-            with self.owner.storage_lock:
-                try:
-                    self.owner._flush_poses()
-                except sqlite3.Error:
-                    _log.exception("Could not checkpoint player movement, will retry")
-                if self.owner.pending_reclaims:
-                    with self.owner.scene_lock:
-                        for pid in tuple(self.owner.pending_reclaims):
-                            try:
-                                self.owner._reclaim_departed(pid)
-                            except Exception:
-                                _log.exception("Could not reclaim disconnected player's furniture, will retry")
 
     def process_request(self,request,client_address):
         with self.owner.connections_lock:
@@ -680,6 +633,8 @@ class LocalGameService:
         self.listener=None
         self.senders=None
         self.thread=None
+        self.maintenance_thread = None
+        self.performance = None
         self.handlers={}
         self.readers = None
         self.inventory_readers = None
@@ -692,6 +647,7 @@ class LocalGameService:
         sender_mode = os.getenv("OF_GAME_SEND_MODE", "shared")
         if sender_mode not in ("shared", "dedicated"):
             raise ValueError("OF_GAME_SEND_MODE must be shared or dedicated")
+        performance = GamePerformance.configured(self.data_dir)
         if self.listener is not None or not _runtime_owner.acquire(blocking=False):
             raise RuntimeError("A game realm is already running in this process")
         try:
@@ -767,9 +723,21 @@ class LocalGameService:
                 self.senders = RealmSenders()
             from inventory_read_workers import InventoryReadWorkers
             self.inventory_readers = InventoryReadWorkers.configured(self.data_dir / "game.sqlite", db.conn)
+            self.performance = performance
+            self.lock.profile = performance is not None
+            if performance is not None:
+                workers = len(self.inventory_readers.shards) if self.inventory_readers is not None else 0
+                performance.configuration(db.conn, sender_mode, workers)
             self.thread=Thread(target=self.listener.serve_forever,daemon=True,name="private-game")
+            maintenance = Thread(target=self._run_maintenance, daemon=True, name="private-game-maintenance")
+            maintenance.start()
+            self.maintenance_thread = maintenance
             self.thread.start()
         except BaseException:
+            self.closing.set()
+            if self.maintenance_thread is not None:
+                self.maintenance_thread.join()
+                self.maintenance_thread = None
             if self.inventory_readers is not None:
                 self.inventory_readers.close()
                 self.inventory_readers = None
@@ -788,6 +756,72 @@ class LocalGameService:
                 db.conn.close();db.conn=None
             _runtime_owner.release()
             raise
+
+    def _run_maintenance(self):
+        # The acceptor never waits for the game database. One maintenance
+        # thread advances timers even when the realm has no incoming clients.
+        while not self.closing.wait(0.5):
+            try:
+                self._maintain()
+            except Exception:
+                _log.exception("Unexpected realm maintenance failure")
+            if self.performance is not None:
+                self.performance.report()
+
+    def _maintain(self):
+        now = time.monotonic()
+        if now>=self.next_import_cleanup:
+            self.next_import_cleanup=now+60
+            from save_import_service import cleanup_expired
+            with self.lock:
+                try:
+                    with db.conn:cleanup_expired(db.conn)
+                except sqlite3.Error:
+                    _log.exception("Could not prune expired import tickets and previews")
+        if self.gomoku.due():
+            with self.lock:
+                try:
+                    with db.conn:
+                        self.gomoku.expire()
+                    self._publish_pending()
+                except sqlite3.Error:
+                    self._discard_pending()
+                    self.gomoku.next_alarm=1
+                    _log.exception("Could not settle expired chessboards, will retry")
+        if self.campfires.due():
+            with self.lock:
+                try:
+                    if self.campfires.expire():
+                        self._publish_pending()
+                except sqlite3.Error:
+                    _log.exception("Could not expire campfires, will retry")
+        if now >= self.next_moon_cleanup:
+            self.next_moon_cleanup = now + 30
+            with self.lock:
+                try:
+                    from private_moon_spots import expire
+                    with db.conn:
+                        expire(self.scene_members)
+                    self._publish_pending()
+                except sqlite3.Error:
+                    self._discard_pending()
+                    _log.exception("Could not expire wish beacons, will retry")
+        if now >= self.next_pose_flush:
+            self.next_pose_flush = now + self.pose_flush_interval
+            if not (self.pending_poses or self.pending_dungeon_poses or self.pending_reclaims):
+                return
+            with self.storage_lock:
+                try:
+                    self._flush_poses()
+                except sqlite3.Error:
+                    _log.exception("Could not checkpoint player movement, will retry")
+                if self.pending_reclaims:
+                    with self.scene_lock:
+                        for pid in tuple(self.pending_reclaims):
+                            try:
+                                self._reclaim_departed(pid)
+                            except Exception:
+                                _log.exception("Could not reclaim disconnected player's furniture, will retry")
 
     def _prepare_role(self,slot,name,row):
         """Prepare the same native role for a first login or a new-account import."""
@@ -890,6 +924,14 @@ class LocalGameService:
             return s
 
     def _handle(self,s,msg_id,packet_id,body):
+        if self.performance is not None:
+            operation = msg_id if msg_id in self.handlers else "other"
+            return self.performance.request(operation, self._handle_request, s, msg_id, packet_id, body)
+        if not self.stages.enabled:
+            return self._dispatch(s, msg_id, packet_id, body)
+        return self._handle_request(s, msg_id, packet_id, body)
+
+    def _handle_request(self,s,msg_id,packet_id,body):
         if not self.stages.enabled or msg_id not in self.stages.variant_requests:
             return self._dispatch(s,msg_id,packet_id,body)
         s.diagnostic_request = (msg_id, body)
@@ -935,7 +977,7 @@ class LocalGameService:
                                               MsgId.ChangeNickNameReq, MsgId.GetArchiveInfoReq):
             raise ValueError("Request main data before other gameplay")
         if msg_id == MsgId.PlayerSceneRecordReq:
-            with self.scene_lock:
+            with timed_lock(self.scene_lock, "scene"):
                 if (not s.dungeon[0] and s.scene_membership == (s.scene_id, s.channel_id)
                         and not getattr(s, "action_challenge", False)):
                     return self._public_movement(s, body, packet_id)
@@ -993,6 +1035,8 @@ class LocalGameService:
         return self._dispatch_gameplay(s, msg_id, packet_id, body)
 
     def _read_worker_page(self, session, msg_id, packet_id, body):
+        from utils.inventory_index import role_revision
+
         request, reply, reply_id = self.failure_replies[msg_id]
         try:
             req = request.FromString(body)
@@ -1000,35 +1044,32 @@ class LocalGameService:
             return False
         if not 128 <= req.end_index - req.start_index <= 512 or getattr(req, "weapon_system_type", 0):
             return False
-        if time.monotonic() < self.inventory_readers.retry_after:
+        uid = session.player_id
+        result = self.inventory_readers.read(uid, _BAG_PAGES[msg_id], req.start_index, req.end_index)
+        if result is None:
             return False
-        with self.readers.borrow() as reader:
-            if reader is None:
+        revision, payload = result
+        try:
+            uid_revision = realm_uids.outgoing_revision()
+            response = reply.FromString(payload)
+            if response.status != pb.StatusCode_OK:
                 return False
-            try:
-                version = reader.execute("PRAGMA main.data_version").fetchone()
-                payload = self.inventory_readers.read(session.player_id, _BAG_PAGES[msg_id], req.start_index, req.end_index)
-                if payload is None:
+            translated = realm_uids.outgoing(response)
+            if translated is not response:
+                payload = translated.SerializeToString()
+            with self.readers.borrow() as reader:
+                if reader is None:
                     return False
-                uid_revision = realm_uids.outgoing_revision()
-                response = reply.FromString(payload)
-                if response.status != pb.StatusCode_OK:
-                    return False
-                translated = realm_uids.outgoing(response)
-                if translated is not response:
-                    payload = translated.SerializeToString()
                 with self.scene_lock:
                     if (getattr(session, "action_challenge", False) or len(payload) > MAX_BODY
-                            or uid_revision != realm_uids.outgoing_revision()):
-                        return False
-                    if version != reader.execute("PRAGMA main.data_version").fetchone():
-                        self.inventory_readers.version_changed()
+                            or session.player_id != uid or uid_revision != realm_uids.outgoing_revision()
+                            or role_revision(reader, uid) != revision):
                         return False
                     session.send(reply_id, payload, packet_id, is_bin=True)
                     self._publish_pending()
                     return True
-            except (sqlite3.Error, DecodeError):
-                return False
+        except (sqlite3.Error, DecodeError):
+            return False
 
     def _public_movement(self, session, body, packet_id):
         # The public recorder updates an in-memory pose. Checkpointing and dungeon
@@ -1057,10 +1098,10 @@ class LocalGameService:
         self._publish_pending()
 
     def _dispatch_player_data(self, session, msg_id, packet_id, body):
-        with self.storage_lock:
-            with db.conn:
+        with timed_lock(self.storage_lock, "storage"):
+            with timed_transaction(db.conn):
                 output = self._capture_player_data(session, msg_id, packet_id, body)
-            with self.scene_lock:
+            with timed_lock(self.scene_lock, "publish_scene"):
                 notice_sync.tod_time = int((21600 + time.time() * 50) % 86400)
                 self._stage_player_output(output)
                 self._publish_pending()
@@ -1118,7 +1159,7 @@ class LocalGameService:
         conn = db.conn
         grouped = len(batch) > 1
         isolated = grouped and savepoints
-        with conn:
+        with timed_transaction(conn):
             if grouped and not conn.in_transaction:
                 # Reserve the game file before permission/cooldown reads. An
                 # external writer otherwise makes the WAL snapshot unwriteable.
@@ -1168,7 +1209,7 @@ class LocalGameService:
                     job.error = exc
         # Membership, freeze/blacklist changes and competing writes still hold storage.
         # A movement may have advanced a receiver's native sequence during the disk flush.
-        with self.scene_lock:
+        with timed_lock(self.scene_lock, "publish_scene"):
             notice_sync.tod_time = int((21600 + time.time() * 50) % 86400)
             for job in batch:
                 if job.error is None and job.result is not None:
@@ -1194,7 +1235,7 @@ class LocalGameService:
                 self._flush_poses(s.player_id)
             previous_key = s.scene_membership
             try:
-                with db.conn:
+                with timed_transaction(db.conn):
                     if s.logged_in and msg_id==MsgId.PlayerMainDataReq:
                         raise ValueError("Request main data once per session")
                     notice_sync.tod_time=int((21600+time.time()*50)%86400)
@@ -1440,6 +1481,10 @@ class LocalGameService:
                 sock.close()
         self.listener.server_close()
         self.thread.join()
+        self.maintenance_thread.join()
+        self.maintenance_thread = None
+        if self.performance is not None:
+            self.performance.report(final=True)
         if self.inventory_readers is not None:
             self.inventory_readers.close()
             self.inventory_readers = None
