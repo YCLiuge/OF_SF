@@ -285,6 +285,49 @@ def source_observed_at(snapshot):
     return max((stamp for stamp in stamps if stamp >= 1672531200), default=0)
 
 
+def source_home(snapshot, main):
+    """Own-home furniture placements from the captured 1016 garden map."""
+    uid = integer(main.get("player_id"), 0xffffffff)
+    if not uid:
+        return None
+    best = None
+    for notice in documents(snapshot, "SceneDataNotice"):
+        data = notice.get("data") or {}
+        if integer(data.get("scene_id")) != 9999:
+            continue
+        garden = data.get("scene_garden_data") or {}
+        fmap = garden.get("garden_furniture_info_map") or {}
+        if not isinstance(fmap, dict) or not fmap:
+            continue
+        if not any(integer(p.get("player_id"), 0xffffffff) == uid for p in data.get("players", ())):
+            continue
+        entries = []
+        for key, value in fmap.items():
+            if not isinstance(value, dict):
+                continue
+            fid = value.get("furniture_id", key)
+            if type(fid) is not int or not 0 < fid < 2 ** 63:
+                try:
+                    fid = int(key)
+                except (TypeError, ValueError):
+                    continue
+            if not 0 < fid < 2 ** 63:
+                continue
+            item = integer(value.get("furniture_item_id"), 0xffffffff)
+            pos, rot = value.get("pos") or {}, value.get("rotation") or {}
+            if not isinstance(pos, dict) or not isinstance(rot, dict):
+                continue
+            x, y, z = (pos.get(axis, 0) for axis in ("x", "y", "z"))
+            ry = rot.get("y", 0)
+            if not all(type(v) is int and -(2 ** 31) <= v < 2 ** 31 for v in (x, y, z, ry)):
+                continue
+            layer = integer(value.get("layer_num"), 0xffff)
+            entries.append([fid, item, x, y, z, ry, layer])
+        if entries and (best is None or len(entries) > len(best)):
+            best = entries
+    return best
+
+
 def project(snapshot):
     if not isinstance(snapshot,dict) or snapshot.get("format")!="overfield-snapshot/1":
         raise BackupFormatError("请选择全进度工具导出的 snapshot.json 或完整 ZIP。")
@@ -327,6 +370,8 @@ def project(snapshot):
     if gathered:data["gather_totals"]=gathered
     field = source_field_progress(snapshot, main)
     if field:data["field_progress"] = field
+    home = source_home(snapshot, main)
+    if home:data["home"] = home
     for h in main.get("characters",[]):
         core=numbers(h,("character_id","level","max_level","exp","star"))
         skills=[numbers(s,("skill_id","skill_level")) for s in h.get("character_skill_list",[])]

@@ -1,0 +1,198 @@
+diff --git a/OverField-Server/app/private_profiles.py b/OverField-Server/app/private_profiles.py
+index 8af89c7..9a24d8d 100644
+--- a/OverField-Server/app/private_profiles.py
++++ b/OverField-Server/app/private_profiles.py
+@@ -251,7 +251,7 @@ def create_profile_server(identity, *, bind_host="127.0.0.1", port=18881,
+     service.region = {"realm": REALM, "game_host": advertised, "game_port": game_port,
+                       "game_protocol": "overfield-packethead-protobuf", "client_version": "1.1.12",
+                         "save_import_features": ["pets", "field_progress", "public_uid_label", "fishing_rods", "profile_sign",
+-                                                 "badge_tree", "profile_birthday", "achievement_history", "map_achievement_history"],
++                                                 "badge_tree", "profile_birthday", "achievement_history", "map_achievement_history", "home_furniture"],
+                         "account_features":["captcha_lookup_v1","password_change_v1","first_launch_wait_v1","nickname_check_v1"]}
+     service.hostnames = frozenset(hosts)
+     service.tls_context = tls_context
+diff --git a/OverField-Server/app/save_import_data.py b/OverField-Server/app/save_import_data.py
+index d8f67d3..eeb3c44 100644
+--- a/OverField-Server/app/save_import_data.py
++++ b/OverField-Server/app/save_import_data.py
+@@ -285,6 +285,49 @@ def source_observed_at(snapshot):
+     return max((stamp for stamp in stamps if stamp >= 1672531200), default=0)
+ 
+ 
++def source_home(snapshot, main):
++    """Own-home furniture placements from the captured 1016 garden map."""
++    uid = integer(main.get("player_id"), 0xffffffff)
++    if not uid:
++        return None
++    best = None
++    for notice in documents(snapshot, "SceneDataNotice"):
++        data = notice.get("data") or {}
++        if integer(data.get("scene_id")) != 9999:
++            continue
++        garden = data.get("scene_garden_data") or {}
++        fmap = garden.get("garden_furniture_info_map") or {}
++        if not isinstance(fmap, dict) or not fmap:
++            continue
++        if not any(integer(p.get("player_id"), 0xffffffff) == uid for p in data.get("players", ())):
++            continue
++        entries = []
++        for key, value in fmap.items():
++            if not isinstance(value, dict):
++                continue
++            fid = value.get("furniture_id", key)
++            if type(fid) is not int or not 0 < fid < 2 ** 63:
++                try:
++                    fid = int(key)
++                except (TypeError, ValueError):
++                    continue
++            if not 0 < fid < 2 ** 63:
++                continue
++            item = integer(value.get("furniture_item_id"), 0xffffffff)
++            pos, rot = value.get("pos") or {}, value.get("rotation") or {}
++            if not isinstance(pos, dict) or not isinstance(rot, dict):
++                continue
++            x, y, z = (pos.get(axis, 0) for axis in ("x", "y", "z"))
++            ry = rot.get("y", 0)
++            if not all(type(v) is int and -(2 ** 31) <= v < 2 ** 31 for v in (x, y, z, ry)):
++                continue
++            layer = integer(value.get("layer_num"), 0xffff)
++            entries.append([fid, item, x, y, z, ry, layer])
++        if entries and (best is None or len(entries) > len(best)):
++            best = entries
++    return best
++
++
+ def project(snapshot):
+     if not isinstance(snapshot,dict) or snapshot.get("format")!="overfield-snapshot/1":
+         raise BackupFormatError("请选择全进度工具导出的 snapshot.json 或完整 ZIP。")
+@@ -327,6 +370,8 @@ def project(snapshot):
+     if gathered:data["gather_totals"]=gathered
+     field = source_field_progress(snapshot, main)
+     if field:data["field_progress"] = field
++    home = source_home(snapshot, main)
++    if home:data["home"] = home
+     for h in main.get("characters",[]):
+         core=numbers(h,("character_id","level","max_level","exp","star"))
+         skills=[numbers(s,("skill_id","skill_level")) for s in h.get("character_skill_list",[])]
+diff --git a/OverField-Server/app/save_import_gameplay.py b/OverField-Server/app/save_import_gameplay.py
+index 027d2cc..14ab574 100644
+--- a/OverField-Server/app/save_import_gameplay.py
++++ b/OverField-Server/app/save_import_gameplay.py
+@@ -57,12 +57,13 @@ def validate(data):
+     from private_entitlements import CURRENCY_IDS
+     optional = {"team", "loadouts", "progress_location", "head", "gather_totals", "pets", "field_progress",
+                 "fishing_rods", "profile_sign", "profile_birthday", "badge_tree", "character_achievements", "achievement_book",
+-                "map_history", "achievements_observed_at"}
++                "map_history", "achievements_observed_at", "home"}
+     if type(data) is not dict or set(data)-optional!={"format","player",*ARRAY_LIMITS} or data["format"]!=DATA_FORMAT:
+         raise ValueError("invalid data format")
+     for key,limit in ARRAY_LIMITS.items():
+         rows(data[key],limit)
+     out={key:[] for key in ARRAY_LIMITS}
++    out["home"]=[]
+     level,xp,world=numbers(data["player"],3)
+     player_levels=_table("Level","player_level")
+     if level not in player_levels or world not in {0,*_table("Level","world_level")}:
+@@ -93,6 +94,19 @@ def validate(data):
+         key,count=numbers(entry,2)
+         if key not in CURRENCY_IDS and table.get(key,{}).get("new_bag_item_tag") in BAG_TAGS and count:
+             out["stacks"].append([key,min(count,99999)])
++    for entry in data.get("home", ()):
++        if not isinstance(entry, list) or len(entry) != 7:
++            raise ValueError("invalid home furniture")
++        fid, item, x, y, z, ry, layer = entry
++        if type(fid) is not int or not 0 < fid < 2 ** 63:
++            raise ValueError("invalid furniture id")
++        if not all(type(v) is int for v in (item, x, y, z, ry, layer)):
++            raise ValueError("invalid furniture geometry")
++        if not (0 <= item <= 0xffffffff and 0 <= layer <= 0xffff):
++            raise ValueError("invalid furniture item")
++        out["home"].append([fid, item, x, y, z, ry, layer])
++    if len(out["home"]) > 5000:
++        raise ValueError("too many furniture rows")
+     fashions=_table("Fashion","fashion_info")
+     from private_outfit_dye import global_value
+     max_schemes=int(global_value("Fashion_ColoringPlan_Count"))
+@@ -320,6 +334,7 @@ def validate(data):
+         totals["可恢复宠物"]=len(pets["entries"])
+         totals["缺少可用明细的宠物"]=pets["total"]-len(pets["entries"])
+     if out.get("gather_totals"):totals["场景采集记录"]=len(out["gather_totals"])
++    if out["home"]:totals["家园家具"]=len(out["home"])
+     skipped=sum(len(data[k])-len(out[k]) for k in LABELS)-len(out.get("additional_quests",()))-len(out.get(HISTORY,()))
+     if "profile_birthday" in out: totals["个人生日"] = 1
+     if "profile_sign" in out:totals["个人签名"]=1
+@@ -332,6 +347,20 @@ def validate(data):
+ 
+ def restore(pid,plan):
+     from private_appearance import valid_preset
++    home=plan.get("home") or ()
++    if home:
++        from realm_uids import public_uid
++        channel=public_uid(pid)
++        db.conn.execute("DELETE FROM furnitures WHERE scene_id=9999 AND channel_id=? AND player_id=?",(channel,pid))
++        for fid,item,x,y,z,ry,layer in home:
++            info=pb.FurnitureDetailsInfo()
++            info.furniture_id=fid
++            info.furniture_item_id=item
++            info.pos.x,info.pos.y,info.pos.z=x,y,z
++            info.rotation.y=ry
++            if layer:info.layer_num=layer
++            db.conn.execute("INSERT OR REPLACE INTO furnitures VALUES(?,?,?,?,?)",
++                            (9999,channel,pid,fid,info.SerializeToString()))
+     from save_import_fishing import apply_floor
+     apply_floor(db.conn,pid,plan.get("fishing_level_floor",1))
+     level,exp,world=plan["player"]
+diff --git a/OverField-Server/app/save_import_service.py b/OverField-Server/app/save_import_service.py
+index b26af94..0cf5620 100644
+--- a/OverField-Server/app/save_import_service.py
++++ b/OverField-Server/app/save_import_service.py
+@@ -86,6 +86,9 @@ def snapshot(conn,pid):
+         result["pose",scene]=len(pos).to_bytes(4,"big")+pos+rot
+     area=conn.execute("SELECT area_blob FROM areas WHERE player_id=? AND scene_id=100 AND area_id=101",(pid,)).fetchone()
+     if area:result["bottle_device",101]=area[0]
++    from realm_uids import public_uid
++    for fid, blob in conn.execute("SELECT furniture_id,furniture_detail_blob FROM furnitures WHERE scene_id=9999 AND channel_id=? AND player_id=?",(public_uid(pid),pid)):
++        result["furniture",fid]=blob
+     result["team",0]=conn.execute("SELECT team FROM players WHERE player_id=?",(pid,)).fetchone()[0]
+     return result
+ 
+@@ -142,6 +145,14 @@ def restore_prior(conn,pid,table,key,value):
+         else:
+             conn.execute(f"INSERT OR REPLACE INTO {table}(player_id,{identifier},{col}) VALUES(?,?,?)",(pid,key,value))
+         return
++    if table=="furniture":
++        from realm_uids import public_uid
++        channel=public_uid(pid)
++        if value is None:
++            conn.execute("DELETE FROM furnitures WHERE scene_id=9999 AND channel_id=? AND player_id=? AND furniture_id=?",(channel,pid,key))
++        else:
++            conn.execute("INSERT OR REPLACE INTO furnitures VALUES(?,?,?,?,?)",(9999,channel,pid,key,value))
++        return
+     if table=="team":
+         conn.execute("UPDATE players SET team=? WHERE player_id=?",(value,pid))
+         return
+diff --git a/client_tools/private_account_api.py b/client_tools/private_account_api.py
+index 37a26d0..8c5a8c7 100644
+--- a/client_tools/private_account_api.py
++++ b/client_tools/private_account_api.py
+@@ -96,7 +96,7 @@ def import_backup(action, inp, config):
+             return {"ok":False,"code":"invalid_backup","message":"无法读取全进度备份。请选择结果 ZIP、snapshot.json 或结果目录。"}
+         data=form["data"]
+         optional = {"profile_birthday", "profile_sign", "pets", "field_progress", "fishing_rods", "badge_tree",
+-                    "character_achievements", "achievement_book", "map_history", "achievements_observed_at"}
++                    "character_achievements", "achievement_book", "map_history", "achievements_observed_at", "home"}
+         if optional.intersection(data) or "uid" in data.get("identity", {}):
+             status,region=request(config,"GET","/local/v1/region",max_bytes=32768)
+             if status!=200 or region.get("realm")!=PRIVATE_REALM:
+@@ -123,6 +123,11 @@ def import_backup(action, inp, config):
+                 tree=data.pop("badge_tree")
+                 omitted["旧服跳过的星云树记录"]=sum(len(nodes)+int(taken) for _,nodes,taken in tree["pages"])+len(tree["claimed"])+len(tree["achievements"])
+                 compatibility.append("该区服版本无法继承备份中的星云树节点、页面领奖和成就记录。")
++            if "home" in data and "home_furniture" not in features:
++                home = data.pop("home", ())
++                if isinstance(home, list) and home:
++                    omitted["旧服跳过的家园家具"] = len(home)
++                compatibility.append("该区服版本不支持导入家园家具摆放。")
+             identity = data.get("identity", {})
+             if "uid" in identity and "public_uid_label" in features:
+                 data["identity"] = dict(identity)

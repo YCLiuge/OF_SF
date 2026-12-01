@@ -86,6 +86,9 @@ def snapshot(conn,pid):
         result["pose",scene]=len(pos).to_bytes(4,"big")+pos+rot
     area=conn.execute("SELECT area_blob FROM areas WHERE player_id=? AND scene_id=100 AND area_id=101",(pid,)).fetchone()
     if area:result["bottle_device",101]=area[0]
+    from realm_uids import public_uid
+    for fid, blob in conn.execute("SELECT furniture_id,furniture_detail_blob FROM furnitures WHERE scene_id=9999 AND channel_id=? AND player_id=?",(public_uid(pid),pid)):
+        result["furniture",fid]=blob
     result["team",0]=conn.execute("SELECT team FROM players WHERE player_id=?",(pid,)).fetchone()[0]
     return result
 
@@ -141,6 +144,14 @@ def restore_prior(conn,pid,table,key,value):
             conn.execute(f"DELETE FROM {table} WHERE player_id=? AND {identifier}=?",(pid,key))
         else:
             conn.execute(f"INSERT OR REPLACE INTO {table}(player_id,{identifier},{col}) VALUES(?,?,?)",(pid,key,value))
+        return
+    if table=="furniture":
+        from realm_uids import public_uid
+        channel=public_uid(pid)
+        if value is None:
+            conn.execute("DELETE FROM furnitures WHERE scene_id=9999 AND channel_id=? AND player_id=? AND furniture_id=?",(channel,pid,key))
+        else:
+            conn.execute("INSERT OR REPLACE INTO furnitures VALUES(?,?,?,?,?)",(9999,channel,pid,key,value))
         return
     if table=="team":
         conn.execute("UPDATE players SET team=? WHERE player_id=?",(value,pid))

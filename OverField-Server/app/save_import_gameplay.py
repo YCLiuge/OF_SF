@@ -57,12 +57,13 @@ def validate(data):
     from private_entitlements import CURRENCY_IDS
     optional = {"team", "loadouts", "progress_location", "head", "gather_totals", "pets", "field_progress",
                 "fishing_rods", "profile_sign", "profile_birthday", "badge_tree", "character_achievements", "achievement_book",
-                "map_history", "achievements_observed_at"}
+                "map_history", "achievements_observed_at", "home"}
     if type(data) is not dict or set(data)-optional!={"format","player",*ARRAY_LIMITS} or data["format"]!=DATA_FORMAT:
         raise ValueError("invalid data format")
     for key,limit in ARRAY_LIMITS.items():
         rows(data[key],limit)
     out={key:[] for key in ARRAY_LIMITS}
+    out["home"]=[]
     level,xp,world=numbers(data["player"],3)
     player_levels=_table("Level","player_level")
     if level not in player_levels or world not in {0,*_table("Level","world_level")}:
@@ -93,6 +94,19 @@ def validate(data):
         key,count=numbers(entry,2)
         if key not in CURRENCY_IDS and table.get(key,{}).get("new_bag_item_tag") in BAG_TAGS and count:
             out["stacks"].append([key,min(count,99999)])
+    for entry in data.get("home", ()):
+        if not isinstance(entry, list) or len(entry) != 7:
+            raise ValueError("invalid home furniture")
+        fid, item, x, y, z, ry, layer = entry
+        if type(fid) is not int or not 0 < fid < 2 ** 63:
+            raise ValueError("invalid furniture id")
+        if not all(type(v) is int for v in (item, x, y, z, ry, layer)):
+            raise ValueError("invalid furniture geometry")
+        if not (0 <= item <= 0xffffffff and 0 <= layer <= 0xffff):
+            raise ValueError("invalid furniture item")
+        out["home"].append([fid, item, x, y, z, ry, layer])
+    if len(out["home"]) > 5000:
+        raise ValueError("too many furniture rows")
     fashions=_table("Fashion","fashion_info")
     from private_outfit_dye import global_value
     max_schemes=int(global_value("Fashion_ColoringPlan_Count"))
@@ -320,6 +334,7 @@ def validate(data):
         totals["可恢复宠物"]=len(pets["entries"])
         totals["缺少可用明细的宠物"]=pets["total"]-len(pets["entries"])
     if out.get("gather_totals"):totals["场景采集记录"]=len(out["gather_totals"])
+    if out["home"]:totals["家园家具"]=len(out["home"])
     skipped=sum(len(data[k])-len(out[k]) for k in LABELS)-len(out.get("additional_quests",()))-len(out.get(HISTORY,()))
     if "profile_birthday" in out: totals["个人生日"] = 1
     if "profile_sign" in out:totals["个人签名"]=1
@@ -332,6 +347,20 @@ def validate(data):
 
 def restore(pid,plan):
     from private_appearance import valid_preset
+    home=plan.get("home") or ()
+    if home:
+        from realm_uids import public_uid
+        channel=public_uid(pid)
+        db.conn.execute("DELETE FROM furnitures WHERE scene_id=9999 AND channel_id=? AND player_id=?",(channel,pid))
+        for fid,item,x,y,z,ry,layer in home:
+            info=pb.FurnitureDetailsInfo()
+            info.furniture_id=fid
+            info.furniture_item_id=item
+            info.pos.x,info.pos.y,info.pos.z=x,y,z
+            info.rotation.y=ry
+            if layer:info.layer_num=layer
+            db.conn.execute("INSERT OR REPLACE INTO furnitures VALUES(?,?,?,?,?)",
+                            (9999,channel,pid,fid,info.SerializeToString()))
     from save_import_fishing import apply_floor
     apply_floor(db.conn,pid,plan.get("fishing_level_floor",1))
     level,exp,world=plan["player"]
