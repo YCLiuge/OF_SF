@@ -879,10 +879,11 @@ def make_QuestNotice(session, conds, qn=None):
         finished = all(c.status == QuestStatus.QuestStatus_Finish for c in current.conditions)
         if finished:
             from private_extra_story_rewards import manual_end
+            from private_panel_quests import manual_reward
             if row.get("new_type")==7 and row.get("reward")==2000600:
                 from private_bless_tasks import set_reward_phase
                 set_reward_phase(current,QuestStatus.QuestStatus_Completed)
-            elif manual_end(row):
+            elif manual_end(row) or manual_reward(row):
                 current.status = QuestStatus.QuestStatus_Completed
             else:
                 current.status = QuestStatus.QuestStatus_Finish

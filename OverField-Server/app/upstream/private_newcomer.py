@@ -1,4 +1,5 @@
 """The PC newcomer page uses actual achievement counts and a bit per claimed milestone."""
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import time
@@ -7,6 +8,7 @@ from network.msg_id import MsgId
 from proto import net_pb2 as pb
 from utils.res_loader import res
 import private_shop as shop
+from private_gameplay_transaction import run as gameplay_write
 from realm_events import NEWCOMER
 from utils import db
 
@@ -202,15 +204,57 @@ def heartbeat(session, instant):
         update(session, instant, res.index("Activity", "activity")[NEWCOMER], force=False)
 
 
+def _claim_day(session, req, rsp, pending):
+    # The PC button sends Days, then marks every completed condition on that day as rewarded.
+    player = session.player_id
+    counts = _counts(player, session)
+    claimed = _claimed(player, "newcomer_goal")
+    definitions = res.index("Achieve", "achieve")
+    amounts = Counter()
+    keys = []
+    already_paid = False
+    for task in tasks():
+        if task["days"] != req.param:
+            continue
+        key = task["achieve_i_d"]
+        if key in claimed:
+            already_paid = True
+        elif counts[key] >= definitions[key]["count_param"]:
+            keys.append(key)
+            for item in task["activity_quest_item"]:
+                amounts[item["item_i_d"]] += item["item_num"]
+    if not keys:
+        return pb.StatusCode_REPEAT_GET_REWARD if already_paid else pb.StatusCode_FAIL
+    catalog = res.index("Item", "item")
+    if not amounts or any(template not in catalog or amount <= 0 for template, amount in amounts.items()):
+        return pb.StatusCode_CFG_NOT_FOUND
+    db.conn.executemany("INSERT INTO claimed_rewards(player_id,system,key) VALUES(?,'newcomer_goal',?)",
+                        ((player, str(key)) for key in keys))
+    try:
+        pending.grant(amounts, rsp.rewards)
+    except shop.UnsupportedGoods:
+        return pb.StatusCode_CFG_NOT_FOUND
+    return pb.StatusCode_OK
+
+
 def claim(session, req, rsp):
     from private_activity_rewards import _reward
     from private_events import current, settings
     if req.activity_id != NEWCOMER:
         return pb.StatusCode_FAIL
     instant = shop.now()
-    row = current(res.index("Activity", "activity")[NEWCOMER], instant, settings())
+    row = current(res.index("Activity", "activity")[NEWCOMER], instant, settings(instant))
     if row is None:
         return pb.StatusCode_Activity_Close
+    if not req.is_progress and 1 <= req.param <= 7:
+        if req.param > _age(session.player_id, instant, row):
+            return pb.StatusCode_FAIL
+        status = gameplay_write(session, req, rsp, _claim_day)
+        rsp.param = req.param
+        if status == pb.StatusCode_OK:
+            rsp.reward_id = _mask(session.player_id)
+            update(session, instant, row, force=True)
+        return status
     if req.is_progress:
         tier = next((r for r in tiers() if r["index"] == req.param), None)
         if not tier:

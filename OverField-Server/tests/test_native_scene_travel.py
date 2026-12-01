@@ -19,11 +19,14 @@ def run(root, resources):
     def request(who, name, **fields):
         return call(who, name, next(seq), **fields)
 
-    def switch(who, channel):
-        result = request(who, "ChangeSceneChannel", scene_id=9999, channel_label=channel)
+    def change(who, channel, scene=9999, **fields):
+        result = request(who, "ChangeSceneChannel", scene_id=scene, channel_label=channel, **fields)
         if result.status == pb.StatusCode_OK:
-            next_msg(who, MsgId.SceneDataNotice, pb.SceneDataNotice)
-        return result.status
+            return result, next_msg(who, MsgId.SceneDataNotice, pb.SceneDataNotice).data
+        return result, None
+
+    def switch(who, channel):
+        return change(who, channel)[0].status
 
     def denied(reply, status):
         assert reply.status == status and not reply.scene_id and not reply.channel_id
@@ -53,6 +56,21 @@ def run(root, resources):
             assert switch(a, found.channel_label) == pb.StatusCode_OK
             assert request(a, "FriendAdd", player_id=owner).status == pb.StatusCode_OK
             assert request(b, "FriendHandle", player_id=visitor, is_agree=True).status == pb.StatusCode_OK
+            assert change(a, 1, 1)[0].status == pb.StatusCode_OK
+            plaza = friend()
+            assert (plaza.status, plaza.scene_id, plaza.channel_id) == (pb.StatusCode_OK, 9999, 2)
+            entered, room = change(a, plaza.channel_id, plaza.scene_id, target_player_label=owner, not_in_scene=True)
+            assert (entered.status, entered.target_player_id, room.scene_id, room.channel_id) == (pb.StatusCode_OK, owner, 9999, 2)
+            assert owner in {p.player_id for p in room.players}
+            assert change(b, 3, 1)[0].status == pb.StatusCode_OK
+            stale, room = change(a, plaza.channel_id, plaza.scene_id, target_player_label=owner)
+            assert stale.status == pb.StatusCode_CANT_JOIN_PLAYER_CURRENT_SCENE_CHANNEL and room is None
+            field = friend()
+            assert (field.status, field.scene_id, field.channel_id) == (pb.StatusCode_OK, 1, 3)
+            assert (locate().scene_id, locate().channel_label) == (1, 3)
+            followed, room = change(a, field.channel_id, field.scene_id, target_player_label=owner, not_in_scene=True)
+            assert followed.status == pb.StatusCode_OK and followed.target_player_id == owner
+            assert owner in {p.player_id for p in room.players}
             assert switch(b, owner) == pb.StatusCode_OK
             assert request(b, "SwitchGardenStatus", is_open=True).status == pb.StatusCode_OK
             result = friend()
@@ -78,7 +96,7 @@ def run(root, resources):
             denied(request(c, "SceneTransmit", player_id=owner), pb.StatusCode_PLAYER_NOT_FOUND)
     finally:
         host.stop()
-    print("PASS public and friend travel, private home recheck, dungeon, block and offline rules.")
+    print("PASS both directions of cross-map friend travel, stale location, private home, dungeon, block and offline rules.")
 
 
 def player_after_restart(identity, host):

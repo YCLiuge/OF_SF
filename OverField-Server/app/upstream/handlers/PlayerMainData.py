@@ -158,6 +158,8 @@ class Handler(PacketHandler):
                 continue
             if tmp.status == QuestStatus.QuestStatus_InProgress:
                 session.quests[tmp.quest_id] = tmp
+        from private_panel_quests import show_unpaid_commissions
+        show_unpaid_commissions(player_id, rsp.quest_detail.quests)
 
         rsp.player_buffs.add().system_type = PlayerBuff.BuffSystemType_GLOBAL
         from private_outfit_dye import fill_login

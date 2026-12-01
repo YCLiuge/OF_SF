@@ -115,6 +115,8 @@ def monster(session,req,rsp):
     ).rowcount
     if not first:
         return pb.StatusCode_OK
+    from private_panel_quests import monster_defeated
+    monster_defeated(session, req.monster_id)
     from private_bless_tasks import record
     record(session,86)
     from private_activity_fragments import grant

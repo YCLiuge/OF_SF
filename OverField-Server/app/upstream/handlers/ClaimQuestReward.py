@@ -16,5 +16,9 @@ class Handler(PacketHandler):
             from private_bless_tasks import claim as operation
         elif req.quest_type == pb.EQuestType_ExtraQuest:
             operation = claim_extra
+        elif req.quest_type in (pb.EQuestType_None, pb.EQuestType_DelegateQuest):
+            from private_panel_quests import claim as claim_commission, delegates
+            if req.quest_id in delegates():
+                operation = claim_commission
         rsp.status = operation(session,req,rsp)
         session.send(MsgId.ClaimQuestRewardRsp,rsp,packet_id)

@@ -24,8 +24,8 @@ class Handler(PacketHandler):
         req.ParseFromString(data)
 
         from private_channels import change, selected
-        channel,status=selected(session,req)
-        if req.scene_id not in session.valid_scenes:status=StatusCode.StatusCode_BAD_REQ
+        channel,status=(selected(session,req) if req.scene_id in session.valid_scenes
+                        else (0,StatusCode.StatusCode_BAD_REQ))
         if status!=StatusCode.StatusCode_OK:
             session.send(MsgId.ChangeSceneChannelRsp,ChangeSceneChannelRsp(status=status),packet_id)
             return

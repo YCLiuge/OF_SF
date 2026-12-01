@@ -87,7 +87,31 @@ def run(root, resources):
                 assert rpc(first, "ActivityRegularReward", 19, activity_id=DAILY, param=GOAL, pool_type=1)[0].status == pb.StatusCode_OK
                 assert rpc(first, "ItemUse", 20, item_id=180, num=1)[0].status == pb.StatusCode_OK
                 assert claim(first, 21, 80100308)[0].status != pb.StatusCode_OK  # Active goal, day 3 still locked.
-                when[0] += timedelta(days=2)
+                with game.lock, db.conn:
+                    for key, total in ((80100203, 30), (80100209, 1), (80100210, 1)):
+                        db.set_achieve(pid, key, pb.Achieve(achieve_id=key, count=total).SerializeToString())
+                assert claim(first, 30, 2)[0].status == pb.StatusCode_FAIL
+                when[0] += timedelta(days=1)
+                assert claim(second, 31, 2)[0].status == pb.StatusCode_FAIL
+                with game.lock, db.conn:
+                    db.set_item_detail(pid, make_item(6001, 0xffffffff, pid).SerializeToString(), 6001)
+                    before = count(pid, 1101)
+                failed, frames = claim(first, 32, 2)
+                assert failed.status == pb.StatusCode_Item_Get_Fail and not failed.rewards
+                assert not any(isinstance(n, pb.PackNotice) for n in frames)
+                with game.lock, db.conn:
+                    assert count(pid, 1101) == before
+                    db.set_item_detail(pid, make_item(6001, 15, pid).SerializeToString(), 6001)
+                # The stock UI sends the day number, and updates all completed rows on that day.
+                group, notices = claim(first, 33, 2)
+                day_two = {80100203, 80100209, 80100210}
+                assert group.status == pb.StatusCode_OK and group.param == 2 and not group.is_progress
+                assert set(view(notices).reward_achieve) == day_two | {80100110}
+                assert {d.main_item.item_id: d.main_item.base_item.num for d in group.rewards} == {1101: 1, 190: 25, 1030: 2, 6001: 7}
+                assert claim(first, 34, 2)[0].status == pb.StatusCode_REPEAT_GET_REWARD
+                assert claim(first, 35, 80100209)[0].status == pb.StatusCode_REPEAT_GET_REWARD
+                assert claim(first, 36, 80100206)[0].status == pb.StatusCode_FAIL
+                when[0] += timedelta(days=1)
                 day_three, notices = claim(first, 22, 80100308)
                 assert day_three.status == pb.StatusCode_OK and view(notices).open_day == 3
                 configure(root, {"events": [{"id": NEWCOMER, "enabled": False, "opens_at": None, "closes_at": None}]})
@@ -100,7 +124,7 @@ def run(root, resources):
             first, _, _, state = connect(0)
             second, _, _, other = connect(1)
             with first, second:
-                assert view(state).progress_reward == 2 and set(view(state).reward_achieve) == {80100110, 80100308}
+                assert view(state).progress_reward == 2 and set(view(state).reward_achieve) == day_two | {80100110, 80100308}
                 assert not view(other).progress_reward and not view(other).reward_achieve
                 assert view(state).open_day == 3 and view(other).open_day == 3
         finally:

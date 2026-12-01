@@ -1,9 +1,10 @@
-"""Original 1.1.12 NPC commission and event dialogue panels send the quest ID with type 0."""
+"""Accept and settle authored NPC commissions and event dialogue quests."""
+from network.msg_id import MsgId
 from proto import net_pb2 as pb
 from private_first_quest import save, saved, within_target
 from private_story_objectives import at_fount
 from utils import db
-from utils.pb_create import make_Quest
+from utils.pb_create import make_Quest, make_QuestNotice
 from utils.res_loader import res
 
 
@@ -31,6 +32,52 @@ def delegates():
                     result[row["quest_i_d"]] = (actor["i_d"], row)
         _npc_source, _delegates = res["NPC"], result
     return _delegates
+
+
+def manual_reward(row):
+    return (row.get("new_type") == pb.EQuestType_DelegateQuest and row.get("limit_num") == 1
+            and row.get("reward") and not row.get("is_immed_reward") and row["i_d"] in delegates())
+
+
+def monster_defeated(session, monster_id):
+    active = delegates().keys() & session.quests.keys()
+    if not active:
+        return
+    definitions = res.index("Achieve", "achieve")
+    hits = []
+    for key in active:
+        for condition in session.quests[key].conditions:
+            row = definitions.get(condition.condition_id, {})
+            if row.get("new_achieve_condition") == 1 and row.get("param") == [monster_id]:
+                hits.append(condition.condition_id)
+    notice = make_QuestNotice(session, hits)
+    if notice:
+        session.send(MsgId.QuestNotice, notice, 0)
+
+
+def _legacy_finished(quest):
+    return (quest.status == pb.QuestStatus_Finish and quest.complete_count == 1 and quest.conditions
+            and all(c.status == pb.QuestStatus_Finish for c in quest.conditions))
+
+
+def _imported(player):
+    return db.conn.execute("""SELECT 1 FROM private_slots s JOIN private_import_receipt r USING(slot)
+        WHERE s.player_id=? AND r.player=s.player_id AND r.state='applied'""", (player,)).fetchone() is not None
+
+
+def show_unpaid_commissions(player, quests):
+    # Older local servers marked these objectives as finished without granting the reward.
+    # A finished record in an imported save may already have been paid on its original server.
+    definitions = res.index("Quest", "quest")
+    pending = [q for q in quests if _legacy_finished(q) and manual_reward(definitions.get(q.quest_id, {}))]
+    if not pending or _imported(player):
+        return
+    paid = {key for (key,) in db.conn.execute("SELECT key FROM claimed_rewards WHERE player_id=? AND system='commission'",
+                                             (player,))}
+    for quest in pending:
+        if str(quest.quest_id) not in paid:
+            quest.status = pb.QuestStatus_Completed
+            quest.complete_count = 0
 
 
 def _near_actor(session, actor):
@@ -102,3 +149,32 @@ def accept(session, req, rsp):
     save(session, quest)
     rsp.quest.CopyFrom(quest)
     return pb.StatusCode_OK
+
+
+def claim(session, req, rsp):
+    from private_activity_rewards import deliver_once
+    from private_dungeons import reward_items
+
+    quest_id = req.quest_id
+    definition = res.index("Quest", "quest").get(quest_id, {})
+    if req.quest_type not in (pb.EQuestType_None, pb.EQuestType_DelegateQuest) or not manual_reward(definition):
+        return pb.StatusCode_BAD_REQ
+    player = session.player_id
+    current = saved(player, quest_id)
+    if current is None:
+        return pb.StatusCode_Quest_Not_Finish
+    if current.status == pb.QuestStatus_Finish:
+        if not _legacy_finished(current) or _imported(player):
+            return pb.StatusCode_REPEAT_GET_REWARD
+    elif current.status != pb.QuestStatus_Completed:
+        return pb.StatusCode_Quest_Not_Finish
+    actor, _ = delegates()[quest_id]
+    if not _near_actor(session, actor):
+        return pb.StatusCode_BAD_REQ
+    status = deliver_once(session, "commission", quest_id, reward_items(player, definition["reward"]), rsp.items)
+    if status == pb.StatusCode_OK:
+        current.status = pb.QuestStatus_Finish
+        current.complete_count = 1
+        save(session, current)
+        rsp.quest.CopyFrom(current)
+    return status

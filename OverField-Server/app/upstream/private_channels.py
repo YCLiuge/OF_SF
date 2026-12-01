@@ -72,17 +72,23 @@ def setup(rules):
 def selected(s,r):
     target=r.channel_label
     if r.target_player_label:
-        if target and target!=r.target_player_label:return 0,pb.StatusCode_CANT_JOIN_PLAYER_CURRENT_SCENE_CHANNEL
+        if r.scene_id != HOME or (target and target != r.target_player_label):
+            from private_scene_travel import follow_channel
+            return follow_channel(s, r)
         target=r.target_player_label
+        if is_public(s.realm_rules,target):return 0,pb.StatusCode_SCENE_CHANNEL_NOT_EXIST
     if not target:
         target=s.channel_id if is_public(s.realm_rules,s.channel_id) or r.scene_id==s.scene_id else s.realm_rules.public_min
+    return target, room_status(s, r.scene_id, target)
+
+
+def room_status(s, scene, target):
     if is_public(s.realm_rules,target):
-        if r.target_player_label:return 0,pb.StatusCode_SCENE_CHANNEL_NOT_EXIST
-        return target,pb.StatusCode_OK
+        return pb.StatusCode_OK
     owner=owner_for(target)
-    if r.scene_id!=HOME or not owner:return 0,pb.StatusCode_SCENE_CHANNEL_NOT_EXIST
-    if owner!=s.player_id and not db.get_garden_info(owner)[4]:return 0,pb.StatusCode_SCENE_CHANNEL_PRIVATE
-    return target,pb.StatusCode_OK
+    if scene!=HOME or not owner:return pb.StatusCode_SCENE_CHANNEL_NOT_EXIST
+    if owner!=s.player_id and not db.get_garden_info(owner)[4]:return pb.StatusCode_SCENE_CHANNEL_PRIVATE
+    return pb.StatusCode_OK
 
 
 def restore(s,saved,valid_scenes):
