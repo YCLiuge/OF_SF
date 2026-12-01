@@ -14,8 +14,8 @@ import realm_admin as admin
 
 PREFIX = "/admin/v1"
 OPERATIONS = PREFIX + "/operations/"
-READ_CONFIG = {name + ".get" for name in ("events", "blessings", "plaza", "gacha", "rules")}
-WRITE_CONFIG = {"events.set", "blessings.set", "plaza.set", "gacha.set", "rules.schedule"}
+READ_CONFIG = {name + ".get" for name in ("events", "blessings", "plaza", "gacha", "rules", "resources")}
+WRITE_CONFIG = {"events.set", "blessings.set", "plaza.set", "gacha.set", "rules.schedule", "resources.set"}
 STATUS = {"config_changed": 412, "invalid_request": 400, "unknown_operation": 404, "not_found": 404,
           "already_exists": 409, "state_busy": 409, "storage_error": 500}
 
@@ -37,7 +37,7 @@ def authorize_operation(name, spec, data):
         raise admin.StateBusy("Stop the server and run this operation using the local CLI.")
     if name in ("notice.publish", "notice.edit"):
         paths = data.get("images", [])
-    elif name == "release.publish":
+    elif name in ("release.publish", "resources.import"):
         paths = [data["file"]]
     else:
         return

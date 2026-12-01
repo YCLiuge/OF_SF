@@ -24,7 +24,8 @@ KNOWN_BUNDLES = {STOCK_BUNDLE:(SHEETS,b"39ae3d4a",0xb04965e4), NOVEMBER_BUNDLE:(
                  EVENING_BUNDLE:(SHEETS_EVENING,b"cd728b48",0x41ded439),
                  STEAM_BUNDLE:(None,b"7bcd2294",0xdf52437c), STEAM_NOVEMBER_BUNDLE:(None,b"1b2d0a89",0x387472f9)}
 # Each TextAsset offset is bound to the original bundle digest.
-ITEM_ICON_SHEETS = {STOCK_BUNDLE: (5437228, 1140537), EVENING_BUNDLE: (5511884, 1144065),
+ITEM_ICON_SHEETS = {STOCK_BUNDLE: (5437228, 1140537), NOVEMBER_BUNDLE: (5437484, 1140537),
+                    EVENING_BUNDLE: (5511884, 1144065),
                     STEAM_BUNDLE: (12229092, 1103433), STEAM_NOVEMBER_BUNDLE: (12362988, 1105738)}
 # Dungeon and Abyss TextAssets in each verified national PC package.
 ABYSS_SHEETS = {
@@ -64,11 +65,24 @@ GIFT_ICON_FIXES = {
     1503: ((_ITEM, _ITEM, _ITEM), (_ITEM + b"item_tangguo_01", _ITEM + b"item_tangguo_01", b"")),
 }
 
+# Both PC channels have twenty original phone models and two case thumbnails.
+# Keep each model and use the native phone menu icon for missing previews.
+_CASES = b"Texture/Item/shoujike/"
+_PHONE_ICON = b"Texture/Icon/icon_shouji_01"
+PHONE_ICON_FIXES = {
+    7000 + index: ((_CASES + f"shoujike_{index}".encode(), _CASES + f"shoujike_{index}_128".encode(), _CASES),
+                   (_PHONE_ICON, _PHONE_ICON, _CASES))
+    for index in range(20) if index not in (6, 12)
+}
+_WALL = b"Texture/MobileWallpaper/"
+PHONE_ICON_FIXES[8203] = ((_WALL + b"icon_wallpaper_203", _WALL + b"wallpaper_poster_203", _WALL),
+                          (_WALL + b"wallpaper_poster_203", _WALL + b"wallpaper_poster_203", _WALL))
+
 
 def item_icon_replacements(digest):
     if digest in (STEAM_BUNDLE, STEAM_NOVEMBER_BUNDLE):
-        return GIFT_ICON_FIXES
-    return ITEM_ICONS | GIFT_ICON_FIXES if digest == EVENING_BUNDLE else ITEM_ICONS
+        return GIFT_ICON_FIXES | PHONE_ICON_FIXES
+    return ITEM_ICONS | PHONE_ICON_FIXES | (GIFT_ICON_FIXES if digest == EVENING_BUNDLE else {})
 
 # The 11/25 table rescheduled rows 45–58. Each replacement refers to the identical prefab path.
 NOVEMBER_THEME_ROWS={45:22,46:23,47:20,49:21,50:4,51:5,52:6,53:7,54:8,55:9,56:10,57:11,58:23}
@@ -181,6 +195,19 @@ def _edit_icons(node, offset, size, replacements):
     if seen != replacements.keys():
         raise ValueError("Missing native icon row")
     _replace_field(sheet,1,group_begin,group_end,group)
+    # Reserve the unused bytes in a length-delimited unknown protobuf field.
+    # This keeps all Unity object sizes/offsets intact and the table parseable.
+    remaining = size - len(sheet)
+    if remaining > 0:
+        field = b"\x82\xb5\x18"  # length-delimited field 50000
+        for size_bytes in (1, 2, 3):
+            payload_size = remaining - len(field) - size_bytes
+            if payload_size < 0:
+                break
+            prefix = _field_prefix(1, payload_size)[1:]
+            if len(prefix) == size_bytes:
+                sheet.extend(field + prefix + bytes(payload_size))
+                break
     if len(sheet) != size:
         raise ValueError("Item icon changes must preserve the Unity TextAsset size")
     node[offset:offset+size] = sheet
@@ -339,7 +366,9 @@ def build(manifest, blob, config, patch, prefix):
     bundle, unity_crc = updated_bundle(blob, config)
     digest = hashlib.md5(bundle).hexdigest()
     # The release client uses date-shaped package versions. Keep the native format.
-    key = hashlib.sha256(bundle).hexdigest()
+    revision = hashlib.sha256(bundle)
+    revision.update(manifest)
+    key = revision.hexdigest()
     version = (datetime(2100,1,1)+timedelta(seconds=int(key[:9],16))).strftime("%Y-%m-%d-%H-%M-%S")
     name = f"{prefix}_{version}"
     base_digest=hashlib.md5(blob).hexdigest()

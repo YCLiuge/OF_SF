@@ -16,10 +16,10 @@ import struct
 from local_identity import LocalIdentity
 
 
-def login(port,ticket,*,resource_version=""):
+def login(port,ticket,*,resource_version="",sdk_uid=""):
     c=socket.create_connection(("127.0.0.1",port),timeout=10)
     c.settimeout(15)
-    req=pb.VerifyLoginTokenReq(login_token=ticket)
+    req=pb.VerifyLoginTokenReq(login_token=ticket,sdk_uid=sdk_uid)
     c.sendall(encode(MsgId.VerifyLoginTokenReq,req.SerializeToString(),1))
     h,b=receive(c)
     assert h.msg_id==MsgId.VerifyLoginTokenRsp and h.packet_id==1

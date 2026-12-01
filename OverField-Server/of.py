@@ -253,6 +253,10 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state",type=Path,default=Path(os.getenv("OF_STATE",ROOT/"state"/"realm")))
     commands=parser.add_subparsers(dest="command")
+    pack = commands.add_parser("resource-pack", help="Export the pinned TapTap resource delta for a selected stock release")
+    pack.add_argument("--client-root", type=Path, required=True)
+    pack.add_argument("--release", required=True)
+    pack.add_argument("--out", type=Path, required=True)
     check = commands.add_parser("resource-check", help="Verify a complete stock TapTap YooAsset release")
     check.add_argument("--client-root", required=True, type=Path)
     check.add_argument("--release", required=True, help="Exact installed resource timestamp")
@@ -307,6 +311,10 @@ def main():
     rods.add_argument("--apply",action="store_true")
     args=parser.parse_args()
     state=args.state.resolve()
+    if args.command == "resource-pack":
+        from realm_resource_versions import pack
+        pack(args.client_root, args.release, args.out)
+        return
     if args.command == "resource-check":
         from release_mirror import ReleaseMirror
         print(json.dumps(ReleaseMirror(args.client_root, args.release).check(), sort_keys=True))

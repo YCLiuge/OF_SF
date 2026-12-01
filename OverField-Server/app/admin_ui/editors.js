@@ -600,13 +600,15 @@ export async function renderWorldDirector(host, ctx, opts = {}) {
 
 export async function renderRealmSettings(host, ctx) {
   host.replaceChildren(h('div', 'wb-header', h('div', null, h('h1', 'wb-title', '区服参数与维护'), h('p', 'wb-sub', '正在加载区服规则与实例状态…'))));
-  let st, cap, rulesSnap, rulesCat;
+  let st, cap, rulesSnap, rulesCat, resources, resourceCatalog;
   try {
-    [st, cap, rulesSnap, rulesCat] = await Promise.all([
+    [st, cap, rulesSnap, rulesCat, resources, resourceCatalog] = await Promise.all([
       api('realm.status'),
       state.operations['capacity.get'] ? api('capacity.get') : Promise.resolve({ limit: 96, used: null }),
       api('rules.get', undefined, { snapshot: true }),
       api('rules.catalog'),
+      state.operations['resources.get'] && api('resources.get', undefined, { snapshot: true }),
+      state.operations['resources.catalog'] && api('resources.catalog'),
     ]);
   } catch (err) {
     host.replaceChildren(h('div', 'alert-banner danger', err.message));
@@ -690,6 +692,48 @@ export async function renderRealmSettings(host, ctx) {
       )
     )
   );
+
+  let resourcePanel;
+  if (resources && resourceCatalog) {
+    const versions = resourceCatalog.versions;
+    const releaseSelect = h('select', { 'aria-label': 'TapTap 热更新版本' },
+      h('option', { value: 'auto' }, '区服默认版本'),
+      ...versions.map(v => h('option', { value: v.release, disabled: !v.available },
+        v.release + (v.available ? '' : '（待导入）'))));
+    releaseSelect.value = resources.data.release;
+    const applyBtn = h('button', { type: 'button', class: 'solid-btn sm', onClick: async () => {
+      applyBtn.disabled = true;
+      try {
+        await api('resources.set', { release: releaseSelect.value }, { tag: resources.tag });
+        resources = await api('resources.get', undefined, { snapshot: true });
+        releaseSelect.value = resources.data.release;
+        notify('区服热更新设置已保存');
+      } catch (err) { notify(err.message); } finally { applyBtn.disabled = false; }
+    } }, '应用版本');
+    const source = h('input', { type: 'text', placeholder: '服务器上的原版差量包路径', 'aria-label': '差量包路径' });
+    const importVersion = h('select', { 'aria-label': '要导入的资源版本' },
+      ...versions.map(v => h('option', { value: v.release }, v.release)));
+    const importBtn = h('button', { type: 'button', class: 'ghost-btn sm', onClick: async () => {
+      importBtn.disabled = true;
+      try {
+        await api('resources.import', { release: importVersion.value, file: source.value.trim() });
+        const updated = await api('resources.catalog');
+        for (const version of updated.versions) {
+          const item = Array.from(releaseSelect.options).find(o => o.value === version.release);
+          item.disabled = !version.available;
+          item.textContent = version.release + (version.available ? '' : '（待导入）');
+        }
+        notify('原版差量包已校验并导入');
+      } catch (err) { notify(err.message); } finally { importBtn.disabled = false; }
+    } }, '校验并导入');
+    resourcePanel = h('section', 'panel', h('div', 'panel-head', h('h2', null, 'TapTap 国服资源热更新')),
+      h('div', 'panel-body',
+        h('p', null, '本机网关在下次启动时拉取区服资源。各资源档位统一使用 11 月 7 日的 InjectFix。'),
+        h('div', 'toolbar', releaseSelect, applyBtn),
+        h('details', null, h('summary', null, '导入历史资源'),
+          h('p', null, '使用服务端 resource-pack 从对应原版客户端导出差量包。'),
+          h('div', 'toolbar', importVersion, source, importBtn))));
+  }
 
   /* Section 2: Gameplay Rules Schedule Workbench */
   const saveRulesBtn = h('button', { type: 'button', class: 'solid-btn sm', disabled: true, onClick: saveRules }, '保存下次启动参数');
@@ -832,6 +876,7 @@ export async function renderRealmSettings(host, ctx) {
       h('div', 'wb-actions', reloadRulesBtn, saveRulesBtn)
     ),
     livePanel,
+    ...(resourcePanel ? [resourcePanel] : []),
     cardsContainer
   );
 }

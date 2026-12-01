@@ -159,11 +159,16 @@ class ProfileHandler(BaseHTTPRequestHandler):
             if not isinstance(body, dict):
                 raise ValueError()
             if self.path == "/local/v1/accounts/prepare":
-                remote=getattr(self.server,"remote_password",None)
-                if remote is None:
-                    raise AccountError(403,"remote_account_mode_disabled")
-                if set(body)!={"slot","ticket"}:
+                if set(body) != {"slot", "ticket"} or not isinstance(body["slot"], str):
                     raise ValueError()
+                remote = getattr(self.server, "remote_password", None)
+                if remote is None:
+                    if not getattr(self.server, "native_accounts", None):
+                        raise AccountError(403, "native_account_mode_disabled")
+                    from realm_accounts import prepare_first_launch
+                    result = prepare_first_launch(self.server.identity, body["ticket"], body["slot"])
+                    self._reply(200, {"ok": True, **result})
+                    return
                 prepared=remote.channel_pending(remote.prepare(body["slot"],body["ticket"]))
                 if prepared.pending is None:
                     raise AccountError(503,"remote_prepare_unavailable")

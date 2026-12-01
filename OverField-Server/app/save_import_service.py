@@ -312,10 +312,12 @@ class ImportService:
                 changes=conn.execute("SELECT kind,k,prior,applied FROM private_import_delta WHERE slot=?",(slot,)).fetchall()
                 if any(current.get((kind,key))!=applied for kind,key,_,applied in changes):error(409,"import_progress_changed")
                 for kind,key,prior,_ in changes:restore_prior(conn,pid,kind,key,prior)
-                # Older import receipts may predate this realm's permanent avatar collection.
-                if any(kind=="items" and key in game.entitlements.head_stickers for kind,key,_,_ in changes):
-                    from private_entitlements import fill_head_stickers
-                    fill_head_stickers(conn,pid,game.entitlements.head_stickers)
+                # Historical imports can predate permanent collection grants.
+                from private_entitlements import fill_collection
+                restored_items={key for kind,key,_,_ in changes if kind=="items"}
+                for collection in (game.entitlements.head_stickers,game.entitlements.phone_items):
+                    if not restored_items.isdisjoint(collection):
+                        fill_collection(conn,pid,collection)
                 final_identity=role_identity.undo(conn,slot,pid)
                 conn.execute("UPDATE private_import_receipt SET state='undone' WHERE slot=?",(slot,))
                 conn.execute("DELETE FROM private_import_delta WHERE slot=?",(slot,))

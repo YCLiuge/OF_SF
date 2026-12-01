@@ -124,6 +124,14 @@ def run(root, resources):
             assert get(a, "BlessingTreeTutotal").value == ""
             assert put(a, "ButtonModeState", "a" * 32769).status == pb.StatusCode_FAIL
             assert get(a, "ButtonModeState").value == "手动"
+            with server.storage_lock, db.conn:
+                for chapter_id, reward in ((10000, 1000001), (10001, 1000101)):
+                    chapter = pb.Chapter(chapter_id=chapter_id, rewarded_story_ids=[reward])
+                    db.set_chapter(pid, chapter_id, chapter.SerializeToString())
+            assert get(a, "BeginnerGuideKey").value == "1003;"
+            assert put(a, "BeginnerGuideKey", "1001;1002,1003,1004").status == pb.StatusCode_OK
+            assert get(a, "BeginnerGuideKey").value == "1001,1003;1002,1004"
+            assert get(b, "BeginnerGuideKey").value == ""
     finally:
         server.stop()
 
@@ -134,7 +142,7 @@ def run(root, resources):
             assert get(b, "ButtonModeState").value == "自动"
             assert get(a, "BlessingTreeTutotal").value == ""
             assert get(b, "BlessingTreeTutotal").value == "1"
-            assert get(a, "BeginnerGuideKey").value == ""
+            assert get(a, "BeginnerGuideKey").value == "1001,1003;1002,1004"
     finally:
         server.stop()
     # In the native client a verified reconnect can ask for archive settings before PlayerLogin.
@@ -166,7 +174,7 @@ def run(root, resources):
             assert get(a,"ButtonModeState").value=="手动"
     finally:
         server.stop()
-    print("PASS private archive read/write, post-verify pre-login read-only access, reconnect and isolation.")
+    print("PASS private archive read/write, chapter guide recovery from old saves, pre-login access, reconnect and isolation.")
 
 
 if __name__ == "__main__":

@@ -8,6 +8,32 @@ MAX_KEY_BYTES = 256
 MAX_VALUE_BYTES = 32768
 
 
+def chapter_guide(player_id, value, reader):
+    """Retire the native chapter prompt when the role has already played past it."""
+    from proto import net_pb2 as pb
+    from private_first_quest import STORY
+
+    conn = reader if reader is not None else db.conn
+    rows = dict(conn.execute("""SELECT chapter_id,chapter_blob FROM chapters
+        WHERE player_id=? AND chapter_id IN (10000,10001)""", (player_id,)))
+    if len(rows) != 2:
+        return value
+    prologue = pb.Chapter.FromString(rows[10000])
+    first_chapter = pb.Chapter.FromString(rows[10001])
+    if STORY not in prologue.rewarded_story_ids or 1000101 not in first_chapter.rewarded_story_ids:
+        return value
+
+    # Native BeginnerGuideKey is the completed ID list, a semicolon, then
+    # the pending ID list. Chapter entry is authored as guide 1003.
+    finished, _, pending = value.partition(";")
+    done, opened = (dict.fromkeys(str(int(x)) for x in part.split(",")
+                                  if len(x) <= 10 and x.isascii() and x.isdecimal() and 0 < int(x) <= 2147483647)
+                    for part in (finished, pending))
+    done["1003"] = None
+    opened.pop("1003", None)
+    return ",".join(done) + ";" + ",".join(opened)
+
+
 def _ensure_table():
     db.conn.execute("""
         CREATE TABLE IF NOT EXISTS private_archive (
@@ -44,16 +70,18 @@ def get_value(player_id, key, reader=None):
         FROM (SELECT 1) LEFT JOIN private_archive a ON a.player_id=?1 AND a.key=?2
         """, (player_id, key), reader).fetchone()
     if current is not None:
-        return current
-    if value is not None:
+        value = current
+    elif value is not None:
         if isinstance(value, bytes) and len(value) <= MAX_VALUE_BYTES:
             try:
                 value = value.decode("utf-8")
             except UnicodeDecodeError:
                 value = None
-        if isinstance(value, str) and len(value.encode("utf-8")) <= MAX_VALUE_BYTES:
-            return value
-    return "1" if key == "BlessingTreeTutotal" else ""
+        if not isinstance(value, str) or len(value.encode("utf-8")) > MAX_VALUE_BYTES:
+            value = None
+    if key == "BeginnerGuideKey":
+        return chapter_guide(player_id, value or "", reader)
+    return value if value is not None else ("1" if key == "BlessingTreeTutotal" else "")
 
 
 def set_value(player_id, key, value):

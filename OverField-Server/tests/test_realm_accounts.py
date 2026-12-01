@@ -232,6 +232,29 @@ def run(root,resources):
                 thread=Thread(target=http.serve_forever,kwargs={"poll_interval":0.02},daemon=True)
                 thread.start()
                 try:
+                    game.native_accounts = http.native_accounts
+                    port = http.server_port
+                    code, auth = post("login", signin)
+                    assert code == 200
+                    payload = {"slot": auth["slot"], "ticket": auth["ticket"]}
+                    assert post("prepare", {**payload, "slot": more["slot"]})[0] == 401
+                    code, prepared = post("prepare", payload)
+                    assert code == 200 and prepared["expires_in"] >= 3600
+                    assert post("prepare", payload)[0] == 401
+                    with patch.object(identity, "_clock", return_value=identity._clock()+4*60):
+                        token = prepared["pending"]
+                        assert login(game.port, token, sdk_uid=more["slot"]) is None
+                        cold, _, restored = login(game.port, token, sdk_uid=auth["slot"])
+                        with cold:
+                            assert restored == pid
+                            assert join(cold)[0].player_name == "新月"
+                        assert login(game.port, token, sdk_uid=auth["slot"]) is None
+                    code, auth = post("login", signin)
+                    assert code == 200
+                    code, prepared = post("prepare", {"slot": auth["slot"], "ticket": auth["ticket"]})
+                    assert code == 200
+                    with patch.object(identity, "_clock", return_value=identity._clock()+prepared["expires_in"]+1):
+                        assert login(game.port, prepared["pending"], sdk_uid=auth["slot"]) is None
                     with socket.socket() as probe:
                         probe.bind(("127.0.0.1",0));probe.listen();probe.settimeout(5)
                         script="import sys,socket;sys.stdin.readline();s=socket.create_connection(('127.0.0.1',int(sys.argv[1])));s.recv(1)"
@@ -250,6 +273,7 @@ def run(root,resources):
                                 if proc.poll() is None:
                                     proc.terminate()
                 finally:
+                    game.native_accounts = None
                     http.shutdown();thread.join()
         storage=identity.path.read_bytes()
         assert register["password"].encode() not in storage
@@ -257,7 +281,7 @@ def run(root,resources):
             salts=[v for v, in db.execute("SELECT salt FROM realm_accounts")]
             assert len(salts)==len(set(salts)) and all(len(s)==16 for s in salts)
     finally:game.stop()
-    print("PASS independent account register/login, gated bind to old UID, unique normalized names including concurrent signup, native name change, one-use game tickets, restart and process-specific handoff.")
+    print("PASS independent account register/login, gated bind to old UID, normalized names, native rename, delayed channel login, wrong slot, expiry, one-use tickets, restart and process-specific handoff.")
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--resources",type=Path,required=True)

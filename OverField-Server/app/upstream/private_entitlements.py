@@ -9,6 +9,10 @@ from utils.res_loader import res
 INITIAL_BALANCE = 1_000_000
 VERSION = "national-1.1.12-v1"
 HEAD_VERSION = "national-1.1.12-heads-v1"
+PHONE_VERSION = "national-1.1.12-phone-v1"
+FURNITURE_UNLOCK = 100000040
+# These Item rows have no wallpaper image in either November PC manifest.
+MISSING_WALLPAPERS = {8055, 8058, 8200, 8305}
 # The TapTap and Steam PC packages have no sprite for these hidden Chat rows.
 # Only the two detective stickers have text in the original catalog.
 CHAT_EMOTES_WITHOUT_SPRITES = {
@@ -39,6 +43,7 @@ class Catalog:
     emoji: frozenset
     requirements: object
     head_stickers: object
+    phone_items: object
     starter_teachable_actions: bool
 
 
@@ -96,7 +101,12 @@ def catalog(starter_teachable_actions=True):
         raise ValueError("The avatar directory contains an unknown sticker")
     templates = {}
     head_stickers = {}
-    for key,num in sorted((dict.fromkeys(head_ids,1) | amounts).items()):
+    cases = res.index("Phone", "phone")
+    phone_ids = {key for key, row in items.items()
+                 if (row.get("new_bag_item_tag") == pb.EBagItemTag_WallPaper and key not in MISSING_WALLPAPERS)
+                 or (row.get("new_bag_item_tag") == pb.EBagItemTag_PhoneCase and cases.get(key, {}).get("asset_path"))}
+    phone_items = {}
+    for key,num in sorted((dict.fromkeys(head_ids | phone_ids,1) | amounts).items()):
         row = items[key]
         detail = pb.ItemDetail(extra_quality=row.get("quality",0))
         info = detail.main_item
@@ -110,35 +120,38 @@ def catalog(starter_teachable_actions=True):
             info.base_item.num = num
         if key in head_ids:
             head_stickers[key] = detail.SerializeToString()
+        elif key in phone_ids:
+            phone_items[key] = detail.SerializeToString()
         else:
             templates[key] = detail.SerializeToString()
     return Catalog(MappingProxyType(templates),frozenset(furniture),frozenset(animations),
                    frozenset(actions),frozenset(emoji),MappingProxyType(requirements),MappingProxyType(head_stickers),
-                   starter_teachable_actions)
+                   MappingProxyType(phone_items), starter_teachable_actions)
 
 
-def grant_head_stickers(conn,player,stickers):
+def grant_collection(conn,player,version,templates):
     added=conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,'private_entitlements',?)",
-                       (player,HEAD_VERSION))
+                       (player,version))
     if not added.rowcount:
         return False
-    fill_head_stickers(conn,player,stickers)
+    fill_collection(conn,player,templates)
     return True
 
 
-def fill_head_stickers(conn,player,stickers):
+def fill_collection(conn,player,templates):
     # A prior collection can contain extra copies, metadata or a sticker with zero stock.
-    slots=",".join("?" for _ in stickers)
+    slots=",".join("?" for _ in templates)
     existing=dict(conn.execute(f"SELECT item_id,item_detail_blob FROM items WHERE player_id=? AND item_id IN ({slots})",
-                               (player,*stickers)))
+                               (player,*templates)))
     updates=[]
-    for key,blob in stickers.items():
+    for key,blob in templates.items():
         if key in existing:
             detail=pb.ItemDetail.FromString(existing[key])
             item=detail.main_item
-            if item.item_id!=key or item.item_tag!=pb.EBagItemTag_Head or not item.HasField("base_item"):
-                raise ValueError("Invalid stored avatar sticker")
-            if item.base_item.num:
+            expected_tag=pb.ItemDetail.FromString(blob).main_item.item_tag
+            if item.item_id!=key or item.item_tag!=expected_tag or not item.HasField("base_item"):
+                raise ValueError(f"Invalid stored collection item {key}")
+            if item.base_item.num>0:
                 continue
             item.base_item.num=1
             blob=detail.SerializeToString()
@@ -149,11 +162,12 @@ def fill_head_stickers(conn,player,stickers):
 
 def grant(conn, player, definitions):
     """The caller owns the SQLite transaction. The receipt and every grant commit together."""
-    new_heads=grant_head_stickers(conn,player,definitions.head_stickers)
+    new_heads=grant_collection(conn,player,HEAD_VERSION,definitions.head_stickers)
+    new_phone=grant_collection(conn,player,PHONE_VERSION,definitions.phone_items)
     acquired=conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?, 'private_entitlements', ?)",
                           (player,VERSION))
     if not acquired.rowcount:
-        return new_heads
+        return new_heads or new_phone
     starter_key = "study-all-v1" if definitions.starter_teachable_actions else "study-manual-v1"
     conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,'private_entitlements',?)",(player,starter_key))
     placed = {pb.FurnitureDetailsInfo.FromString(raw).furniture_item_id for raw, in conn.execute(
@@ -206,8 +220,9 @@ def grant(conn, player, definitions):
 def migrate(conn, definitions):
     players=conn.execute("""SELECT p.player_id FROM players p WHERE
             NOT EXISTS (SELECT 1 FROM claimed_rewards c WHERE c.player_id=p.player_id AND c.system='private_entitlements' AND c.key=?)
+            OR NOT EXISTS (SELECT 1 FROM claimed_rewards c WHERE c.player_id=p.player_id AND c.system='private_entitlements' AND c.key=?)
             OR NOT EXISTS (SELECT 1 FROM claimed_rewards c WHERE c.player_id=p.player_id AND c.system='private_entitlements' AND c.key=?)""",
-            (VERSION,HEAD_VERSION)).fetchall()
+            (VERSION,HEAD_VERSION,PHONE_VERSION)).fetchall()
     for player, in players:
         with conn:
             grant(conn,player,definitions)

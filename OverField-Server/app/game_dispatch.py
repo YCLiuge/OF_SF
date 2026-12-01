@@ -103,6 +103,7 @@ class Assets:
             version_file = streaming / (PREFIX + ".version")
         installed = version_file.read_bytes().strip()
         self.patch=_stock_patch(installed,version_file.parent,self.stock,self.private_copy,series)
+        self.baseline_patch = self.patch
         digests = {self.build: series.base_digest, self.patch: series.patches[self.patch].digest}
         self.plaza_version=self.patch
         self._meta[version_file.name] = (version_file, _hash(version_file, "sha256"))
@@ -128,14 +129,13 @@ class Assets:
         entries = list(HASH.finditer(active))
         if len(entries) != series.patches[self.patch].bundle_count or len({e[1] for e in entries}) != len(entries):
             raise ValueError("Unexpected 1.1.12 manifest file table")
-        stock_bundle = series.patches[self.patch].plaza_bundle
         for match in entries:
             name = match[1].decode("ascii")
             length, = struct.unpack("<Q", match[2])
             patch = cache / "CacheFiles" / name[:2] / name / "__data"
             packaged = streaming / (name + ".bundle")
             candidates = [patch, packaged]
-            if self.private_copy and name == stock_bundle:
+            if self.private_copy:
                 candidates.append(self.stock / (name + ".bundle"))
             for path in candidates:
                 try:
@@ -152,6 +152,23 @@ class Assets:
             raise ValueError(f"Missing or wrong-sized active resource bundles: {missing} of {len(entries)}")
         self.count = len(self._bundles)
         self.from_cache = cached_count
+
+    def preserve_stock(self, files):
+        import tempfile
+        self.stock.mkdir(exist_ok=True)
+        if self.stock.resolve().parent != self.root:
+            raise ValueError("Invalid private stage backup directory")
+        for name, content in files:
+            target = self.stock / name
+            if target.is_file() and _hash(target, "sha256") == hashlib.sha256(content).hexdigest():
+                continue
+            with tempfile.NamedTemporaryFile(dir=self.stock, delete=False) as stream:
+                temporary = Path(stream.name)
+                stream.write(content)
+            try:
+                os.replace(temporary, target)
+            finally:
+                temporary.unlink(missing_ok=True)
 
     def select_plaza(self, config):
         import plaza_assets
@@ -195,26 +212,12 @@ class Assets:
                     self.plaza_config, self.plaza_version = config, self.patch
                     return self.patch
                 if self.private_copy:
-                    self.stock.mkdir(exist_ok=True)
-                    if self.stock.resolve().parent != self.root:
-                        raise ValueError("Invalid private stage backup directory")
                     # YooAsset may prune unreferenced cached assets. Preserve the three
                     # stock inputs needed for switching calendars and returning to automatic mode.
-                    import tempfile
                     issued = f"{PREFIX}_{version}"
                     receipt = hashlib.sha256(files[issued + ".bytes"]).hexdigest().encode()
-                    for name, content in ((manifest_name, manifest), (manifest_name[:-6]+".hash", hashlib.md5(manifest).hexdigest().encode()),
-                                          (bundle_name, bundle), (issued+".base",self.patch.encode()), (issued+".sha256", receipt)):
-                        target = self.stock / name
-                        if target.is_file() and _hash(target,"sha256") == hashlib.sha256(content).hexdigest():
-                            continue
-                        with tempfile.NamedTemporaryFile(dir=self.stock,delete=False) as stream:
-                            temporary = Path(stream.name)
-                            stream.write(content)
-                        try:
-                            os.replace(temporary,target)
-                        finally:
-                            temporary.unlink(missing_ok=True)
+                    self.preserve_stock(((manifest_name, manifest), (manifest_name[:-6]+".hash", hashlib.md5(manifest).hexdigest().encode()),
+                                         (bundle_name, bundle), (issued+".base", self.baseline_patch.encode()), (issued+".sha256", receipt)))
                     # Continue serving the verified baseline even if a running player prunes its old cache.
                     self._meta[manifest_name] = (self.stock / manifest_name, series.patches[self.patch].digest)
                     hash_name = manifest_name[:-6] + ".hash"
@@ -256,6 +259,8 @@ class Assets:
                 data / "StreamingAssets" / "yoo" / PACKAGE / leaf,
                 data / "yoo" / PACKAGE / "CacheFiles" / digest[:2] / digest / "__data",
             )
+            if self.private_copy:
+                candidates += (self.stock / leaf,)
             for alternate in candidates:
                 if alternate == primary:
                     continue
@@ -301,6 +306,18 @@ class GameDispatch:
             self.assets = None if client_root is None else Assets(client_root)
         self.picker = LocalPicker.configured(client_root,self.origin)
         self.maintenance = None
+        self.release_views = {}
+        self.release_lock = Lock()
+
+    def resource_view(self, release):
+        from realm_resource_versions import CODE_BUNDLES, ReleaseView
+        if release not in CODE_BUNDLES:
+            raise ValueError("区服指定的热更新版本不适用于此客户端")
+        with self.release_lock:
+            if release not in self.release_views:
+                code = self.maintenance.resource_delta(PATCH) if release != PATCH else None
+                self.release_views[release] = ReleaseView(self.assets, release, self.maintenance.resource_delta(release), code)
+            return self.release_views[release]
 
     def response(self, route):
         if route == "/dispatch/get_notice_url_list":
@@ -324,14 +341,21 @@ class GameDispatch:
             if mode == "empty_list":
                 return 200, {"LoginUrlList": []}
             return 200, {"LoginUrlList": [{"loginUrl": self.origin, "name": self.region_name}]}
-        version = build+"_"+getattr(self.assets,"plaza_version",PATCH)
+        assets = self.assets
+        resource_url = self.origin + "/Resources"
+        version = build+"_"+getattr(assets,"plaza_version",PATCH)
         if route in ("/dispatch/region_info", "/dispatch/client_hot_update") and self.assets and self.maintenance:
             if hasattr(self.maintenance, "plaza") and hasattr(self.assets, "select_plaza"):
                 import http.client, sqlite3
                 try:
-                    version = build + "_" + self.assets.select_plaza(self.maintenance.plaza())
+                    if build == BUILD and hasattr(self.maintenance, "resource_release") and isinstance(assets, Assets):
+                        release = self.maintenance.resource_release()
+                        if release != "auto":
+                            assets = self.resource_view(release)
+                            resource_url += "/pinned/" + release
+                    version = build + "_" + assets.select_plaza(self.maintenance.plaza())
                 except (OSError, ValueError, sqlite3.Error, http.client.HTTPException):
-                    return 503, {"status": False, "message": "Private plaza resource plan unavailable"}
+                    return 503, {"status": False, "message": "Private resource plan unavailable"}
         if route == "/dispatch/region_info":
             return 200, {"status": True, "message": "success", "gate_tcp_ip": self.game_host,
                          "gate_tcp_port": self.game_port, "is_server_open": True, "text": "",
@@ -341,7 +365,7 @@ class GameDispatch:
             if self.assets is None:
                 return 503, {"status": False, "message": "1.1.12 client assets are not mounted on this server"}
             steam = bool(channel and channel.steam)
-            return 200, {"status": True, "message": "success", "hotOssUrl": self.origin + "/Resources",
+            return 200, {"status": True, "message": "success", "hotOssUrl": resource_url,
                          "currentVersion": version, "server": "private", "server_id": "10001",
                          "ssAppId": "00000000000000000000000000000000" if steam else "",
                          "ssServerUrl": self.origin if steam else "",
@@ -365,13 +389,19 @@ def _send(handler, status, response):
 
 
 def _resource(handler, dispatch, route):
-    prefix = "/Resources/" + getattr(dispatch.assets, "build", BUILD) + "/"
+    assets = dispatch.assets
+    prefix = "/Resources/"
+    if route.startswith(prefix + "pinned/"):
+        release = route[len(prefix + "pinned/"):].partition("/")[0]
+        assets = dispatch.release_views.get(release)
+        prefix += "pinned/" + release + "/"
+    prefix += getattr(assets, "build", BUILD) + "/"
     name = route[len(prefix):] if route.startswith(prefix) else ""
-    if not name or "/" in name or "\\" in name or dispatch.assets is None:
+    if not name or "/" in name or "\\" in name or assets is None:
         handler._reply(404, {"error": "resource not found"})
         return
     try:
-        stream = dispatch.assets.open(name)
+        stream = assets.open(name)
     except FileNotFoundError:
         handler._reply(404, {"error": "resource not found"})
         return

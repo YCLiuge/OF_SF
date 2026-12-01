@@ -673,7 +673,7 @@ def make_SceneDataNotice(session):
 _BRIEF_FIELDS = """p.player_id,p.player_name,p.level,p.head,p.last_login_time,p.sex,p.phone_background,
     p.sign,p.guild_name,p.team_leader_badge,p.character_id,p.create_time,p.player_id,p.garden_like_num,
     p.account_type,p.birthday,p.hide_value,p.avatar_frame,p.is_hide_birthday,
-    CASE WHEN phone.player_id IS NULL THEN 0 ELSE phone.v END"""
+    COALESCE(NULLIF(CAST(phone.v AS INTEGER), 0), 7000)"""
 _BRIEF_PHONE = """LEFT JOIN player_kv phone ON phone.player_id=p.player_id
     AND phone.ns='player' AND phone.k='phone_case'"""
 

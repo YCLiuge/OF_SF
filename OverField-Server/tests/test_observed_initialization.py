@@ -18,11 +18,15 @@ from test_game_realm import login
 def call(sock, name, **fields):
     req = getattr(pb,name+"Req")(**fields)
     sock.sendall(encode(getattr(MsgId,name+"Req"),req.SerializeToString(),27))
+    return receive_reply(sock, getattr(MsgId,name+"Rsp"), 27, getattr(pb,name+"Rsp"))
+
+
+def receive_reply(sock, message_id, packet_id, message_type):
     for _ in range(150):
         h,b=receive(sock)
-        if h.packet_id==27 and h.msg_id==getattr(MsgId,name+"Rsp"):
-            return getattr(pb,name+"Rsp").FromString(b)
-    raise AssertionError(name)
+        if h.packet_id == packet_id and h.msg_id == message_id:
+            return message_type.FromString(b)
+    raise AssertionError(message_type.__name__)
 
 
 def initialize(port, ticket):
@@ -35,8 +39,12 @@ def initialize(port, ticket):
         frames.append(encode(getattr(MsgId,name+"Req"),req.SerializeToString(),packet))
     sock.sendall(b"".join(frames))
     replies = {}
+    seen_currency = set()
     for _ in range(200):
         header, body = receive(sock)
+        if header.msg_id == MsgId.PackNotice:
+            seen_currency.update(item.main_item.item_id for item in pb.PackNotice.FromString(body).items
+                                 if item.main_item.item_tag == pb.EBagItemTag_Currency)
         if header.packet_id not in range(3,3+len(calls)):
             continue
         name = calls[header.packet_id-3]
@@ -51,6 +59,11 @@ def initialize(port, ticket):
             assert progress[16000201]==replies["PlayerMainData"].level and progress[16000202]==0
         replies[name] = rsp
         if len(replies)==len(calls):
+            from private_entitlements import FURNITURE_UNLOCK
+            assert seen_currency >= {101, 102, 103}
+            assert FURNITURE_UNLOCK not in replies["PlayerMainData"].unlock_functions
+            furniture = receive_reply(sock, MsgId.PlayerUnlockFunctionNotice, 0, pb.PlayerUnlockFunctionNotice)
+            assert furniture.status == pb.StatusCode_OK and list(furniture.unlock_functions) == [FURNITURE_UNLOCK]
             return sock, pid, replies["PosterIllustrationList"]
     raise AssertionError("Missing native initialization replies")
 
@@ -101,9 +114,8 @@ def run(root, resources):
                 assert pid==again
                 assert [(x.poster_illustration_id,x.status) for x in owned.poster_illustrations]==[(10010,pb.NotReward)]
                 sock.sendall(encode(MsgId.PosterIllustrationRewardReq,pb.PosterIllustrationRewardReq().SerializeToString(),9))
-                h,raw=receive(sock)
-                assert h.msg_id==MsgId.PosterIllustrationRewardRsp and h.packet_id==9
-                assert pb.PosterIllustrationRewardRsp.FromString(raw).status==pb.StatusCode_CFG_NOT_FOUND
+                reward = receive_reply(sock, MsgId.PosterIllustrationRewardRsp, 9, pb.PosterIllustrationRewardRsp)
+                assert reward.status == pb.StatusCode_CFG_NOT_FOUND
                 # Choose an actually unimplemented operation so adding a feature does not stale the transport test.
                 from unsupported_requests import unsupported_status
                 fallbacks = set(game.failure_replies) - set(game.handlers)
@@ -111,12 +123,9 @@ def run(root, resources):
                 if fallback is not None:
                     message, response, reply_id = game.failure_replies[fallback]
                     sock.sendall(encode(fallback,message().SerializeToString(),12))
-                    h,raw=receive(sock)
-                    assert (h.msg_id,h.packet_id)==(reply_id,12)
-                    assert response.FromString(raw).status==unsupported_status(fallback)
+                    assert receive_reply(sock, reply_id, 12, response).status == unsupported_status(fallback)
                 sock.sendall(encode(MsgId.PlayerPingReq,b"",10))
-                h,raw=receive(sock)
-                assert h.msg_id==MsgId.PlayerPingRsp and h.packet_id==10
+                assert receive_reply(sock, MsgId.PlayerPingRsp, 10, pb.PlayerPingRsp).status == pb.StatusCode_OK
                 # A server-side notice cannot be used as a client request and cannot receive a fabricated response.
                 sock.sendall(encode(MsgId.SceneDataNotice,b"",11))
                 assert not sock.recv(1)

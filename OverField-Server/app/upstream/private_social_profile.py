@@ -23,6 +23,11 @@ def visibility(session, req, rsp):
     old, = db.get_players_info(session.player_id, "hide_value")
     rsp.hide_value = int(old or 0) ^ flag
     db.set_players_info(session.player_id, "hide_value", rsp.hide_value)
+    if flag == pb.HideType_Abyss_Rank_Type:
+        from private_abyss import invalidate_titles, publish_title
+        session.commit_callbacks.append((invalidate_titles, ()))
+        if rsp.hide_value & flag and session.scene_player.abyss_rank:
+            session.commit_callbacks.append((publish_title, (session, 0)))
     return pb.StatusCode_OK
 
 

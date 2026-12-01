@@ -41,7 +41,15 @@ def catalog():
 
 def selected(player):
     row=db.conn.execute("SELECT k,v FROM player_kv WHERE player_id=? AND ns='prayer_daily' LIMIT 1",(player,)).fetchone()
-    return (row[0],json.loads(row[1])) if row else ("",[])
+    if row is None:
+        return "", []
+    try:
+        values = json.loads(row[1])
+    except (TypeError, ValueError):
+        return row[0], []
+    definitions = catalog()
+    ids = dict.fromkeys(qid for qid in values if type(qid) is int and qid in definitions) if isinstance(values, list) else {}
+    return row[0], list(ids)[:4]
 
 
 def unlocked(player):
@@ -74,19 +82,26 @@ def set_reward_phase(quest,status):
         condition.status=status
 
 
-def repair_pending(player,ids):
+def repair_current(session, ids):
     definitions=catalog()
+    from private_first_quest import save
     for qid in ids:
-        if qid not in definitions:continue
-        raw=db.get_quest(player,qid)
-        if not raw:continue
-        quest=pb.Quest.FromString(raw)
-        if quest.status!=pb.QuestStatus_Completed or quest.complete_count or len(quest.conditions)!=1:continue
-        condition=quest.conditions[0]
-        cid,_,_,target=definitions[qid]
-        if condition.condition_id==cid and condition.progress==target and condition.status==pb.QuestStatus_Finish:
-            set_reward_phase(quest,pb.QuestStatus_Completed)
-            db.set_quest(player,qid,quest.SerializeToString())
+        raw = db.get_quest(session.player_id, qid)
+        quest = pb.Quest.FromString(raw) if raw else make_Quest(session.player_id, qid)
+        cid, _, _, target = definitions[qid]
+        stored = next((c for c in quest.conditions if c.condition_id == cid), None)
+        complete = quest.status in (pb.QuestStatus_Completed, pb.QuestStatus_Finish)
+        claimed = quest.status == pb.QuestStatus_Finish or bool(quest.complete_count)
+        progress = target if complete or claimed else min(target, stored.progress if stored else 0)
+        if len(quest.conditions) != 1 or stored is None:
+            del quest.conditions[:]
+            stored = quest.conditions.add(condition_id=cid)
+        stored.progress = progress
+        phase = (pb.QuestStatus_Finish if claimed else pb.QuestStatus_Completed if progress >= target
+                 else pb.QuestStatus_InProgress)
+        set_reward_phase(quest, phase)
+        if quest.SerializeToString() != raw:
+            save(session, quest)
 
 
 def ensure(session,*,publish=False,instant=None,repair_on_login=False):
@@ -94,8 +109,16 @@ def ensure(session,*,publish=False,instant=None,repair_on_login=False):
     pid=session.player_id
     before,old=selected(pid)
     if before==day:
-        if repair_on_login:repair_pending(pid,old)
-        return old
+        if not repair_on_login:
+            return old
+        if not unlocked(pid):
+            return []
+        keep = old + [qid for qid in choose(pid, day) if qid not in old][:4-len(old)]
+        if keep != old:
+            db.conn.execute("UPDATE player_kv SET v=? WHERE player_id=? AND ns='prayer_daily' AND k=?",
+                            (json.dumps(keep), pid, day))
+        repair_current(session, keep)
+        return keep
     if not unlocked(pid):return []
     if old:settle_mail(session,old,instant,publish)
     all_ids=tuple(catalog())
@@ -127,10 +150,30 @@ def fill_tasks(session,out):
     out.tasks.update(dict(enumerate(ensure(session),1)))
 
 
+def resync(session, ids):
+    from private_arcade_wallet import snapshot
+    tasks = pb.QuestNotice(status=pb.StatusCode_OK)
+    for qid in ids:
+        raw = db.get_quest(session.player_id,qid)
+        if raw:
+            tasks.quests.add().ParseFromString(raw)
+    if tasks.quests:
+        session.send(MsgId.QuestNotice, tasks, 0)
+    summary = pb.PlayerDailyTask()
+    snapshot(session, summary)
+    update = pb.DailyTaskUpdateNotice(status=pb.StatusCode_OK, today_converted=summary.today_converted,
+                                     exchange_times_left=summary.exchange_times_left)
+    update.tasks.update(dict(enumerate((quest.quest_id for quest in tasks.quests), 1)))
+    session.send(MsgId.DailyTaskUpdateNotice, update, 0)
+
+
 def tick(session):
     instant=now()
     if instant.timestamp()<getattr(session,"prayer_next_check",0):return
-    ensure(session,publish=True,instant=instant)
+    day, _ = selected(session.player_id)
+    ids = ensure(session,publish=True,instant=instant)
+    if not getattr(session, "prayer_next_check", 0) and day == _day(instant):
+        resync(session, ids)
     tomorrow=(instant-timedelta(hours=5)+timedelta(days=1)).replace(hour=5,minute=0,second=0,microsecond=0)
     from private_request import set_after_commit
     set_after_commit(session,"prayer_next_check",tomorrow.timestamp())

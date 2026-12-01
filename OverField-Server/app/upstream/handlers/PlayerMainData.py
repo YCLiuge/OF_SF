@@ -103,7 +103,13 @@ class Handler(PacketHandler):
             unlocks.remove(TREE_UNLOCK)
         if unlocks != infos[1]:
             db.set_players_info(player_id, "unlock_functions", unlocks)
-        rsp.unlock_functions.extend(unlocks)
+        from private_entitlements import FURNITURE_UNLOCK
+        from private_request import set_after_commit
+        # Applying the decoration unlock inside 1.1.12's initial PlayerModel
+        # construction aborts login. Apply it through the normal unlock notice
+        # after that model and the HUD have initialized.
+        rsp.unlock_functions.extend(key for key in unlocks if key != FURNITURE_UNLOCK)
+        set_after_commit(session, "furniture_unlock_pending", FURNITURE_UNLOCK in unlocks)
         (
             rsp.player_name,
             _,
@@ -208,6 +214,8 @@ class Handler(PacketHandler):
 
         session.send(MsgId.BlessTreeNotice, tree_progress, 0)
 
+        from private_abyss import refresh_title
+        refresh_title(session, login=True)
         rsp = SceneDataNotice()
         rsp.CopyFrom(make_SceneDataNotice(session))
         session.send(MsgId.SceneDataNotice, rsp, 0)

@@ -101,12 +101,23 @@ def run(root,resources):
                     assert pending(legacy)
                     legacy.conditions[0].status=pb.QuestStatus_Finish
                     db.set_quest(aid,522002,legacy.SerializeToString())
+                    db.conn.execute("DELETE FROM quests WHERE player_id=? AND quest_id=522003", (aid,))
+                    db.conn.execute("UPDATE player_kv SET v='[522002,521004,522001,999999,522001]' "
+                                    "WHERE player_id=? AND ns='prayer_daily'", (aid,))
             host.stop();host.start()
-            a,aid,main=open_role(0)
+            with patch.object(prayer, "choose", return_value=fixed):
+                a,aid,main=open_role(0)
             with closing(a):
+                assert dict(main.daily_task.tasks) == dict(enumerate(fixed, 1))
+                assert tagged(main)[522003].conditions[0].condition_id == prayer.catalog()[522003][0]
                 available={qid for qid,q in tagged(main).items() if pending(q)}
                 assert available=={522001,522002} and wallet(aid)==start
                 assert all(tagged(main)[qid].conditions[0].progress==1 for qid in available)
+                call(a, "PlayerPing")
+                quests = next_msg(a, MsgId.QuestNotice, pb.QuestNotice)
+                restored = next_msg(a, MsgId.DailyTaskUpdateNotice, pb.DailyTaskUpdateNotice)
+                assert {q.quest_id for q in quests.quests} == set(fixed)
+                assert dict(restored.tasks) == dict(main.daily_task.tasks)
                 # The native button enumerates all type-7 tasks that still have condition state 2.
                 rsp=take(a)
                 assert rsp.status==pb.StatusCode_OK and rsp.quest.status==pb.QuestStatus_Finish

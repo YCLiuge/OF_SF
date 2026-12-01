@@ -163,7 +163,8 @@ class Maintenance:
         self.data=self.dbfile.parent
         self.blobs=self.data/"release-files"
         with closing(sqlite3.connect(self.dbfile)) as db, db:
-            for sql in SCHEMA:db.execute(sql)
+            from realm_resource_versions import SCHEMA as RESOURCE_SCHEMA
+            for sql in (*SCHEMA, *RESOURCE_SCHEMA):db.execute(sql)
         self._migrate_jpeg_notices()
 
     def _migrate_jpeg_notices(self):
@@ -190,6 +191,14 @@ class Maintenance:
                                (desc["sha256"], desc["mime"], desc["width"], desc["height"], data))
                     db.execute("UPDATE realm_notice_images SET digest=? WHERE digest=?", (desc["sha256"], digest))
                     db.execute("DELETE FROM realm_notice_assets WHERE digest=?", (digest,))
+
+    def resource_release(self):
+        from realm_resource_versions import active_release
+        return active_release(self)
+
+    def resource_delta(self, release):
+        from realm_resource_versions import delta
+        return delta(self, release)
 
     def plaza(self):
         with closing(sqlite3.connect(self.dbfile)) as db:
@@ -374,6 +383,18 @@ class SelectedFeed:
         if len(data)>MAX_FEED:raise ValueError("Public maintenance data too large")
         return checked_feed(json.loads(data))
 
+    def resource_release(self):
+        from realm_resource_versions import PLAN, remote_read
+        plan = json.loads(remote_read(self.remote, PLAN, 512))
+        if not isinstance(plan, dict) or not isinstance(plan.get("release"), str):
+            raise ValueError("区服资源版本设置无效")
+        return plan["release"]
+
+    def resource_delta(self, release):
+        from realm_resource_versions import BASE, LIMIT, catalog_files, remote_read
+        catalog_files(release)
+        return remote_read(self.remote, BASE + release, LIMIT)
+
     def plaza(self):
         from realm_blessings import validate_plan
         with self.remote.channels.open(self.remote.http_port) as channel:
@@ -438,11 +459,27 @@ def public_get(handler):
     from photo_media import serve as serve_photo
     if serve_photo(handler):
         return True
+    from realm_resource_versions import PLAN, BASE, CODE_BUNDLES
     route=handler.path
-    if route not in ("/private/plaza", "/private/maintenance") and not route.startswith((PATH,notice_images.IMAGE_PATH,NATIVE_IMAGE_PATH)):return False
+    delta_route = route.startswith(BASE) and route[len(BASE):] in CODE_BUNDLES
+    if not delta_route and route not in (PLAN, "/private/plaza", "/private/maintenance") and not route.startswith((PATH,notice_images.IMAGE_PATH,NATIVE_IMAGE_PATH)):return False
     if any(key in handler.headers for key in ("Cookie","Authorization","Proxy-Authorization")):
         handler._reply(403,{"error":"public maintenance does not take credentials"});return True
     try:
+        if route == PLAN:
+            handler._reply(200, {"release": handler.server.maintenance.resource_release()})
+            return True
+        if delta_route:
+            blob = handler.server.maintenance.resource_delta(route[len(BASE):])
+            handler.send_response(200)
+            handler.send_header("Content-Type", "application/octet-stream")
+            handler.send_header("Content-Length", str(len(blob)))
+            handler.send_header("Connection", "close")
+            handler.end_headers()
+            if handler.command != "HEAD":
+                handler.wfile.write(blob)
+            handler.close_connection = True
+            return True
         if route == "/private/plaza":
             handler._reply(200, handler.server.maintenance.plaza()); return True
         if route=="/private/maintenance":

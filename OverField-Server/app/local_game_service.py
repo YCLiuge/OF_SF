@@ -439,10 +439,17 @@ class _Connection(socketserver.BaseRequestHandler):
                                 host.remote_password.connect_ticket(slot,req.login_token))
                         reply_uid, reply_account, reply_os = slot, 0, 0
                     else:
-                        from local_identity import consume_game_ticket
-                        slot,private_game_digest=consume_game_ticket(host.identity,req.login_token)
-                        if req.sdk_uid and req.sdk_uid != slot:
-                            raise ValueError("wrong private profile")
+                        if req.login_token.startswith("ofh_") and host.native_accounts:
+                            from realm_accounts import consume_first_launch
+                            if not SLOT.fullmatch(req.sdk_uid):
+                                raise ValueError("wrong private profile")
+                            with host.identity._write() as authority:
+                                slot = consume_first_launch(authority, req.login_token, int(host.identity._clock()), req.sdk_uid)
+                        else:
+                            from local_identity import consume_game_ticket
+                            slot,private_game_digest=consume_game_ticket(host.identity,req.login_token)
+                            if req.sdk_uid and req.sdk_uid != slot:
+                                raise ValueError("wrong private profile")
                         reply_uid, reply_account, reply_os = slot, 0, 0
                 else:
                     if host.native_accounts:

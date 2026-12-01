@@ -14,12 +14,14 @@ from game_dispatch import Assets, BUILD, PATCH, NOVEMBER_PATCH, EVENING_PATCH, P
 
 
 @contextmanager
-def listening(dispatch):
+def listening(dispatch, maintenance=None):
     from local_identity import LocalIdentity
     from private_profiles import create_profile_server
     with TemporaryDirectory() as state:
         identity=LocalIdentity(Path(state)/"identity.sqlite3")
         service=create_profile_server(identity,port=0)
+        if maintenance is not None:
+            service.maintenance = maintenance
         service.game_dispatch=dispatch
         thread=Thread(target=service.serve_forever,kwargs={"poll_interval":0.02},daemon=True)
         thread.start()
@@ -150,6 +152,7 @@ class PublicDiscovery(unittest.TestCase):
             root=Path(tmp).resolve()
             source=object.__new__(Assets)
             source.root=root
+            source.private_copy=False
             source._meta={}
             from threading import Lock
             source.plaza_lock=Lock()

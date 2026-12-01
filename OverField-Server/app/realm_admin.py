@@ -51,7 +51,16 @@ EVENT = {"type": "object", "additionalProperties": False,
                         "staged_gifts": {"type":"boolean"}}}
 CODE_REWARD = {"type":"object","properties":{"item":ID,"quantity":{"type":"integer","minimum":1,"maximum":1000000}},
                "required":["item","quantity"],"additionalProperties":False}
+from client_build_catalog import TAPTAP_RESOURCES
+RESOURCE_VERSION = {"type": "string", "enum": list(TAPTAP_RESOURCES.patches)}
+
 OPERATIONS = {
+    "resources.catalog": operation("any", "查看 TapTap 历史资源版本及其导入状态。", read_only=True),
+    "resources.get": operation("any", "读取区服启用的 TapTap 热更新版本。", read_only=True),
+    "resources.import": operation("any", "导入校验过的国服原版资源差量包。",
+        {"release": RESOURCE_VERSION, "file": STRING}, ("release", "file")),
+    "resources.set": operation("any", "选择玩家下次启动时使用的 TapTap 资源版本。",
+        {"release": {"type": "string", "enum": ["auto", *TAPTAP_RESOURCES.patches]}}, ("release",)),
     "rewards.catalog": operation("any", "按名称、编号或类别查询可发放的奖励。",
         {"channel":{"type":"string","enum":["mail","codes"]}, "group":STRING, "query":STRING,
          "offset":{"type":"integer","minimum":0,"maximum":1000000}}, ("channel",), read_only=True),
@@ -419,6 +428,9 @@ def run(state, name, data, request_stop, expected=None, live_capacity=None, live
     with exclusive_state(state, purpose="profiles"):
         state.mkdir(parents=True, exist_ok=True)
         owner = Maintenance(LocalIdentity(state / "identity.sqlite3"))
+        if name.startswith("resources."):
+            from realm_resource_versions import manage
+            return manage(owner, name, data, expected)
         if name in ("notice.publish", "notice.edit"):
             paths = [Path(p) for p in data["images"]] if "images" in data else None
             if name == "notice.publish":

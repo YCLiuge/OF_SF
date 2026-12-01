@@ -1,4 +1,4 @@
-"""Native ten-slot appearances, personal notification, identified peer view and storage."""
+"""Native ten-slot appearances, one owner response, identified peer view and storage."""
 import argparse
 from contextlib import ExitStack
 from itertools import count
@@ -72,7 +72,7 @@ def run(root,resources):
             assert apply(owner,pb.CharacterAppearance(shovel_instance_id=other_shovel))[0].status==pb.StatusCode_BAD_REQ
             key=next(seq)
             change,frames=rpc(owner,"UpdateCharacterAppearance",key,char_id=hero,appearance=expected)
-            assert change.status==pb.StatusCode_OK and change.char_id==hero and change.appearance==expected and private(frames)==[expected]
+            assert change.status==pb.StatusCode_OK and change.char_id==hero and change.appearance==expected and not private(frames)
             duplicate,frames=rpc(owner,"UpdateCharacterAppearance",key,char_id=hero,appearance=expected)
             assert duplicate==change and not private(frames)
             packets=ask(peer,"GetWeapon")[1]
@@ -85,7 +85,7 @@ def run(root,resources):
                 assert progress(pid,80100209)==1 and progress(pid,80100310)==1
             cleared=pb.CharacterAppearance()
             reply,frames=apply(owner,cleared)
-            assert reply.appearance==cleared and private(frames)==[cleared]
+            assert reply.appearance==cleared and not private(frames)
             assert apply(owner,old)[0].appearance==old
             # The stock fashion UI sends just the selected field each time.
             resulting = pb.CharacterAppearance()
@@ -94,7 +94,7 @@ def run(root,resources):
                 resulting.MergeFrom(pb.CharacterAppearance(**{field:key}))
                 response, frames = apply(owner,pb.CharacterAppearance(**{field:key}))
                 assert response.status==pb.StatusCode_OK and response.appearance==resulting
-                assert private(frames)==[resulting]
+                assert not private(frames)
             assert resulting==expected
             ask(peer,"GetWeapon")
             assert apply(owner,pb.CharacterAppearance(badge=5001),bench)[0].status==pb.StatusCode_OK
@@ -122,7 +122,7 @@ def run(root,resources):
             with server.lock: assert db.get_players_info(pid,"team_leader_badge")[0]==5001
     finally:
         server.stop()
-    print("PASS 10 native appearance slots, eight owned tool instances, personal 1674, identity-scoped peers, starter migration, empty slots and restart.")
+    print("PASS 10 native appearance slots, eight owned tool instances, one owner response, identity-scoped peers, starter migration, empty slots and restart.")
 
 
 if __name__=="__main__":

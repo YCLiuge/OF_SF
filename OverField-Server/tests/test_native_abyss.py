@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 from local_game_service import LocalGameService,pb
 from local_identity import LocalIdentity
-from test_game_realm import login,join_after_intro
+from test_game_realm import login,join_after_intro,next_msg
 from test_native_gacha import MsgId, call, encode, receive
 from utils import db
 
@@ -140,6 +140,41 @@ def run(root,resources):
                 db.set_players_info(pid,"hide_value",pb.HideType_Abyss_Rank_Type)
             assert not ask(q,"AbyssAllServerRank",season_id=1).rank_list
             assert not ask(q,"AbyssFriendRank",season_id=1).rank_list
+            # Only the current Extreme leaderboard licenses overhead titles.
+            from private_abyss import invalidate_titles, permitted
+            with host.lock, db.conn:
+                db.set_players_info(pid, "hide_value", 0)
+                extreme = [r["dungeon_i_d"] for r in stages(windows()[live]) if permitted(r,pb.BONUS_0)]
+                competitors = [pid, qid, *range(2000000,2000050)]
+                db.conn.executemany("INSERT INTO players(player_id,player_name,create_time) VALUES(?,'深渊测试角色',0)",
+                                    ((i,) for i in competitors[2:]))
+                db.conn.executemany("INSERT INTO pc_abyss_scores VALUES(?,?,?,?,?,?,?,NULL)",
+                    ((live,pb.BONUS_0,i,dungeon,elapsed,3,sample)
+                     for elapsed,i in enumerate(competitors, 1) for dungeon in extreme))
+                invalidate_titles()
+            top = ask(p,"AbyssAllServerRank",season_id=live,bonus_type=pb.BONUS_0).rank_list
+            assert len(top) == 50 and [r.player_info.player_id for r in top[:2]] == [pid,qid]
+            ask(p,"PlayerPing")
+            assert next_msg(p,MsgId.AbyssServerRankNotice,pb.AbyssServerRankNotice).rank == 1
+            for _ in range(40):
+                scene = next_msg(q, MsgId.ServerSceneSyncDataNotice, pb.ServerSceneSyncDataNotice)
+                if any(a.action_type == pb.SceneActionType_UPDATE_ABYSS_RANK and a.player.abyss_rank == 1
+                       for event in scene.data if event.player_id == pid for a in event.server_data):
+                    break
+            else:
+                raise AssertionError("Missing peer's native overhead title")
+            ask(q,"PlayerPing")
+            assert next_msg(q,MsgId.AbyssServerRankNotice,pb.AbyssServerRankNotice).rank == 2
+            notice = {MsgId.AbyssServerRankNotice: pb.AbyssServerRankNotice}
+            from test_native_events import rpc
+            # The rank privacy setting clears the actor's title, then the next heartbeat promotes #2.
+            result, messages = rpc(p, "ChangeHideType", next(seq), notices=notice, hide_type=pb.HideType_Abyss_Rank_Type)
+            assert result.status == pb.StatusCode_OK
+            if not messages:
+                messages = [next_msg(p, MsgId.AbyssServerRankNotice, pb.AbyssServerRankNotice)]
+            assert messages[-1].rank == 0
+            ask(q,"PlayerPing")
+            assert next_msg(q,MsgId.AbyssServerRankNotice,pb.AbyssServerRankNotice).rank == 1
             # Place a second owned character in the test roster to exercise the original switch.
             double=99030009
             with host.lock,db.conn:

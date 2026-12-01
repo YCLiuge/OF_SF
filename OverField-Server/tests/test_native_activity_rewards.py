@@ -40,6 +40,11 @@ def run(state,resources):
             a,pid,status=connect(0)
             b,bid,_=connect(1)
             with a,b:
+                # Fresh roles start at the first captain achievement's threshold.
+                # Use below-threshold roles to exercise the locked claim path.
+                with game.lock, db.conn:
+                    for player in (pid, bid):
+                        db.set_players_info(player, "level", 1)
                 assert status[2001].login_day==1 and status[2002].open_time>0
                 assert 5014 not in status
                 start=count(pid,104)

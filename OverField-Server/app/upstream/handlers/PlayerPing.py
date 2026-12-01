@@ -1,13 +1,16 @@
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
-from proto.net_pb2 import PlayerPingReq, PlayerPingRsp, StatusCode
+from proto.net_pb2 import PlayerPingReq, PlayerPingRsp, PlayerUnlockFunctionNotice, StatusCode
 import private_arcade_wallet
+import private_abyss
 import private_bless_tasks
 import private_events
 import private_field_gathering
 import private_fireworks
 import private_life_skills
 import private_mail
+from private_entitlements import FURNITURE_UNLOCK
+from private_request import set_after_commit
 import time
 
 
@@ -28,6 +31,11 @@ class Handler(PacketHandler):
         if getattr(session, "logged_in", False):
             if calendar:
                 raw, mail_bounds = private_mail.heartbeat_settings(session)
+            if getattr(session, "furniture_unlock_pending", False):
+                session.send(MsgId.PlayerUnlockFunctionNotice, PlayerUnlockFunctionNotice(
+                    status=StatusCode.StatusCode_OK, unlock_functions=[FURNITURE_UNLOCK]), 0)
+                set_after_commit(session, "furniture_unlock_pending", False)
+            private_abyss.refresh_title(session)
             private_fireworks.update(session, raw=raw)
             private_mail.poll(session, bounds=mail_bounds)
             private_bless_tasks.tick(session)

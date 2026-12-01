@@ -9,7 +9,7 @@ from utils import db
 
 def phone_case(player_id):
     row=db.conn.execute("SELECT v FROM player_kv WHERE player_id=? AND ns='player' AND k='phone_case'",(player_id,)).fetchone()
-    return int(row[0]) if row else 0
+    return int(row[0]) if row and int(row[0]) else 7000
 
 
 def owned(player,item,tag):
@@ -50,7 +50,7 @@ def change_head(session,req,rsp):
 
 def change_background(session,req,rsp):
     key=req.phone_background
-    if key!=8000 and not owned(session.player_id,key,pb.EBagItemTag_WallPaper):
+    if key not in session.entitlements.phone_items or not owned(session.player_id,key,pb.EBagItemTag_WallPaper):
         return pb.StatusCode_PHONE_BACKGROUND_NOT_UNLOCK
     db.set_players_info(session.player_id,"phone_background",key)
     rsp.phone_background=key
@@ -58,9 +58,8 @@ def change_background(session,req,rsp):
 
 
 def change_case(session,req,rsp):
-    key=req.phone_case
-    if key and (not res.index("Phone","phone").get(key,{}).get("asset_path")
-                or key!=7000 and not owned(session.player_id,key,pb.EBagItemTag_PhoneCase)):
+    key=req.phone_case or 7000
+    if key not in session.entitlements.phone_items or not owned(session.player_id,key,pb.EBagItemTag_PhoneCase):
         return pb.StatusCode_BAD_REQ
     db.conn.execute("INSERT OR REPLACE INTO player_kv VALUES(?,'player','phone_case',?)",(session.player_id,key))
     rsp.phone_case=key

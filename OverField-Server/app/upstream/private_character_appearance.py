@@ -78,9 +78,8 @@ def update(session,req,rsp):
     if team.char1.char_id==req.char_id:
         db.set_players_info(player,"team_leader_badge",value.badge)
         record(session,143)
-    own_notice=pb.CharacterAppearanceUpdateNotice(status=pb.StatusCode_OK)
-    own_notice.appearance.CopyFrom(value)
-    session.send(MsgId.CharacterAppearanceUpdateNotice,own_notice,0)
+    # The response updates the selected character. The unaddressed 1674 notice
+    # runs the native update for each team member and repeats the equipment tip.
     if member:
         # Message 1674 has no actor or player id. Other clients receive an identified scene update.
         session.commit_callbacks.append((member.character_appearance.CopyFrom,(value,)))

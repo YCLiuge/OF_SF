@@ -10,7 +10,17 @@ from private_dungeons import _table, config, load, reward_items
 import private_shop as shop
 
 
+_title_expires = 0.0
+_titles = {}
+
+
+def invalidate_titles():
+    global _title_expires
+    _title_expires = 0.0
+
+
 def setup():
+    invalidate_titles()
     db.conn.executescript("""
         CREATE TABLE IF NOT EXISTS pc_abyss_teams (
             player INTEGER, dungeon INTEGER, mode INTEGER, slot INTEGER, team BLOB NOT NULL,
@@ -287,25 +297,53 @@ def friend_rank(session,req,rsp):
     return pb.StatusCode_OK
 
 
-def realm_rank(session,req,rsp):
-    if req.season_id not in windows() or req.bonus_type not in pb.AbyssRankType.values():
-        return pb.StatusCode_BAD_REQ
-    season = windows()[req.season_id]
+def ranked_times(season, mode):
     if not season.get("start_time"):
-        return pb.StatusCode_OK
-    eligible = [e["dungeon_i_d"] for e in stages(season) if permitted(e,req.bonus_type)]
+        return ()
+    eligible = [e["dungeon_i_d"] for e in stages(season) if permitted(e,mode)]
     if not eligible:
-        return pb.StatusCode_OK
+        return ()
     marks = ",".join("?" for _ in eligible)
-    rows = db.conn.execute(f"""SELECT s.player,SUM(s.elapsed) total FROM pc_abyss_scores s
+    return db.conn.execute(f"""SELECT s.player,SUM(s.elapsed) total FROM pc_abyss_scores s
         JOIN players p ON p.player_id=s.player WHERE s.season=? AND s.mode=? AND (COALESCE(p.hide_value,0) & ?)=0
         AND s.elapsed BETWEEN 1 AND 4294967295 AND s.dungeon IN ({marks})
         GROUP BY s.player HAVING COUNT(*)=? ORDER BY total,s.player LIMIT 50""",
-        (req.season_id,req.bonus_type,pb.HideType_Abyss_Rank_Type,*eligible,len(eligible)))
-    for pid,total in rows:
+        (season["i_d"],mode,pb.HideType_Abyss_Rank_Type,*eligible,len(eligible)))
+
+
+def realm_rank(session,req,rsp):
+    if req.season_id not in windows() or req.bonus_type not in pb.AbyssRankType.values():
+        return pb.StatusCode_BAD_REQ
+    for pid,total in ranked_times(windows()[req.season_id],req.bonus_type):
         entry = rsp.rank_list.add(season_id=req.season_id,total_time=min(total,0xffffffff))
         make_PlayerBriefInfo(pid,entry.player_info)
     return pb.StatusCode_OK
+
+
+def refresh_title(session, *, login=False):
+    # National string_help 1004 awards the rotating Extreme board's first 50.
+    # A single realm-wide query per minute serves all players' heartbeats.
+    global _title_expires, _titles
+    tick = time.monotonic()
+    if tick >= _title_expires:
+        instant = shop.now()
+        season = next((s for s in windows().values() if s.get("start_time") and active(s, instant)), None)
+        rows = ranked_times(season, pb.BONUS_0) if season else ()
+        _titles = {pid: pos for pos, (pid, _) in enumerate(rows, 1)}
+        _title_expires = tick + 60
+    rank = _titles.get(session.player_id, 0)
+    if login:
+        session.scene_player.abyss_rank = rank
+        session.send(MsgId.AbyssServerRankNotice, pb.AbyssServerRankNotice(status=pb.StatusCode_OK, rank=rank), 0)
+    elif rank != session.scene_player.abyss_rank:
+        session.commit_callbacks.append((publish_title, (session, rank)))
+
+
+def publish_title(session, rank):
+    from private_appearance import broadcast
+    session.scene_player.abyss_rank = rank
+    session.send(MsgId.AbyssServerRankNotice, pb.AbyssServerRankNotice(status=pb.StatusCode_OK, rank=rank), 0)
+    broadcast(session, pb.SceneActionType_UPDATE_ABYSS_RANK)
 
 
 def quest_reward(session,req,rsp):
