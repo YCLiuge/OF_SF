@@ -91,14 +91,14 @@ def progress(pid, achievement):
     return pb.Achieve.FromString(blob).count if blob else 0
 
 
-def report(session, counts):
+def report(session, counts, *, record_finish=True):
     notice = pb.AchieveNotice(status=pb.StatusCode_OK)
     finished = []
     for achievement, count in counts:
         if count <= progress(session.player_id, achievement):
             continue
         changed = notice.achieves.add(achieve_id=achievement, count=count)
-        stamp = db.set_achieve(session.player_id, achievement, changed.SerializeToString())
+        stamp = db.set_achieve(session.player_id, achievement, changed.SerializeToString(), record_finish=record_finish)
         if stamp:
             finished.append(pb.FinishAchieveInfo(achieve_id=achievement, finish_time=stamp))
     if notice.achieves:

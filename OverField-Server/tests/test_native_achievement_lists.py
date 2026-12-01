@@ -9,6 +9,7 @@ from local_game_service import LocalGameService, pb
 from local_identity import LocalIdentity
 from network.msg_id import MsgId
 from private_dungeons import _table, report
+from private_map_progress import catalog as maps
 from save_import_data import project
 from save_import_gameplay import restore, validate
 from save_import_service import restore_prior, snapshot
@@ -22,6 +23,7 @@ def test_migrated_history(game, a, player, b, peer):
     blue = 401003
     goals = {key: _table("Achieve", "achieve")[key]["count_param"] for key in range(44010030, 44010038)}
     source_stamp = 1760976000
+    observed = source_stamp + 86400
     book_goal, level_goal, date_unknown = 60010021, 60010012, 60010031
 
     def character(sock):
@@ -33,7 +35,12 @@ def test_migrated_history(game, a, player, b, peer):
     def frame(name, **data):
         return {"name": name, "frames": [{"ok": True, "decoded": {"status": 1, **data}}]}
 
+    crystals = sorted(key for key, locations in maps()[1].items() if locations == {1: 3})[:100]
+    assert len(crystals) == 100
     source = {"format": "overfield-snapshot/1", "decoded": {
+        "login": frame("PlayerLoginRsp", server_time_ms=observed * 1000),
+        "map": frame("SceneProcessListRsp", scene_process_list=[{"scene_id": 1, "process": 439}]),
+        "discoveries": frame("GetCollectItemIdsRsp", item_ids=[*crystals, crystals[0], 123]),
         "main": frame("PlayerMainDataRsp", level=1, player_id=9100, characters=[{
             "character_id": blue, "level": 1, "max_level": 20, "reward_index_lst": list(range(1, 9)),
             "rewarded_achievement_id_lst": [44010030, 41010010]}]),
@@ -45,22 +52,38 @@ def test_migrated_history(game, a, player, b, peer):
                 {"achieve_id": level_goal, "finish_time": 0},
                 {"achieve_id": date_unknown, "finish_time": 2**62}]}),
         "notice": frame("AchieveFinishNotice", finish_info={"achieve_id": book_goal, "finish_time": source_stamp + 3600}),
-        "groups": frame("GetAchieveGroupListRsp", rewarded_group_id_lst=[60020000])}}
+        "partial_book": frame("GetAchieveOneGroupRsp", current_group_achieve_info={"group_id": 60020000,
+           "achieve_lst": [{"achieve_id": 60020041, "count": 34000}]}),
+        "groups": frame("GetAchieveGroupListRsp", rewarded_group_id_lst=[60080000])}}
     with game.lock, db.conn:
         plan, counts = validate(project(source))
         assert counts["纪念日进度"] == counts["成就获得日期"] == 1
+        assert counts["地图探索进度"] == 1 and counts["地图已发现点位"] == 100
         assert plan["character_achievements"] == [[blue, [44010030], list(range(1, 11)), [(44010037, 2)]]]
         baseline = snapshot(db.conn, player)
         restore(player, plan)
         applied = snapshot(db.conn, player)
         assert applied["achieve_finish", book_goal] == source_stamp
-        assert applied["achieve_one", book_goal] == applied["achieve_group", 60020000] == 0
+        assert applied["achieve_one", book_goal] == applied["achieve_group", 60080000] == 0
+        assert applied["achieve_first_observed", 60030011] == observed
         for kind, key in applied.keys() | baseline.keys():
             if applied.get((kind, key)) != baseline.get((kind, key)):
                 restore_prior(db.conn, player, kind, key, baseline.get((kind, key)))
         assert snapshot(db.conn, player) == baseline
         restore(player, plan)
         assert snapshot(db.conn, player) == applied
+    current_map = call(a, "GetAchieveOneGroup", 34, group_id=60030000).current_group_achieve_info
+    map_counts = {row.achieve_id: row.count for row in current_map.achieve_lst}
+    assert map_counts == {60030011: 5000, 60030012: 8000, 60030013: 9627,
+                          60030031: 100, 60030032: 100, 60030033: 100,
+                          60030101: 1, 60030102: 1}, map_counts
+    assert {row.achieve_id: row.finish_time for row in current_map.finish_achieve_lst} == dict.fromkeys(
+        (60030011, 60030012, 60030031), observed)
+    assert call(a, "GetOneAchieveAward", 39, achieve_id=60030012).status == pb.StatusCode_OK
+    assert call(a, "GetOneAchieveAward", 39, achieve_id=60030012).status == pb.StatusCode_REPEAT_GET_REWARD
+    second = call(a, "GetAchieveOneGroup", 34, group_id=60020000).current_group_achieve_info
+    assert {row.achieve_id: row.count for row in second.achieve_lst}[60020041] == 34000
+    assert not call(b, "GetAchieveOneGroup", 34, group_id=60030000).current_group_achieve_info.achieve_lst
     restored = character(a)
     assert {row.achieve_id: row.count for row in restored.character_achievement_lst} == goals
     assert list(restored.rewarded_id_lst) == list(goals) and list(restored.has_rewarded_ids) == list(range(1, 11))
@@ -95,10 +118,16 @@ def test_migrated_history(game, a, player, b, peer):
     finishes = [data.finish_info for message, data in messages if message == MsgId.AchieveFinishNotice]
     assert [(notice.achieve_id, notice.finish_time) for notice in finishes] == [(level_goal, new_stamp)]
     info = book(a)
-    assert {entry.achieve_id: entry.finish_time for entry in info.finish_achieve_lst} == {book_goal: source_stamp, level_goal: new_stamp}
+    dates = {entry.achieve_id: entry.finish_time for entry in info.finish_achieve_lst}
+    assert dates[book_goal] == source_stamp and dates[level_goal] == new_stamp and dates[date_unknown] > 0
     assert book_goal in info.rewarded_achieve_id_lst
-    assert not book(b).finish_achieve_lst
+    assert all(row.achieve_id not in (book_goal, date_unknown, level_goal) for row in book(b).finish_achieve_lst)
     assert call(a, "GetOneAchieveAward", 39, achieve_id=book_goal).status == pb.StatusCode_REPEAT_GET_REWARD
+    with game.lock, db.conn:
+        db.conn.execute("UPDATE players SET level=50 WHERE player_id=?", (peer,))
+    legacy_book = call(b, "GetAchieveOneGroup", 34, group_id=60020000).current_group_achieve_info
+    assert {row.achieve_id: row.count for row in legacy_book.achieve_lst} == {60020011:25,60020012:30,60020013:35}
+    assert {row.achieve_id for row in legacy_book.finish_achieve_lst} == {60020011,60020012,60020013}
     return info
 
 

@@ -8,7 +8,8 @@ from private_dungeons import _table, reward_items
 import private_shop as shop
 from private_gameplay_transaction import grant_typed
 from utils import db
-from utils.achievement_dates import group_dates
+from utils.achievement_dates import definitions, group_dates, remember_observed
+from private_achievement_progress import counts as book_counts
 
 
 def _claimed(player,system):
@@ -119,18 +120,12 @@ def _conditions(group_id):
     return group.get("achieve_quest_group_info",())
 
 
-def _completed(player,key):
-    target=_table("Achieve","achieve").get(key,{}).get("count_param",0)
-    raw=db.get_achieve(player,key)
-    return target>0 and raw and pb.Achieve.FromString(raw).count>=target
-
-
 def one_award(session,req,rsp):
     key=req.achieve_id
     row=next((r for group in _table("AchieveQuest","achieve_quest_group").values()
               for r in group.get("achieve_quest_group_info",()) if r.get("achieve_condition_i_d")==key),None)
     if not row:return pb.StatusCode_CFG_NOT_FOUND
-    if not _completed(session.player_id,key):return pb.StatusCode_FAIL
+    if book_counts(session.player_id,(key,)).get(key,0) < definitions()[0].get(key,1):return pb.StatusCode_FAIL
     return _reward(session,"achieve_one",key,reward_items(session.player_id,row["reward_i_d"]),rsp)
 
 
@@ -138,7 +133,10 @@ def group_award(session,req,rsp):
     conditions=_conditions(req.group_id)
     row=next((r for r in _table("AchieveQuest","achieve_quest").values() if r.get("achieve_group_i_d")==req.group_id),None)
     if not conditions or not row:return pb.StatusCode_CFG_NOT_FOUND
-    if not all(_completed(session.player_id,c["achieve_condition_i_d"]) for c in conditions):
+    keys=tuple(c["achieve_condition_i_d"] for c in conditions)
+    counts=book_counts(session.player_id,keys)
+    targets=definitions()[0]
+    if not all(counts.get(key,0) >= targets.get(key,1) for key in keys):
         return pb.StatusCode_FAIL
     return _reward(session,"achieve_group",req.group_id,reward_items(session.player_id,row["reward_i_d"]),rsp)
 
@@ -155,11 +153,17 @@ def one_group(session,req,rsp):
     info=rsp.current_group_achieve_info
     info.group_id=req.group_id
     singles=_claimed(player,"achieve_one")
-    dates=group_dates(db.conn,player,(row["achieve_condition_i_d"] for row in group))
-    for row in group:
-        key=row["achieve_condition_i_d"]
-        raw=db.get_achieve(player,key)
-        if raw:info.achieve_lst.add().ParseFromString(raw)
+    keys = tuple(row["achieve_condition_i_d"] for row in group)
+    counts = book_counts(player, keys)
+    targets = definitions()[0]
+    complete = [key for key in keys if counts.get(key,0) >= targets.get(key,1)]
+    dates = group_dates(db.conn,player,complete)
+    missing = set(complete) - dates.keys()
+    if missing:
+        stamp = remember_observed(db.conn,player,missing)
+        dates.update(dict.fromkeys(missing,stamp))
+    for key in keys:
+        if count := counts.get(key):info.achieve_lst.add(achieve_id=key,count=count)
         if str(key) in singles:info.rewarded_achieve_id_lst.append(key)
         if stamp := dates.get(key):
             info.finish_achieve_lst.add(achieve_id=key,finish_time=stamp)

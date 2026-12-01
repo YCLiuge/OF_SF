@@ -259,7 +259,8 @@ def run(root,resources):
         with closing(client):
             main,scene=read_inherited_role(client,game.entitlements)
             book = native_call(client, "GetAchieveOneGroup", group_id=60010000).current_group_achieve_info
-            assert [(row.achieve_id, row.finish_time) for row in book.finish_achieve_lst] == [(60010012, history_stamp)]
+            dates = {row.achieve_id: row.finish_time for row in book.finish_achieve_lst}
+            assert dates[60010012] == history_stamp and dates[60010011] > 0 and dates[60010013] > 0
             assert list(book.rewarded_achieve_id_lst) == [60010012]
             assert main.sign==sig and main.hide_value&2
             assert native_call(client,"OtherPlayerInfo",player_id=main.player_id).other_info.sign==sig
@@ -288,6 +289,32 @@ def run(root,resources):
         with closing(login(game.port,b["ticket"])[0]):pass
         assert not call("import-preview",{"import_ticket":b["import_ticket"],"data":data})[1]["eligible"]
         assert db.conn.execute("SELECT sealed FROM private_import_receipt WHERE slot=?",(a["slot"],)).fetchone()[0]==1
+
+    with world(state,resources) as (port,game):
+        auth = {"import_ticket":call("login",credentials)[1]["import_ticket"]}
+        wrong = {"import_ticket":call("login",other)[1]["import_ticket"]}
+        evidence = deepcopy(data)
+        evidence["player"] = [1,0,0]
+        evidence["map_history"] = {"points":[[1,439]], "discoveries":[]}
+        evidence["achievement_book"]["dates"].append([60010013,history_stamp + 86400])
+        evidence["stacks"] = [[5012011,100000]]
+        assert not call("import-preview",{**wrong,"data":evidence})[1]["eligible"]
+        status,info=call("import-preview",{**auth,"data":evidence})
+        assert status==200 and info["eligible"] and info["history_repair"] and "identity" not in info
+        assert info["counts"]["地图探索进度"]==1
+        body={**auth,"preview_id":info["preview_id"]}
+        assert call("import-apply",{**body,"identity":{"uid_mode":"new"}})[0]==409
+        assert call("import-apply",{**wrong,"preview_id":body["preview_id"]})[0]==409
+        for _ in range(2):
+            assert call("import-apply",body)[1]["history_repair"]
+        from private_map_progress import points
+        from utils.achievement_dates import group_dates
+        with game.lock:
+            assert points(pid,1)==439 and points(other_player,1)==0
+            assert db.get_players_info(pid,"level")[0] == 20
+            assert pb.ItemDetail.FromString(db.get_item_detail(pid,5012011)).main_item.base_item.num==53
+            assert group_dates(db.conn,pid,[60010012,60010013])=={60010012:history_stamp,60010013:history_stamp+86400}
+        assert call("import-undo",auth)[0]==409
     print("PASS v1.5/v1.9 ZIP/folder/file import, partial and full pet pages, account isolation, preview, rollback, retry, expiry, restart, undo and native progress.")
 
 

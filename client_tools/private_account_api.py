@@ -96,7 +96,7 @@ def import_backup(action, inp, config):
             return {"ok":False,"code":"invalid_backup","message":"无法读取全进度备份。请选择结果 ZIP、snapshot.json 或结果目录。"}
         data=form["data"]
         optional = {"profile_birthday", "profile_sign", "pets", "field_progress", "fishing_rods", "badge_tree",
-                    "character_achievements", "achievement_book"}
+                    "character_achievements", "achievement_book", "map_history", "achievements_observed_at"}
         if optional.intersection(data) or "uid" in data.get("identity", {}):
             status,region=request(config,"GET","/local/v1/region",max_bytes=32768)
             if status!=200 or region.get("realm")!=PRIVATE_REALM:
@@ -104,6 +104,12 @@ def import_backup(action, inp, config):
             features=region.get("save_import_features",[])
             if not isinstance(features,list) or any(not isinstance(feature,str) for feature in features):
                 return {"ok":False,"code":"import_capabilities_unavailable","message":"所选区服的存档导入能力格式无效，请联系服主。"}
+            if "map_achievement_history" not in features:
+                data.pop("achievements_observed_at", None)
+                maps = data.pop("map_history", {})
+                if maps:
+                    omitted["旧服跳过的地图探索记录"] = sum(len(entries) for entries in maps.values())
+                    compatibility.append("该区服版本会跳过备份中的地图探索点数和发现记录。")
             if "achievement_history" not in features:
                 history = data.pop("character_achievements", ())
                 book = data.pop("achievement_book", {})
@@ -164,6 +170,8 @@ def import_backup(action, inp, config):
         any(not isinstance(k,str) or not 1<=len(k)<=72 or type(v) is not int or not 0<=v<=2**31 for k,v in counts.items())):
         raise ValueError("私服导入统计格式无效。")
     result={"ok":True,"counts":{**omitted,**counts}}
+    if doc.get("history_repair") is True:
+        result["history_repair"] = True
     if "identity" in doc:
         result["identity"]=returned_identity(doc["identity"],action=="import-preview")
     if action=="import-preview":

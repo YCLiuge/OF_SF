@@ -202,10 +202,10 @@ namespace OfSfImport {
                     bool eligible=True(reply,"eligible");
                     preview=eligible?Value(reply,"preview_id"):null;
                     SetIdentity(eligible?ObjectField(reply,"identity"):null);
-                    details.Text=Summary(reply,eligible?"仍未写入存档。核对这些项目后可点击「确认导入」。":"当前角色暂时不能应用这份备份。");
+                    details.Text=Summary(reply,eligible?(True(reply,"history_repair")?"核对成就和地图记录后，点击「确认导入」完成补录。":"仍未写入存档。核对这些项目后可点击「确认导入」。"):"当前角色暂时不能应用这份备份。");
                 }else{
                     preview=null;SetIdentity(null);
-                    details.Text=Summary(reply,action=="import-apply"?"导入已写入目标私服账号。首次进入游戏前可撤销。":"已恢复导入前的存档。");
+                    details.Text=Summary(reply,action=="import-apply"?(True(reply,"history_repair")?"成就和地图记录已合并。":"导入已写入目标私服账号。首次进入游戏前可撤销。"):"已恢复导入前的存档。");
                     var actual=ObjectField(reply,"identity");
                     if(actual!=null) {
                         string nick=Value(actual,"nickname");

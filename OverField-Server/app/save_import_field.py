@@ -3,6 +3,7 @@ import json
 
 from private_dungeons import _table
 from private_field_activities import map_of_riddle
+from private_map_progress import COLLECTION_TYPES, catalog as map_catalog, inherit
 from private_region_devices import catalog
 from proto import net_pb2 as pb
 from utils import db
@@ -75,7 +76,50 @@ def restore(pid, data):
                          use_time=elapsed,star=stars).SerializeToString())
 
 
+def validate_history(value):
+    from save_import_gameplay import number, numbers, rows
+    if type(value) is not dict or set(value) != {"points", "discoveries"}:
+        raise ValueError("invalid map history")
+    capacity, markers, _ = map_catalog()
+    points = {}
+    for row in rows(value["points"], 128):
+        scene, count = numbers(row, 2)
+        if count and scene in capacity:
+            points[scene] = max(points.get(scene, 0), min(count, sum(capacity[scene].values())))
+    known = _table("CollectionItem", "collection_item")
+    discoveries = []
+    for item in sorted({number(key) for key in rows(value["discoveries"], 14000)}):
+        places = markers.get(item, {})
+        if len(places) == 1:
+            (scene, group), = places.items()
+            if group in COLLECTION_TYPES and known.get(item, {}).get("new_collection_type") == COLLECTION_TYPES[group]:
+                discoveries.append([scene, group, item])
+    return {"points": sorted(points.items()), "discoveries": discoveries}
+
+
+def restore_history(pid, value):
+    inherit(pid, dict(value["points"]), value["discoveries"])
+
+
 def snapshot(conn, pid, result):
+    from private_collection_achievements import NAMESPACE
+    for ns, key, val in conn.execute("SELECT ns,k,v FROM player_kv WHERE player_id=? "
+                                     "AND (ns LIKE 'map_points:%' OR (ns='map_points' AND k='indexed_v1') "
+                                     "OR ns=? OR (ns='ach' AND k LIKE 'exp:%'))", (pid,NAMESPACE)):
+        if ns == NAMESPACE:
+            group, _, scene = key.partition(":")
+            if group.isdecimal() and scene.isdecimal():
+                result[f"field_collection_count:{int(group)}", int(scene)] = val
+            elif key == "restored_v2":
+                result["field_collection_recovered:0", 0] = val
+        elif ns == "ach":
+            result["field_map_count:0", int(key.removeprefix("exp:"))] = val
+        elif ns == "map_points":
+            result["field_map_indexed:0", 0] = val
+        else:
+            group, _, item = key.partition(":")
+            if group.isdecimal() and item.isdecimal():
+                result[f"field_map_point:{ns.removeprefix('map_points:')}:{int(group)}", int(item)] = val
     for sid, aid, blob in conn.execute("SELECT scene_id,area_id,area_blob FROM areas WHERE player_id=?", (pid,)):
         if (sid,aid) != (100,101):
             result[f"field_area:{sid}",aid] = blob
@@ -94,7 +138,23 @@ def snapshot(conn, pid, result):
 
 
 def undo(conn, pid, table, key, value):
-    kind, suffix = table.split(":")
+    from private_collection_achievements import NAMESPACE
+    kind, _, suffix = table.partition(":")
+    if kind in {"field_map_point", "field_map_count", "field_map_indexed", "field_collection_count", "field_collection_recovered"}:
+        if kind == "field_map_point":
+            scene, group = suffix.split(":")
+            ns, key = f"map_points:{int(scene)}", f"{int(group)}:{key}"
+        elif kind == "field_map_count":
+            ns, key = "ach", f"exp:{key}"
+        elif kind == "field_map_indexed":
+            ns, key = "map_points", "indexed_v1"
+        else:
+            ns, key = NAMESPACE, (f"{int(suffix)}:{key}" if kind == "field_collection_count" else "restored_v2")
+        if value is None:
+            conn.execute("DELETE FROM player_kv WHERE player_id=? AND ns=? AND k=?",(pid,ns,key))
+        else:
+            conn.execute("INSERT OR REPLACE INTO player_kv VALUES(?,?,?,?)",(pid,ns,key,value))
+        return
     sid = int(suffix)
     if kind == "field_area":
         if value is None:conn.execute("DELETE FROM areas WHERE player_id=? AND scene_id=? AND area_id=?", (pid,sid,key))

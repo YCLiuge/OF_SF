@@ -2,7 +2,7 @@
 from collections import Counter, defaultdict
 
 from private_dungeons import _table, report
-from private_map_progress import collectible
+from private_map_progress import collectible, proven_discoveries
 from private_region_devices import catalog as region_catalog, changed as region_changed
 from proto import net_pb2 as pb
 from utils import db
@@ -40,7 +40,7 @@ def rules():
     return scoped, exact
 
 
-def credit(session, counts, found):
+def _record_counts(player, counts, found, *, baseline):
     scoped, exact = rules()
     awards = [(aid,min(1,goal)) for item in found for aid,goal in exact.get(item,())]
     for (kind,scene), newly_found in counts.items():
@@ -48,13 +48,16 @@ def credit(session, counts, found):
         if not goals:
             continue
         key = f"{kind}:{scene}"
-        db.conn.execute("INSERT INTO player_kv VALUES(?,?,?,?) ON CONFLICT(player_id,ns,k) "
-                        "DO UPDATE SET v=CAST(v AS INTEGER)+excluded.v",
-                        (session.player_id,NAMESPACE,key,newly_found))
-        total, = db.conn.execute("SELECT v FROM player_kv WHERE player_id=? AND ns=? AND k=?",
-                                 (session.player_id,NAMESPACE,key)).fetchone()
+        update = "max(CAST(v AS INTEGER), excluded.v)" if baseline else "CAST(v AS INTEGER)+excluded.v"
+        total, = db.conn.execute(f"INSERT INTO player_kv VALUES(?,?,?,?) ON CONFLICT(player_id,ns,k) "
+                                 f"DO UPDATE SET v={update} RETURNING v",
+                                 (player,NAMESPACE,key,newly_found)).fetchone()
         awards.extend((aid,min(int(total),goal)) for aid,goal in goals)
-    report(session, awards)
+    return awards
+
+
+def credit(session, counts, found):
+    report(session, _record_counts(session.player_id, counts, found, baseline=False))
 
 
 def scopes(kind, scene):
@@ -65,16 +68,18 @@ def scopes(kind, scene):
     return ((kind,scene),(kind,0)) if scene else ((kind,0),)
 
 
-def restore(session):
-    pid = session.player_id
-    if db.conn.execute("SELECT 1 FROM player_kv WHERE player_id=? AND ns=? AND k='restored'",
-                       (pid,NAMESPACE)).fetchone():
-        return
+def recover(pid, *, force=False):
+    if not force and db.conn.execute("SELECT 1 FROM player_kv WHERE player_id=? AND ns=? AND k='restored_v2'",
+                                     (pid,NAMESPACE)).fetchone():
+        return []
     from private_collection_rewards import region
     known = _table("CollectionItem","collection_item")
     places = dict(db.conn.execute("SELECT CAST(k AS INTEGER),CAST(v AS INTEGER) FROM player_kv "
                                   "WHERE player_id=? AND ns='collection_scene'", (pid,)))
-    counts, found = Counter(), set()
+    discovered_points = {}
+    for item, kind, scene in proven_discoveries(pid):
+        if known.get(item, {}).get("new_collection_type") == kind and collectible(item).get(scene) is not None:
+            discovered_points[item] = (kind, scene)
     rows = db.conn.execute("SELECT item_id,collection_type,item_blob FROM collections WHERE player_id=?", (pid,))
     for item, kind, raw in rows:
         if not known.get(item) or known[item]["new_collection_type"] != kind:
@@ -94,14 +99,25 @@ def restore(session):
             scene = 0
         if scene < 0:
             continue
-        found.add(item)
-        counts.update(scopes(kind,scene))
-    credit(session,counts,found)
-    db.conn.execute("INSERT INTO player_kv VALUES(?,?,'restored',1)", (pid,NAMESPACE))
+        discovered_points[item] = (kind, scene)
+    counts = Counter(scope for kind, scene in discovered_points.values() for scope in scopes(kind, scene))
+    awards = _record_counts(pid, counts, discovered_points, baseline=True)
+    db.conn.execute("INSERT OR IGNORE INTO player_kv VALUES(?,?,'restored_v2',1)", (pid,NAMESPACE))
+    return awards
+
+
+def restore(session):
+    report(session, recover(session.player_id), record_finish=False)
 
 
 def discovered(session, item, kind):
     if not session.dungeon[0]:
-        credit(session,Counter(scopes(kind,session.scene_id)),(item,))
+        scene = session.scene_id
+        group = collectible(item).get(scene)
+        known = group is not None and db.conn.execute(
+            "SELECT 1 FROM player_kv WHERE player_id=? AND ns=? AND k=?",
+            (session.player_id, f"map_points:{scene}", f"{group}:{item}")).fetchone()
+        if not known:
+            credit(session,Counter(scopes(kind,scene)),(item,))
         if 1 <= kind <= 6:
             region_changed(session, kind + 11, item)

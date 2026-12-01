@@ -1,10 +1,9 @@
 """Restore catalog-checked achievement history from a portable backup."""
-from time import time
-
+from private_achievement_progress import counts as book_counts
 from private_dungeons import _table, progress
 from proto import net_pb2 as pb
 from utils import db
-from utils.achievement_dates import NAMESPACE, definitions, record
+from utils.achievement_dates import NAMESPACE, OBSERVED, definitions, group_dates, is_date, record_imported, remember_observed
 
 
 CLAIM_SYSTEMS = ("achieve_one", "achieve_group")
@@ -53,12 +52,11 @@ def validate_book(book):
     groups = {number(key) for key in rows(book["groups"], 2048)} & claimable_groups
     individual = {number(key) for key in rows(book["individual"], 2048)} & targets.keys()
     dates = {}
-    latest = int(time()) + 86400
     for value in rows(book["dates"], 2048):
         key, stamp = row(value, 2)
         number(key)
         number(stamp, 0x7fffffffffffffff)
-        if key in targets and 1672531200 <= stamp <= latest:
+        if key in targets and is_date(stamp):
             dates[key] = min(stamp, dates.get(key, stamp))
     return {"dates": sorted(dates.items()), "individual": sorted(individual), "groups": sorted(groups)}
 
@@ -67,6 +65,16 @@ def _save_progress(player, key, count):
     if count > progress(player, key):
         achieve = pb.Achieve(achieve_id=key, count=count)
         db.set_achieve(player, key, achieve.SerializeToString(), record_finish=False)
+
+
+def repair(player, plan):
+    """Merge history into an existing imported role using the caller's account transaction."""
+    from save_import_field import restore_history
+    for key, count in plan.get("achievements", ()):
+        _save_progress(player, key, count)
+    if "map_history" in plan:
+        restore_history(player, plan["map_history"])
+    restore(player, plan)
 
 
 def restore(player, plan):
@@ -79,28 +87,40 @@ def restore(player, plan):
         for key, count in counts:
             _save_progress(player, key, count)
 
-    book = plan.get("achievement_book")
-    if not book:
-        return
+    if "field_progress" in plan or "map_history" in plan:
+        from private_collection_achievements import recover
+        for key, count in recover(player, force=True):
+            _save_progress(player, key, count)
+
     targets, _ = definitions()
-    groups = _table("AchieveQuest", "achieve_quest_group")
-    completed = set(book["individual"])
-    for key, stamp in book["dates"]:
-        completed.add(key)
-        record(db.conn, player, key, stamp)
-    for key in book["groups"]:
-        completed.update(goal["achieve_condition_i_d"] for goal in groups[key]["achieve_quest_group_info"])
-    for key in completed & targets.keys():
-        _save_progress(player, key, targets[key])
-    for system, keys in zip(CLAIM_SYSTEMS, (book["individual"], book["groups"])):
-        db.conn.executemany("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,?,?)",
-                            ((player, system, str(key)) for key in keys))
+    book = plan.get("achievement_book")
+    if book:
+        groups = _table("AchieveQuest", "achieve_quest_group")
+        completed = set(book["individual"])
+        for key, stamp in book["dates"]:
+            completed.add(key)
+            record_imported(db.conn, player, key, stamp)
+        for key in book["groups"]:
+            completed.update(goal["achieve_condition_i_d"] for goal in groups[key]["achieve_quest_group_info"])
+        for key in completed & targets.keys():
+            _save_progress(player, key, targets[key])
+        for system, keys in zip(CLAIM_SYSTEMS, (book["individual"], book["groups"])):
+            db.conn.executemany("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,?,?)",
+                                ((player, system, str(key)) for key in keys))
+
+    resolved = book_counts(player, targets)
+    for key, count in resolved.items():
+        _save_progress(player, key, count)
+    complete = [key for key, count in resolved.items() if count >= targets[key]]
+    missing = set(complete) - group_dates(db.conn, player, complete).keys()
+    if missing:
+        remember_observed(db.conn, player, missing, plan.get("achievements_observed_at"))
 
 
 def snapshot(conn, player, result):
-    for key, stamp in conn.execute("SELECT k,v FROM player_kv WHERE player_id=? AND ns=?", (player, NAMESPACE)):
+    for ns, key, stamp in conn.execute("SELECT ns,k,v FROM player_kv WHERE player_id=? AND ns IN (?,?)", (player, NAMESPACE, OBSERVED)):
         if str(key).isdecimal():
-            result[NAMESPACE, int(key)] = stamp
+            result[ns, int(key)] = stamp
     for system, key, stamp in conn.execute("SELECT system,key,claim_time FROM claimed_rewards WHERE player_id=? "
                                            "AND system IN (?,?)", (player, *CLAIM_SYSTEMS)):
         if str(key).isdecimal():
@@ -108,7 +128,7 @@ def snapshot(conn, player, result):
 
 
 def undo(conn, player, kind, key, prior):
-    if kind == NAMESPACE:
+    if kind in (NAMESPACE, OBSERVED):
         if prior is None:
             conn.execute("DELETE FROM player_kv WHERE player_id=? AND ns=? AND k=?", (player, kind, str(key)))
         else:

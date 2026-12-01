@@ -241,6 +241,8 @@ def source_achievement_book(snapshot):
             return
         key = integer(entry.get("achieve_id"))
         stamp = integer(entry.get("finish_time"), 0x7fffffffffffffff)
+        if stamp >= 100_000_000_000:
+            stamp //= 1000
         if key and stamp >= 1672531200:
             dates[key] = min(stamp, dates.get(key, stamp))
 
@@ -260,6 +262,27 @@ def source_achievement_book(snapshot):
     if dates or individual or groups:
         return {"dates": [[key, stamp] for key, stamp in sorted(dates.items())],
                 "individual": sorted(individual), "groups": sorted(groups)}
+
+
+def source_map_history(snapshot):
+    points, items = {}, set()
+    for reply in documents(snapshot, "SceneProcessListRsp"):
+        for entry in reply.get("scene_process_list", ()):
+            if isinstance(entry, dict):
+                scene, count = numbers(entry, ("scene_id", "process"))
+                if scene and count:
+                    points[scene] = max(count, points.get(scene, 0))
+    for reply in documents(snapshot, "GetCollectItemIdsRsp"):
+        items.update(item for value in reply.get("item_ids", ()) if (item := integer(value)))
+    if points or items:
+        return {"points": [[scene, count] for scene, count in sorted(points.items())], "discoveries": sorted(items)}
+
+
+def source_observed_at(snapshot):
+    # Use the server clock from the original session that observed this progress.
+    stamps = [integer(reply.get("server_time_ms"), 0x7fffffffffffffff) // 1000
+              for reply in documents(snapshot, "PlayerLoginRsp")]
+    return max((stamp for stamp in stamps if stamp >= 1672531200), default=0)
 
 
 def project(snapshot):
@@ -320,6 +343,9 @@ def project(snapshot):
     book = source_achievement_book(snapshot)
     if book:
         data["achievement_book"] = book
+    maps = source_map_history(snapshot)
+    if maps:
+        data["map_history"] = maps
     quest=main.get("quest_detail",{})
     for ch in quest.get("chapters",[]):
         data["chapters"].append([integer(ch.get("chapter_id")),[integer(i) for i in ch.get("rewarded_story_ids",[])]])
@@ -336,6 +362,8 @@ def project(snapshot):
                 key,count=numbers(obj,("achieve_id","count"))
                 achievements[key]=max(achievements.get(key,0),count)
     data["achievements"]=[[k,v] for k,v in sorted(achievements.items()) if k and v]
+    if (book or maps or achievements) and (stamp := source_observed_at(snapshot)):
+        data["achievements_observed_at"] = stamp
     stacks={}
     # The source can include private equipment instance IDs. Only anonymous catalog data leaves the machine.
     gear={}

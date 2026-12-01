@@ -206,10 +206,11 @@ async def transfer(reader, writer, timeout):
     while True:
         async with asyncio.timeout(timeout):
             chunk = await reader.read(65536)
-            if not chunk:
-                break
-            writer.write(chunk)
-            if buf_size is None or buf_size() > 0:
+        if not chunk:
+            break
+        writer.write(chunk)
+        if buf_size is None or buf_size() > 0 or writer.is_closing():
+            async with asyncio.timeout(timeout):
                 await writer.drain()
 
 

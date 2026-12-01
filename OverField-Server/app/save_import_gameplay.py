@@ -56,7 +56,8 @@ def looks_for_actor(looks):
 def validate(data):
     from private_entitlements import CURRENCY_IDS
     optional = {"team", "loadouts", "progress_location", "head", "gather_totals", "pets", "field_progress",
-                "fishing_rods", "profile_sign", "profile_birthday", "badge_tree", "character_achievements", "achievement_book"}
+                "fishing_rods", "profile_sign", "profile_birthday", "badge_tree", "character_achievements", "achievement_book",
+                "map_history", "achievements_observed_at"}
     if type(data) is not dict or set(data)-optional!={"format","player",*ARRAY_LIMITS} or data["format"]!=DATA_FORMAT:
         raise ValueError("invalid data format")
     for key,limit in ARRAY_LIMITS.items():
@@ -176,11 +177,17 @@ def validate(data):
         stories=[number(i) for i in rows(stories,256)]
         if key in chapters:
             out["chapters"].append([key,sorted(set(stories)&set(chapters[key]["story_list"]))])
+    from utils.achievement_dates import definitions as achievement_definitions, is_date
+    book_targets, _ = achievement_definitions()
     for entry in data["achievements"]:
         key,count=numbers(entry,2)
         cfg=achieve.get(key,{})
-        if cfg.get("new_achieve_condition") in ACHIEVE_EVENTS and cfg.get("count_param") and count:
+        if (key in book_targets or cfg.get("new_achieve_condition") in ACHIEVE_EVENTS) and cfg.get("count_param") and count:
             out["achievements"].append([key,min(count,cfg["count_param"])])
+    if "achievements_observed_at" in data:
+        stamp = number(data["achievements_observed_at"], 0x7fffffffffffffff)
+        if is_date(stamp):
+            out["achievements_observed_at"] = stamp
     gear_index={}
     for original_index,entry in enumerate(data["gear"],1):
         if type(entry) is not list or not entry or type(entry[0]) is not int or entry[0] not in (1,2,3):
@@ -287,6 +294,13 @@ def validate(data):
                 ("星云树节点",sum(len(nodes) for _,nodes,_ in tree["pages"])),
                 ("星云树已领奖页面",sum(int(reward) for _,_,reward in tree["pages"])),
                 ("星云树成就进度",len(tree["achievements"])),("星云树已领成就",len(tree["claimed"]))) if count})
+    if "map_history" in data:
+        from save_import_field import validate_history
+        maps = validate_history(data["map_history"])
+        if any(maps.values()):
+            out["map_history"] = maps
+            totals["地图探索进度"] = len(maps["points"])
+            totals["地图已发现点位"] = len(maps["discoveries"])
     if "character_achievements" in data:
         from save_import_achievements import validate_character
         history = validate_character(data["character_achievements"], {actor[0] for actor in out["heroes"]})
@@ -450,14 +464,16 @@ def restore(pid,plan):
         a=pb.Achieve.FromString(raw) if raw else pb.Achieve(achieve_id=key)
         a.count=max(a.count,count)
         db.set_achieve(pid,key,a.SerializeToString(),record_finish=False)
-    if "character_achievements" in plan or "achievement_book" in plan:
-        from save_import_achievements import restore as restore_achievements
-        restore_achievements(pid, plan)
     from save_import_location import restore as restore_location
     restore_location(pid,plan)
     if "field_progress" in plan:
         from save_import_field import restore as restore_field
         restore_field(pid, plan["field_progress"])
+    if "map_history" in plan:
+        from save_import_field import restore_history
+        restore_history(pid, plan["map_history"])
+    from save_import_achievements import restore as restore_achievements
+    restore_achievements(pid, plan)
     if "badge_tree" in plan:
         from save_import_badges import restore as restore_badges
         restore_badges(pid,plan["badge_tree"])

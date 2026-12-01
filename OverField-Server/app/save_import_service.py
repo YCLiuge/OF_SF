@@ -107,7 +107,7 @@ def restore_prior(conn,pid,table,key,value):
     if table in ("badge_nodes","badge_page","badge_achieve"):
         from save_import_badges import undo
         return undo(conn,pid,table,key,value)
-    if table in ("achieve_finish", "achieve_one", "achieve_group"):
+    if table in ("achieve_finish", "achieve_first_observed", "achieve_one", "achieve_group"):
         from save_import_achievements import undo
         return undo(conn,pid,table,key,value)
     if table=="pet_capacity":
@@ -161,6 +161,28 @@ def eligible(conn,slot):
     return bool(conn.execute("SELECT 1 FROM private_import_receipt WHERE slot=? AND state='undone' AND sealed=0",(slot,)).fetchone())
 
 
+def _repair_target(conn, slot, uid):
+    row = conn.execute("""SELECT s.player_id FROM private_import_receipt p
+        JOIN private_slots s ON s.slot=p.slot AND s.player_id=p.player
+        JOIN realm_public_uids u ON u.player_id=s.player_id
+        WHERE p.slot=? AND p.state='applied' AND p.sealed=1 AND u.uid=?""",
+        (slot, uid)).fetchone()
+    return row[0] if row else None
+
+
+def _history_repair(plan, counts, uid):
+    from utils.achievement_dates import definitions
+    targets, _ = definitions()
+    records = [entry for entry in plan["achievements"] if entry[0] in targets]
+    limited = {key: plan[key] for key in ("map_history", "achievement_book") if key in plan}
+    limited.update(achievements=records, history_repair_uid=uid)
+    report = {key: counts[key] for key in ("地图探索进度", "地图已发现点位", "成就获得日期") if key in counts}
+    history = limited.get("achievement_book", {})
+    report["成就进度记录"] = len(records)
+    report["成就领奖记录"] = len(history.get("individual", ())) + len(history.get("groups", ()))
+    return limited, report
+
+
 class ImportService:
     def __init__(self):
         self.game=None
@@ -209,24 +231,39 @@ class ImportService:
                 plan,counts=validate(projected)
                 if source:plan["identity"]=source
             except (ValueError,TypeError,KeyError):error(400,"invalid_import_data")
-            serialized=json.dumps(plan,separators=(",",":"))
         with game.lock:
             slot,name=authorized()
             conn=db.conn
             with (conn if action=="import-preview" else role_identity.transaction(conn)):
                 if action=="import-preview":
                     ready=eligible(conn,slot) and slot not in game.active
+                    uid = source.get("uid")
+                    repair = bool(not ready and uid and slot not in game.active
+                                  and ("map_history" in plan or "achievements_observed_at" in plan)
+                                  and _repair_target(conn, slot, uid))
+                    if repair:
+                        plan, counts = _history_repair(plan, counts, uid)
+                        if not any(counts.values()):
+                            error(400, "invalid_import_data")
                     key="ofv_"+secrets.token_hex(16)
-                    warnings=[WARN,SEALED]
-                    from save_import_location import summary as resume_summary
-                    warnings.append(resume_summary(plan))
-                    if counts.get("缺少可用明细的宠物"):
-                        warnings.append(f"备份记录共 {plan['pets']['total']} 只宠物，有可恢复明细 {counts['可恢复宠物']} 只。")
-                    if plan["gear"]:warnings.append(EQUIPMENT)
-                    if not ready:warnings.append(PRISTINE)
+                    if repair:
+                        warnings = ["补录将合并成就和地图探索记录。此角色的其他游戏进度会继续沿用。",
+                                    "原备份中的成就日期优先采用。其余已确认完成的成就记录首次确认日期。"]
+                    else:
+                        warnings=[WARN,SEALED]
+                        from save_import_location import summary as resume_summary
+                        warnings.append(resume_summary(plan))
+                        if counts.get("缺少可用明细的宠物"):
+                            warnings.append(f"备份记录共 {plan['pets']['total']} 只宠物，有可恢复明细 {counts['可恢复宠物']} 只。")
+                        if plan["gear"]:warnings.append(EQUIPMENT)
+                        if not ready:warnings.append(PRISTINE)
                     conn.execute("DELETE FROM private_import_preview WHERE slot=?",(slot,))
-                    if ready:
+                    if ready or repair:
+                        serialized=json.dumps(plan,separators=(",",":"))
                         conn.execute("INSERT INTO private_import_preview VALUES(?,?,?,?,?)",(slot,key,serialized,json.dumps(counts),int(time.time())+TTL))
+                    if repair:
+                        return {"ok":True,"preview_id":key,"eligible":True,"history_repair":True,
+                                "counts":counts,"warnings":warnings}
                     return {"ok":True,"preview_id":key,"eligible":ready,"counts":counts,"warnings":warnings,
                             "identity":role_identity.preview(conn,slot,source)}
                 receipt=conn.execute("SELECT player,id,counts,state,sealed FROM private_import_receipt WHERE slot=?",(slot,)).fetchone()
@@ -236,14 +273,26 @@ class ImportService:
                     selected=role_identity.choices(body.get("identity",{}))
                     if receipt and receipt[1]==key and receipt[3]=="applied":
                         return {"ok":True,"counts":json.loads(receipt[2]),"identity":role_identity.display(conn,slot,receipt[0])}
-                    if slot in game.active:error(409,"import_player_online")
                     saved=conn.execute("SELECT plan,counts FROM private_import_preview WHERE slot=? AND id=? AND expires>?",(slot,key,int(time.time()))).fetchone()
+                    plan = json.loads(saved[0]) if saved else {}
+                    if uid := plan.get("history_repair_uid"):
+                        pid = _repair_target(conn, slot, uid)
+                        if not pid or selected:
+                            error(409, "import_character_has_progress")
+                        if not plan.get("history_repair_applied"):
+                            if slot in game.active:error(409,"import_player_online")
+                            from save_import_achievements import repair
+                            repair(pid, plan)
+                            conn.execute("UPDATE private_import_preview SET plan=? WHERE slot=? AND id=?",
+                                         (json.dumps({"history_repair_uid":uid,"history_repair_applied":True}),slot,key))
+                        return {"ok":True,"counts":json.loads(saved[1]),"history_repair":True,
+                                "identity":role_identity.display(conn,slot,pid)}
+                    if slot in game.active:error(409,"import_player_online")
                     if not saved:error(409,"import_preview_expired")
                     if not eligible(conn,slot):error(409,"import_character_has_progress")
                     row=conn.execute("SELECT player_id FROM private_slots WHERE slot=?",(slot,)).fetchone()
                     pid,_=game._prepare_role(slot,name,row)
                     before=snapshot(conn,pid)
-                    plan=json.loads(saved[0])
                     final_identity=role_identity.apply(conn,slot,pid,plan.pop("identity",{}),selected)
                     restore(pid,plan)
                     after=snapshot(conn,pid)

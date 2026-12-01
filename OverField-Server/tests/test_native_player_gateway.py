@@ -469,11 +469,32 @@ async def gateway_capacity():
         assert gate.connected == gate.limit and account.await_count == 1
 
 
+async def independent_transfer_deadlines():
+    from unittest.mock import AsyncMock, Mock
+
+    async def read_once(_):
+        if reader.read.call_count != 1:
+            return b""
+        await asyncio.sleep(.12)
+        return b"native"
+
+    async def drain():
+        await asyncio.sleep(.12)
+
+    reader = Mock(read=AsyncMock(side_effect=read_once))
+    writer = Mock(drain=AsyncMock(side_effect=drain))
+    writer.transport.get_write_buffer_size.return_value = 6
+    await player_gateway.transfer(reader, writer, .18)
+    writer.write.assert_called_once_with(b"native")
+    writer.drain.assert_awaited_once()
+
+
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--resources",type=Path,required=True)
     with TemporaryDirectory() as tmp:
         root=Path(tmp)
         asyncio.run(gateway_capacity())
+        asyncio.run(independent_transfer_deadlines())
         asyncio.run(managed_terminator(root))
         run(root,parser.parse_args().resources,certificates(root))

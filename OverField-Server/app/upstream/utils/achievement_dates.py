@@ -6,6 +6,7 @@ from utils.res_loader import res
 
 
 NAMESPACE = "achieve_finish"
+OBSERVED = "achieve_first_observed"
 _catalog = None
 
 
@@ -30,6 +31,24 @@ def record(conn, player, achievement, stamp):
                         (player, NAMESPACE, str(achievement), stamp)).rowcount
 
 
+def is_date(stamp):
+    return type(stamp) is int and 1672531200 <= stamp <= int(time()) + 86400
+
+
+def record_imported(conn, player, achievement, stamp):
+    conn.execute("INSERT INTO player_kv VALUES(?,?,?,?) ON CONFLICT(player_id,ns,k) "
+                 "DO UPDATE SET v=CASE WHEN CAST(v AS INTEGER)<1672531200 THEN excluded.v "
+                 "ELSE min(CAST(v AS INTEGER),excluded.v) END", (player, NAMESPACE, str(achievement), stamp))
+
+
+def remember_observed(conn, player, achievements, stamp=None):
+    stamp = stamp if is_date(stamp) else int(time())
+    conn.executemany("INSERT INTO player_kv VALUES(?,?,?,?) ON CONFLICT(player_id,ns,k) "
+                     "DO UPDATE SET v=min(CAST(v AS INTEGER), excluded.v)",
+                     ((player, OBSERVED, str(key), stamp) for key in achievements))
+    return stamp
+
+
 def record_transition(conn, player, achievement, after):
     target = definitions()[0].get(achievement)
     if not target or Achieve.FromString(after).count < target:
@@ -47,6 +66,10 @@ def group_dates(conn, player, achievements):
     if not params:
         return {}
     placeholders = ",".join("?" for _ in params)
-    return {int(key): stamp for key, stamp in conn.execute(
-        f"SELECT k,v FROM player_kv WHERE player_id=? AND ns=? AND k IN ({placeholders})",
-        (player, NAMESPACE, *params))}
+    exact, observed = {}, {}
+    for namespace, key, stamp in conn.execute(
+            f"SELECT ns,k,v FROM player_kv WHERE player_id=? AND ns IN (?,?) AND k IN ({placeholders})",
+            (player, NAMESPACE, OBSERVED, *params)):
+        if is_date(stamp):
+            (exact if namespace == NAMESPACE else observed)[int(key)] = stamp
+    return observed | exact

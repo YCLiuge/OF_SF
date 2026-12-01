@@ -1,5 +1,5 @@
 """Count the retail minimap's permanent collection and area markers by scene."""
-from collections import Counter, defaultdict
+from collections import defaultdict
 
 from google.protobuf.message import DecodeError
 from proto import net_pb2 as pb
@@ -8,6 +8,7 @@ from utils.res_loader import res
 
 _sources = ()
 _index = None
+_goals = None
 COLLECTION_TYPES = {1:2, 3:8, 5:6, 6:1, 7:3, 8:4, 9:5}
 AREA = 12
 
@@ -51,13 +52,42 @@ def _mark(pid, scene, kind, point):
                            (pid,f"map_points:{scene}",f"{kind}:{point}", "1")).rowcount
 
 
+def _refresh_points(pid, scene, floor=0):
+    caps = catalog()[0][scene]
+    rows = db.conn.execute("""SELECT CAST(k AS INTEGER),COUNT(*) FROM player_kv
+                             WHERE player_id=? AND ns=? GROUP BY CAST(k AS INTEGER)""",
+                           (pid, f"map_points:{scene}"))
+    distinct = sum(min(count, caps.get(group, 0)) for group, count in rows)
+    current = _get(pid,"ach",f"exp:{scene}")
+    total = min(sum(caps.values()), max(floor, current, distinct))
+    if total != current:
+        _put(pid,"ach",f"exp:{scene}",total)
+    return total
+
+
+def inherit(pid, floors, markers):
+    for scene, group, item in markers:
+        _mark(pid, scene, group, item)
+    for scene in floors.keys() | {scene for scene, _, _ in markers}:
+        _refresh_points(pid, scene, floors.get(scene, 0))
+
+
+def proven_discoveries(pid):
+    """Known map markers keyed by collection ID and native collection type."""
+    for ns, key in db.conn.execute("SELECT ns,k FROM player_kv WHERE player_id=? AND ns LIKE 'map_points:%'", (pid,)):
+        group, _, item = key.partition(":")
+        if group.isascii() and group.isdecimal() and item.isascii() and item.isdecimal():
+            if kind := COLLECTION_TYPES.get(int(group)):
+                yield int(item), kind, int(ns.removeprefix("map_points:"))
+
+
 def rebuild(pid):
     # The historical collections table has no scene column. Only an unambiguous indexed ID
     # of the correct native collection type and status constitutes recoverable evidence.
     if _get(pid,"map_points","indexed_v1"):
         return
-    caps, markers, devices = catalog()
-    totals = Counter()
+    _, markers, devices = catalog()
+    updated = set()
     for cid, kind, blob in db.conn.execute(
             "SELECT item_id,collection_type,item_blob FROM collections WHERE player_id=?", (pid,)):
         locations = markers.get(cid,{})
@@ -71,7 +101,8 @@ def rebuild(pid):
         except DecodeError:
             continue
         if item.item_id == cid and (item.status == pb.Reward or kind not in (8, 9)):
-            totals[scene,group] += _mark(pid,scene,group,cid)
+            if _mark(pid,scene,group,cid):
+                updated.add(scene)
     for scene, device, blob in db.conn.execute("SELECT scene_id,area_id,area_blob FROM areas WHERE player_id=?", (pid,)):
         if (scene,device) not in devices:
             continue
@@ -83,15 +114,10 @@ def rebuild(pid):
             "SELECT 1 FROM claimed_rewards WHERE player_id=? AND system='area_first_unlock' AND key=?",
             (pid,str(device))).fetchone()
         if area.area_id == device and (area.area_state == pb.AreaData.Unlock or historical_reward):
-            totals[scene,AREA] += _mark(pid,scene,AREA,device)
-    recovered = Counter()
-    for (scene,group), count in totals.items():
-        recovered[scene] += min(count, caps[scene][group])
-    for scene,count in recovered.items():
-        # An imported aggregate has no per-point provenance. Recovered points may already
-        # be represented in it, so only raise its lower bound on the initial migration.
-        if count > _get(pid,"ach",f"exp:{scene}"):
-            _put(pid,"ach",f"exp:{scene}",count)
+            if _mark(pid,scene,AREA,device):
+                updated.add(scene)
+    for scene in updated:
+        _refresh_points(pid, scene)
     _put(pid,"map_points","indexed_v1",1)
 
 
@@ -100,15 +126,37 @@ def points(pid, scene):
     return _get(pid,"ach",f"exp:{scene}")
 
 
-def _record(pid, scene, kind, point):
+def percent(pid, scene):
+    total = sum(catalog()[0].get(scene, {}).values())
+    return min(10000, 10000 * points(pid, scene) // total) if total else 0
+
+
+def _scene_goals(scene):
+    from utils.achievement_dates import definitions
+    global _goals
+    targets, _ = definitions()
+    if _goals is None or _goals[0] is not targets:
+        indexed = defaultdict(list)
+        for key, row in res.index("Achieve", "achieve").items():
+            params = row.get("param", ())
+            if key in targets and row.get("new_achieve_condition") == 113 and len(params) == 1:
+                indexed[params[0]].append((key, targets[key]))
+        _goals = targets, indexed
+    return _goals[1].get(scene, ())
+
+
+def _record(session, scene, kind, point):
+    pid = session.player_id
     if not _mark(pid,scene,kind,point):
         return
-    caps = catalog()[0][scene]
-    group_count, = db.conn.execute("SELECT COUNT(*) FROM player_kv WHERE player_id=? AND ns=? AND k LIKE ?",
-                                    (pid,f"map_points:{scene}", f"{kind}:%")).fetchone()
-    current = _get(pid,"ach",f"exp:{scene}")
-    if group_count <= caps[kind] and current < sum(caps.values()):
-        _put(pid,"ach",f"exp:{scene}",current+1)
+    before = _get(pid,"ach",f"exp:{scene}")
+    total = _refresh_points(pid, scene)
+    if total > before and (goals := _scene_goals(scene)):
+        from private_dungeons import report
+        capacity = sum(catalog()[0][scene].values())
+        previous, value = 10000 * before // capacity, 10000 * total // capacity
+        # Historical floor may already qualify. Stamp only the thresholds crossed here.
+        report(session, ((key, target) for key, target in goals if previous < target <= value))
 
 
 def collectible(item):
@@ -121,7 +169,7 @@ def collected(session, item, collection_type):
     scene = session.scene_id
     group = collectible(item).get(scene)
     if group is not None and COLLECTION_TYPES[group] == collection_type:
-        _record(session.player_id,scene,group,item)
+        _record(session,scene,group,item)
         from private_story_objectives import explored
         explored(session,scene)
 
@@ -129,6 +177,6 @@ def collected(session, item, collection_type):
 def device_opened(session, device):
     scene = session.scene_id
     if not session.dungeon[0] and (scene,device) in catalog()[2]:
-        _record(session.player_id,scene,AREA,device)
+        _record(session,scene,AREA,device)
         from private_story_objectives import explored
         explored(session,scene)
