@@ -1,4 +1,4 @@
-/* Shared authenticated API transport, DOM helpers, and formatters */
+/* Shared authenticated API transport, DOM/SVG helpers, toast notifications, and formatters */
 export const state = {
   token: '',
   session: 0,
@@ -19,18 +19,35 @@ const FRIENDLY_ERRORS = {
   'Reward weights must be integer basis points totaling 10000': '奖励组概率合计须精确等于 100%。',
 };
 
+function inferTone(text) {
+  if (!text) return 'info';
+  if (/失败|错误|无效|不一致|拒绝|超限|401|403|500/.test(text)) return 'danger';
+  if (/请|至少|冲突|其他操作者|注意|未保存/.test(text)) return 'warn';
+  if (/已|成功|完成|恢复|开启|复制/.test(text)) return 'ok';
+  return 'info';
+}
+
 let toastTimer = null;
-export function notify(text, duration = 4200) {
+export function notify(text, duration = 4200, tone = '') {
   const box = document.getElementById('toast');
   const span = document.getElementById('status');
   if (!box || !span) return;
   clearTimeout(toastTimer);
   span.textContent = text || '';
+  box.dataset.tone = tone || inferTone(text);
   box.hidden = !text;
   if (text && duration > 0) {
     toastTimer = setTimeout(() => { box.hidden = true; }, duration);
   }
 }
+
+document.addEventListener('click', e => {
+  if (e.target?.id === 'toast-close') {
+    const box = document.getElementById('toast');
+    if (box) box.hidden = true;
+    clearTimeout(toastTimer);
+  }
+});
 
 export async function api(name, payload, options = {}) {
   const epoch = state.session;
@@ -102,6 +119,27 @@ export function h(tag, attrs, ...children) {
   return node;
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+export function svgIcon(paths, size = 15, cls = '') {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '1.5');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  if (cls) svg.setAttribute('class', cls);
+  for (const d of (Array.isArray(paths) ? paths : [paths])) {
+    const p = document.createElementNS(SVG_NS, 'path');
+    p.setAttribute('d', d);
+    svg.appendChild(p);
+  }
+  return svg;
+}
+
 export const fmtNum = v => (v === undefined || v === null ? '—' : Number(v).toLocaleString('zh-CN'));
 
 export function fmtBytes(bytes) {
@@ -115,9 +153,9 @@ export function fmtDuration(sec) {
   if (sec === undefined || sec === null) return '—';
   const s = Math.max(0, Math.floor(sec));
   if (s < 60) return s + 's';
-  const m = Math.floor(s / 60), h = Math.floor(m / 60), d = Math.floor(h / 24);
-  if (d > 0) return `${d}d ${h % 24}h`;
-  if (h > 0) return `${h}h ${m % 60}m`;
+  const m = Math.floor(s / 60), hr = Math.floor(m / 60), d = Math.floor(hr / 24);
+  if (d > 0) return `${d}d ${hr % 24}h`;
+  if (hr > 0) return `${hr}h ${m % 60}m`;
   return `${m}m ${s % 60}s`;
 }
 
@@ -153,9 +191,9 @@ export function beijingOffsetWindow(days) {
 export async function copyText(text, label = '已复制到剪贴板') {
   try {
     await navigator.clipboard.writeText(String(text));
-    notify(label, 2200);
+    notify(label, 2200, 'ok');
   } catch {
-    notify('复制失败，请手动选中复制');
+    notify('复制失败，请手动选中复制', 3000, 'warn');
   }
 }
 

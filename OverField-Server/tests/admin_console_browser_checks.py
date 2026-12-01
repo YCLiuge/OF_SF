@@ -103,6 +103,19 @@ def verify(js, until, get, post):
     assert get("rules.get")["home_furniture_limit"] == 345
 
     _nav(js, until, "overview")
+    # Palette switcher & Ctrl+K command palette verification
+    js("document.querySelector('[data-swatch=\"azure\"]').click()")
+    assert js("document.documentElement.dataset.palette==='azure'")
+    js("document.querySelector('[data-swatch=\"sakura\"]').click()")
+    assert js("document.documentElement.dataset.palette==='sakura'")
+    js("document.getElementById('cmd-trigger').click()")
+    until(lambda: js("!document.getElementById('cmd-modal').hidden"))
+    _change(js, "#cmd-input", "晴海蔚蓝")
+    until(lambda: js("document.querySelectorAll('#cmd-list .cmd-option').length>=1"))
+    js("document.querySelector('#cmd-list .cmd-option').click()")
+    assert js("document.getElementById('cmd-modal').hidden && document.documentElement.dataset.palette==='azure'")
+    js("document.querySelector('[data-swatch=\"sakura\"]').click()")
+
     _click_btn(js, until, "调整连接上限")
     _change(js, 'input[aria-label="最大同时连接数"]', "4096")
     _click_btn(js, until, "应用上限")

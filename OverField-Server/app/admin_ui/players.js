@@ -110,7 +110,31 @@ export async function renderPlayers(host, ctx, opts = {}) {
       onClick: () => { query = ''; searchInput.value = ''; offset = 0; runSearch(); },
     }, '重置');
 
-    const bar = h('form', 'toolbar', searchInput, exactSelect, searchBtn, clearBtn);
+    let quickFilter = 'all';
+    const filterPills = h('div', 'filter-pills',
+      ...[
+        ['all', '全部'],
+        ['online', '当前在线'],
+        ['gm', '已授 GM'],
+        ['uncreated', '未建角'],
+      ].map(([id, label]) =>
+        h('button', {
+          type: 'button',
+          class: 'filter-pill',
+          dataset: { qf: id },
+          'aria-pressed': String(quickFilter === id),
+          onClick: () => {
+            quickFilter = id;
+            for (const b of filterPills.querySelectorAll('.filter-pill')) {
+              b.setAttribute('aria-pressed', String(b.dataset.qf === id));
+            }
+            runSearch();
+          },
+        }, label)
+      )
+    );
+
+    const bar = h('form', 'toolbar', searchInput, exactSelect, searchBtn, clearBtn, filterPills);
     const drawerSlot = h('div');
     const tableSlot = h('div', 'panel', h('div', 'panel-body', h('p', 'muted-note', '正在加载玩家名录…')));
 
@@ -149,9 +173,13 @@ export async function renderPlayers(host, ctx, opts = {}) {
           total = res.total ?? rows.length;
         }
 
+        if (quickFilter === 'online') rows = rows.filter(r => r.is_online);
+        else if (quickFilter === 'gm') rows = rows.filter(r => r.is_gm);
+        else if (quickFilter === 'uncreated') rows = rows.filter(r => !r.uid);
+
         const head = h('div', 'panel-head',
           h('h2', null, query ? `检索结果（共 ${fmtNum(total)} 名）` : `全服玩家名录（共 ${fmtNum(total)} 名）`),
-          h('span', 'muted-note mono', total ? `显示 ${offset + 1}–${offset + rows.length}` : '0 条')
+          h('span', 'muted-note mono', total ? `本页匹配 ${rows.length} 条` : '0 条')
         );
 
         if (!rows.length) {

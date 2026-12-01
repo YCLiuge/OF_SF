@@ -174,6 +174,27 @@ export async function renderRewardsHub(host, ctx, opts = {}) {
     }, '清空重写');
     const resultBanner = h('div');
 
+    const templateBar = h('div', 'preset-chips',
+      h('span', 'muted-note', '快捷信纸模板：'),
+      ...[
+        ['周末补给', '周末花园补给已送达', '罗塔事务局', '亲爱的队长：\n感谢本周陪伴，已为您备好周末探索补给，祝在罗塔花园旅途愉快！'],
+        ['维护补偿', '区服例行维护补偿通知', '区服管理', '亲爱的队长：\n区服例行更新与维护已完成，特奉上维护心意补给，感谢您的耐心等待。'],
+        ['节庆贺礼', '特别庆典纪念贺礼', '樱庭庆典筹备组', '亲爱的队长：\n广场庆典现已开启，换上心仪装扮前往舞台打卡吧！随信附上纪念贺礼。'],
+      ].map(([label, tTitle, tSender, tBody]) =>
+        h('button', {
+          type: 'button',
+          class: 'ghost-btn xs',
+          onClick: () => {
+            titleInput.value = tTitle;
+            senderInput.value = tSender;
+            bodyInput.value = tBody;
+            syncPreview();
+            notify(`已套用「${label}」信件模板`, 1800, 'ok');
+          },
+        }, label)
+      )
+    );
+
     const formPanel = h('form', 'panel',
       h('div', 'panel-head',
         h('h2', null, '撰写游戏邮件'),
@@ -181,6 +202,7 @@ export async function renderRewardsHub(host, ctx, opts = {}) {
       ),
       h('div', 'panel-body',
         resultBanner,
+        templateBar,
         h('div', 'field-grid',
           h('label', 'field', h('span', null, '投递范围'), scopeSelect),
           h('label', 'field', h('span', null, '邮件有效期（天）'), daysInput),

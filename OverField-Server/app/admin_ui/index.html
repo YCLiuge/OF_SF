@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-palette="sakura" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OF_SF Console</title>
+<title>OF_SF 区服管理工作台</title>
 <link rel="icon" type="image/svg+xml" href="/admin/favicon.svg">
 <link rel="stylesheet" href="/admin/console.css">
 <link rel="stylesheet" href="/admin/gacha.css">
@@ -11,23 +11,52 @@
 <script type="module" src="/admin/console.js"></script>
 </head>
 <body>
+<div class="ambient-canvas" aria-hidden="true">
+  <span class="orb orb-1"></span>
+  <span class="orb orb-2"></span>
+  <span class="orb orb-3"></span>
+  <span class="ambient-grid"></span>
+</div>
+
 <header class="topbar">
   <div class="topbar-left">
     <div class="brand-lockup">
       <span class="brand-glyph" aria-hidden="true">
-        <svg viewBox="0 0 16 16" width="14" height="14"><path d="M1.5 1.5h5.5v5.5H1.5zM9 1.5h5.5v5.5H9zM1.5 9h5.5v5.5H1.5z" fill="currentColor"/><path d="M9 9h5.5v5.5H9z" fill="#3b82f6"/></svg>
+        <svg viewBox="0 0 18 18" width="16" height="16">
+          <rect x="1.5" y="1.5" width="6.2" height="6.2" rx="1.8" fill="currentColor"/>
+          <rect x="10.3" y="1.5" width="6.2" height="6.2" rx="1.8" fill="currentColor" opacity=".55"/>
+          <rect x="1.5" y="10.3" width="6.2" height="6.2" rx="1.8" fill="currentColor" opacity=".55"/>
+          <circle cx="13.4" cy="13.4" r="3.2" class="brand-dot"/>
+        </svg>
       </span>
       <strong class="brand-word">OF_SF</strong>
     </div>
     <span class="crumb-sep" aria-hidden="true">/</span>
     <span id="top-crumb" class="top-crumb">控制台鉴权</span>
   </div>
+
   <div class="topbar-right">
+    <button id="cmd-trigger" class="cmd-pill" type="button" hidden title="打开全局快捷指令面板 (Ctrl+K)">
+      <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.6"/><path d="m10.6 10.6 3.4 3.4" stroke-linecap="round"/></svg>
+      <span class="cmd-pill-label">快捷指令</span>
+      <kbd>Ctrl K</kbd>
+    </button>
+
     <button id="live-pill" class="telemetry-chip" type="button" hidden title="返回运行总览并刷新遥测数据">
       <span class="sig-dot" aria-hidden="true"></span>
       <span id="live-pill-text" class="mono">—</span>
     </button>
-    <button id="global-refresh" class="ghost-btn sm" type="button" hidden title="刷新当前页面数据">刷新</button>
+
+    <div id="palette-bar" class="palette-capsule" role="group" aria-label="选择界面主题色系">
+      <button type="button" class="swatch-dot" data-swatch="sakura" title="樱庭粉霞 (Sakura)" aria-label="樱庭粉霞" aria-pressed="true"></button>
+      <button type="button" class="swatch-dot" data-swatch="azure" title="晴海蔚蓝 (Azure)" aria-label="晴海蔚蓝" aria-pressed="false"></button>
+      <button type="button" class="swatch-dot" data-swatch="nebula" title="星云紫晶 (Nebula)" aria-label="星云紫晶" aria-pressed="false"></button>
+      <button type="button" class="swatch-dot" data-swatch="mint" title="森屿薄荷 (Mint)" aria-label="森屿薄荷" aria-pressed="false"></button>
+      <button type="button" class="swatch-dot" data-swatch="amber" title="琥珀暖阳 (Amber)" aria-label="琥珀暖阳" aria-pressed="false"></button>
+      <button type="button" class="swatch-dot" data-swatch="slate" title="极简冷灰 (Slate)" aria-label="极简冷灰" aria-pressed="false"></button>
+    </div>
+
+    <button id="global-refresh" class="ghost-btn sm" type="button" hidden title="重新拉取当前工作台数据">刷新</button>
     <button id="theme-toggle" class="ghost-btn sm" type="button" aria-label="切换浅色或深色外观">深色</button>
     <button id="logout" class="ghost-btn sm" type="button" hidden>退出</button>
   </div>
@@ -37,23 +66,30 @@
   <section id="connect" class="auth-stage">
     <form id="login" class="auth-panel">
       <div class="auth-head">
-        <span class="eyebrow">LOOPBACK OPERATOR INTERFACE · v1</span>
-        <h1>连接 OF_SF 区服控制台</h1>
-        <p>本管理端点仅绑定回环地址 <code>127.0.0.1</code>，请输入当前实例的 <code>OF_ADMIN_TOKEN</code>。</p>
+        <div class="auth-badges">
+          <span class="eyebrow">OVERFIELD REALM STUDIO · v1</span>
+          <span class="tag accent" id="palette-label-badge">樱庭粉霞</span>
+        </div>
+        <h1>连接 OF_SF 区服管理工作台</h1>
+        <p>本管理端点仅绑定本机回环地址 <code>127.0.0.1</code>，请输入当前实例的 <code>OF_ADMIN_TOKEN</code> 进行身份核验。</p>
       </div>
       <div class="auth-body">
-        <label for="token">Owner Bearer Token</label>
+        <label for="token">服主访问令牌 (Bearer Token)</label>
         <div class="input-group">
-          <input id="token" class="mono" type="password" autocomplete="off" spellcheck="false" placeholder="输入 32–256 位服主令牌" required>
+          <input id="token" class="mono" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 32–256 位 OF_ADMIN_TOKEN…" required>
           <button id="toggle-token" type="button" class="ghost-btn" aria-label="显示或隐藏令牌">显示</button>
         </div>
         <label class="check-line">
           <input id="remember-token" type="checkbox">
-          <span>在当前浏览器标签页保持会话（关闭标签页即销毁）</span>
+          <span>在当前浏览器标签页保持登录态（关闭标签页即自动销毁）</span>
         </label>
+        <div class="auth-palette-strip">
+          <span class="muted-note">氛围色系预览：</span>
+          <div class="auth-palette-pills" id="auth-palette-pills"></div>
+        </div>
       </div>
       <div class="auth-foot">
-        <button type="submit" class="solid-btn full">验证并进入工作台</button>
+        <button type="submit" class="solid-btn full">验证身份并进入工作台</button>
       </div>
     </form>
   </section>
@@ -63,19 +99,22 @@
       <div class="rail-search">
         <svg class="rail-search-ico" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.8"/><path d="m10.8 10.8 3.4 3.4" stroke-linecap="round"/></svg>
         <label class="sr" for="filter">跳转工作台或搜索功能</label>
-        <input id="filter" type="search" placeholder="搜索功能或参数…">
+        <input id="filter" type="search" placeholder="筛选工作台或子模块…">
         <kbd class="kbd-hint" aria-hidden="true">/</kbd>
       </div>
       <nav id="operations" class="rail-nav" aria-label="控制台导航"></nav>
       <div class="rail-footer">
         <span class="mono" id="rail-meta">overfield.admin/v1</span>
-        <span><kbd>/</kbd> 搜索</span>
+        <span><kbd>Ctrl K</kbd> 指令</span>
       </div>
     </aside>
 
     <div class="stage">
       <div id="dirty-banner" class="dirty-bar" hidden>
-        <span class="dirty-text" id="dirty-text">存在未保存的配置修改</span>
+        <div class="dirty-info">
+          <span class="dirty-dot" aria-hidden="true"></span>
+          <span class="dirty-text" id="dirty-text">存在未保存的配置修改</span>
+        </div>
         <div class="dirty-actions">
           <button id="dirty-discard" type="button" class="ghost-btn sm">放弃修改</button>
           <button id="dirty-save" type="button" class="solid-btn sm">保存更改</button>
@@ -85,8 +124,26 @@
     </div>
   </section>
 
-  <div id="toast" role="status" aria-live="polite" class="toast" hidden>
-    <span id="status"></span>
+  <div id="cmd-modal" class="cmd-backdrop" hidden>
+    <div class="cmd-dialog" role="dialog" aria-modal="true" aria-label="全局快捷指令面板">
+      <div class="cmd-search-bar">
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="7" cy="7" r="4.8"/><path d="m10.8 10.8 3.5 3.5" stroke-linecap="round"/></svg>
+        <input id="cmd-input" type="search" autocomplete="off" placeholder="输入工作台、运维动作或色系名称（如：发邮件、卡池、樱花粉、深色）…">
+        <button id="cmd-close" type="button" class="ghost-btn xs">Esc</button>
+      </div>
+      <div id="cmd-list" class="cmd-list" role="listbox"></div>
+      <div class="cmd-foot">
+        <span><kbd>↑</kbd> <kbd>↓</kbd> 移动光标</span>
+        <span><kbd>Enter</kbd> 立即跳转或执行</span>
+        <span><kbd>Esc</kbd> 关闭面板</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" role="status" aria-live="polite" class="toast" data-tone="info" hidden>
+    <span class="toast-dot" aria-hidden="true"></span>
+    <span id="status" class="toast-text"></span>
+    <button id="toast-close" type="button" class="toast-x" aria-label="关闭提示">×</button>
   </div>
 </main>
 </body>

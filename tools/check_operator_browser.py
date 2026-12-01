@@ -123,11 +123,22 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
 
         from admin_console_browser_checks import verify, verify_password_reset, verify_directory, verify_record_workflows
 
+        def _call_op(method, name, data=None):
+            for delay in (0, 0.12, 0.3, 0.6):
+                if delay:
+                    time.sleep(delay)
+                code, body = request(owner, method, "/admin/v1/operations/" + name, token, data)
+                if body.get("ok"):
+                    return body["result"]
+                if body.get("error", {}).get("code") != "state_busy":
+                    raise RuntimeError(f"{name} failed ({code}): {body}")
+            raise RuntimeError(f"{name} busy after retries: {body}")
+
         def get(name):
-            return request(owner, "GET", "/admin/v1/operations/" + name, token)[1]["result"]
+            return _call_op("GET", name)
 
         def post(name, data):
-            return request(owner, "POST", "/admin/v1/operations/" + name, token, data)[1]["result"]
+            return _call_op("POST", name, data)
 
         verify(js, until, get, post)
         verify_password_reset(js, until, lambda name, body: request(profile, "POST", "/local/v1/accounts/" + name, data=body))
