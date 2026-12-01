@@ -720,6 +720,8 @@ class LocalGameService:
             self.campfires = Campfires(self._broadcast_scene)
             from private_inventory import initialize as setup_inventory
             setup_inventory()
+            from private_weapon_stats import migrate as migrate_weapon_rolls
+            migrate_weapon_rolls(db.conn)
             from private_field_gathering import setup as setup_gathering
             setup_gathering()
             from private_mp_teams import initialize as setup_mp_teams

@@ -1,5 +1,6 @@
 """National MoonStone node requirements, private inventories and per-player rewards."""
 from collections import Counter
+from hashlib import blake2s
 
 from network.msg_id import MsgId
 from network.packet_handler import PacketHandler, packet_handler
@@ -12,6 +13,7 @@ from utils import db
 
 TREE_UNLOCK = 100000008
 STARTER_QUEST = 100031
+_seal_funding = None
 
 
 def _area(page):
@@ -21,6 +23,35 @@ def _area(page):
 def _boxes(area):
     group = res.index("MoonStone", "stone_unlock_data")[area["unlock_i_d"]]
     return {node["box_i_d"]: node for node in group["stone_unlock_data_group_info"] if node.get("item_count")}
+
+
+def fund_seals(player):
+    """Give each role the currency needed for the remaining authored tree nodes."""
+    global _seal_funding
+    areas = res.index("MoonStone", "stone_area_data", "scene_i_d")
+    if _seal_funding is None or _seal_funding[0] is not areas:
+        prices = tuple(sorted((page, box, node["item_i_d"], node["item_count"])
+                              for page, area in areas.items() for box, node in _boxes(area).items()
+                              if box in NODE_REWARDS.get(page, ())))
+        revision = blake2s(repr(prices).encode("ascii"), digest_size=16).hexdigest()
+        _seal_funding = areas, prices, revision
+    _, prices, revision = _seal_funding
+    if not _mark(player, "badge_seal_funding", revision):
+        return
+    unlocked = db.get_ability_tree(player)
+    active = {page: set(nodes) for page, nodes in unlocked.items() if isinstance(nodes, (tuple, list, set))}
+    costs = Counter()
+    for page, box, item, amount in prices:
+        if box not in active.get(page, ()):
+            costs[item] += amount
+    missing = {}
+    for item, amount in costs.items():
+        value = shop.balance(player, item)
+        before = value.main_item.base_item.num if value else 0
+        if before < amount:
+            missing[item] = amount - before
+    if missing:
+        shop.award(player, missing, pb.ShopBuyRsp(), pb.PackNotice())
 
 
 def _owned(player, item):

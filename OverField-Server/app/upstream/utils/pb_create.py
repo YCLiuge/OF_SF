@@ -238,48 +238,11 @@ def make_item(item_id, num=1, player_id=0, item_detail=None, is_all=False, *, eq
                         weapon = tmp.weapon
                         weapon.weapon_id = weapon_i["item_i_d"]
                         weapon.instance_id = db.get_instance_id(player_id)
-                        prop = res.index("Weapon", "weapon_property").get(weapon_i["weapon_property_i_d"])
-                        group_s = {}
-                        if prop:
-                            weapon.property_index = _property_group(prop["weapon_property_group_info"], equipment_level)
-                            group_s = prop["weapon_property_group_info"][
-                                weapon.property_index - 1
-                            ]
-                        if group_s.get("min_attack"):
-                            weapon.attack = int(
-                                random.uniform(
-                                    group_s["min_attack"], group_s["max_attack"]
-                                )
-                            )
-                            weapon.damage_balance = int(
-                                random.uniform(
-                                    group_s["min_damage_balance"],
-                                    group_s["max_damage_balance"],
-                                )
-                                * 100
-                            )
-                            weapon.critical_ratio = int(
-                                random.uniform(
-                                    group_s["min_critical_ratio"],
-                                    group_s["max_critical_ratio"],
-                                )
-                                * 100
-                            )
-                            weapon.level = equipment_level if equipment_level is not None else random.randint(
-                                group_s["min_level"], group_s["max_level"]
-                            )
-                            weapon.star = 1
-                        else:
-                            # 无属性的,鱼竿,载具等
+                        from private_weapon_stats import roll as roll_weapon
+                        group_s = roll_weapon(weapon, weapon_i, equipment_level)
+                        if not group_s.get("min_attack"):
                             tmp.is_new = True
                             item_detail.pack_type = 0
-                            weapon.attack = 1
-                            weapon.damage_balance = 1
-                            weapon.critical_ratio = 1
-                            weapon.level = 1
-                            weapon.star = 1
-                            weapon.durability = weapon_i["durability"] if weapon_i.get("new_weapon_type")==18 else 100
-                            weapon.property_index = 1
                         if is_all:
                             r.append(item_detail)
                             item_detail = ItemDetail()
@@ -546,48 +509,13 @@ def make_treasure_box_item(
     armor_num = num - wp_num
     items = []
     eligible = set(res["ReleasedEquipment"]["equipment_ids"])
-    weapons = [r for r in res["Weapon"]["weapon"]["datas"] if r.get("item_i_d") in eligible]
+    weapons = [r for r in res["Weapon"]["weapon"]["datas"] if r.get("item_i_d") in eligible and r["i_d"] == r["item_i_d"]]
     armors = [r for r in res["Armor"]["armor"]["datas"] if r.get("item_i_d") in eligible]
-    while wp_num > 0 and weapons:
-        weapon_i = random.choice(weapons)
-        item_detail = ItemDetail()
-        item_detail.pack_type = ItemDetail.PackType.PackType_TempStorageArea
-        tmp = item_detail.main_item
-        if not weapon_i.get("item_i_d"):
-            continue
-        tmp.item_id = weapon_i["item_i_d"]
-        tmp.item_tag = EBagItemTag.EBagItemTag_Weapon
-        weapon = tmp.weapon
-        weapon.weapon_id = weapon_i["item_i_d"]
-        weapon.instance_id = db.get_instance_id(player_id)
-        for prop in res["Weapon"]["weapon_property"]["datas"]:
-            if weapon_i["weapon_property_i_d"] == prop["i_d"]:
-                weapon.property_index = random.randint(
-                    1, len(prop["weapon_property_group_info"])
-                )
-                group_s = prop["weapon_property_group_info"][weapon.property_index - 1]
-                if not group_s.get("min_attack"):
-                    continue
-                weapon.attack = int(
-                    random.uniform(group_s["min_attack"], group_s["max_attack"])
-                )
-                weapon.damage_balance = int(
-                    random.uniform(
-                        group_s["min_damage_balance"], group_s["max_damage_balance"]
-                    )
-                )
-                weapon.critical_ratio = int(
-                    random.uniform(
-                        group_s["min_critical_ratio"], group_s["max_critical_ratio"]
-                    )
-                )
-                weapon.level = random.randint(
-                    group_s["min_level"], group_s["max_level"]
-                )
-                weapon.star = 1
-                items.append(item_detail)
-                wp_num -= 1
-                break
+    if weapons:
+        for _ in range(wp_num):
+            item_detail = make_item(random.choice(weapons)["item_i_d"], player_id=player_id)
+            item_detail.pack_type = ItemDetail.PackType.PackType_TempStorageArea
+            items.append(item_detail)
     while armor_num > 0 and armors:
         armor_i = random.choice(armors)
         item_detail = ItemDetail()

@@ -96,7 +96,9 @@ class Handler(PacketHandler):
         )
         configured = [row["i_d"] for row in res["PlayerUnlock"]["player_unlock"]["datas"]]
         unlocks = list(dict.fromkeys([*(infos[1] or ()), *configured]))
-        from private_badge_tree import TREE_UNLOCK, earned_tree_access
+        from private_badge_tree import TREE_UNLOCK, earned_tree_access, fund_seals
+        if not session.logged_in:
+            fund_seals(player_id)
         if TREE_UNLOCK in unlocks and not earned_tree_access(player_id):
             unlocks.remove(TREE_UNLOCK)
         if unlocks != infos[1]:

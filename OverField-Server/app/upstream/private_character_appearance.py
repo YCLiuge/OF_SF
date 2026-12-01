@@ -1,4 +1,4 @@
-"""Validate the native ten-slot character appearance snapshot against this player's inventory."""
+"""Apply native appearance selections and validate owned equipment."""
 from network.msg_id import MsgId
 from private_appearance import owned
 from utils.res_loader import res
@@ -55,7 +55,14 @@ def update(session,req,rsp):
         if not valid_tool(player,key,kind):
             return pb.StatusCode_BAD_REQ
     rsp.char_id=req.char_id
-    rsp.appearance.CopyFrom(value)
+    # The retail fashion panel sends only the selected slot. Complete snapshots
+    # (including an explicit empty appearance) remain valid for existing callers.
+    if len(value.ListFields()) == 1:
+        rsp.appearance.CopyFrom(current)
+        rsp.appearance.MergeFrom(value)
+    else:
+        rsp.appearance.CopyFrom(value)
+    value = rsp.appearance
     if value==current:
         return pb.StatusCode_OK
     db.conn.executemany("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,'appearance_starter',?)",

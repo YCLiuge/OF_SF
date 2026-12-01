@@ -46,6 +46,29 @@ def run(root, resources):
                 return pb.ItemDetail.FromString(db.get_item_detail(pid, i)).main_item.base_item.num
             with host.lock, db.conn:
                 weapon, armor, other = equipment("weapon"), equipment("armor"), equipment("weapon")
+                retail = make_item(1302503, 1, pid, equipment_level=100)
+                released = retail.main_item.weapon
+                assert released.level == 100 and released.property_index == 11
+                assert all(0 <= n <= 100 for n in (released.attack, released.damage_balance, released.critical_ratio))
+                assert len(released.random_property) == 3
+                assert all(p.property_type in (1, 3, 6, 7, 8) and 0 <= p.value <= 100 for p in released.random_property)
+                assert make_item(1006006, 1, pid).main_item.weapon.durability == 1500
+                db.set_item_detail(pid, retail.SerializeToString(), instance_id=released.instance_id)
+
+                # Emulate an upgraded save whose original server wrote its three base values directly.
+                old = make_item(1302503, 1, pid, equipment_level=100)
+                legacy = old.main_item.weapon
+                legacy.attack, legacy.damage_balance, legacy.critical_ratio = 4970, 50, 1
+                legacy.property_index = 0
+                legacy.strength_level, legacy.star, legacy.is_lock = 3, 2, True
+                legacy.ClearField("random_property")
+                db.set_item_detail(pid, old.SerializeToString(), instance_id=legacy.instance_id)
+                db.conn.execute("INSERT INTO private_temp_pack VALUES(?,1,?)", (pid, old.SerializeToString()))
+                db.conn.execute("INSERT INTO realm_ground_items VALUES(?,1,1,899,?)",
+                                (pid, pb.DropItem(index=899, items=[old]).SerializeToString()))
+                db.conn.execute("INSERT INTO private_boxes(player_id,zone,dynamic,idx,template,data) VALUES(?,1,1,899,1,?)",
+                                (pid, pb.TreasureBoxData(index=899, rewards=[old]).SerializeToString()))
+                db.conn.execute("DELETE FROM realm_weapon_migrations")
                 stone = make_item(20001, 1, pid)
                 db.set_item_detail(pid, stone.SerializeToString(), item_id=20001)
                 for i in (101, 205, 250, 270):
@@ -100,9 +123,31 @@ def run(root, resources):
         assert load(pid, armor, "armor").main_item.armor.is_lock
         assert load(pid, armor, "armor").main_item.armor.strength_level == 1
         assert not load(pid, weapon, "weapon")
+        fixed = load(pid, legacy.instance_id, "weapon").main_item.weapon
+        assert (fixed.attack, fixed.damage_balance, fixed.critical_ratio) == (50, 50, 50)
+        assert fixed.strength_level == 3 and fixed.star == 2 and fixed.is_lock
+        assert fixed.level == 100 and fixed.property_index == 11 and len(fixed.random_property) == 3
+        other_copies = (
+            ("SELECT detail FROM private_temp_pack WHERE player_id=? AND slot=1", pb.ItemDetail, None),
+            ("SELECT items FROM realm_ground_items WHERE player=? AND idx=899", pb.DropItem, "items"),
+            ("SELECT data FROM private_boxes WHERE player_id=? AND idx=899", pb.TreasureBoxData, "rewards"),
+        )
+        for sql, message, field in other_copies:
+            record = message.FromString(db.conn.execute(sql, (pid,)).fetchone()[0])
+            item = getattr(record, field)[0] if field else record
+            assert item.main_item.weapon == fixed
+        assert load(pid, released.instance_id, "weapon").main_item.weapon == released
+        sock, _, _ = login(host.port, identity.issue_ticket(*one))
+        with sock:
+            join(sock)
+            received = call(sock,"GetWeapon",41).weapons
+            assert next(item for item in received if item.instance_id == fixed.instance_id) == fixed
+        from private_weapon_stats import migrate
+        migrate(db.conn)
+        assert load(pid, fixed.instance_id, "weapon").main_item.weapon == fixed
     finally:
         host.stop()
-    print("PASS native lock, weapon/armor strength, material debit, inscription move/remove, protected disassembly, player isolation, retries and restart.")
+    print("PASS native weapon ranges and affixes, repeatable migration of stored gear, strengthening, inscriptions, disassembly and player isolation.")
 
 
 if __name__ == "__main__":

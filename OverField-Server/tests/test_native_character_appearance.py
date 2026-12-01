@@ -87,7 +87,15 @@ def run(root,resources):
             reply,frames=apply(owner,cleared)
             assert reply.appearance==cleared and private(frames)==[cleared]
             assert apply(owner,old)[0].appearance==old
-            assert apply(owner,expected)[0].status==pb.StatusCode_OK
+            # The stock fashion UI sends just the selected field each time.
+            resulting = pb.CharacterAppearance()
+            resulting.CopyFrom(old)
+            for field, key in (("umbrella_id",4000), *gear.items(), ("badge",5001)):
+                resulting.MergeFrom(pb.CharacterAppearance(**{field:key}))
+                response, frames = apply(owner,pb.CharacterAppearance(**{field:key}))
+                assert response.status==pb.StatusCode_OK and response.appearance==resulting
+                assert private(frames)==[resulting]
+            assert resulting==expected
             ask(peer,"GetWeapon")
             assert apply(owner,pb.CharacterAppearance(badge=5001),bench)[0].status==pb.StatusCode_OK
             packets=ask(peer,"GetWeapon")[1]
@@ -105,9 +113,11 @@ def run(root,resources):
     try:
         s,_,pid=login(server.port,roles.issue_ticket(*profiles[0]))
         with s:
-            _,scene=join_after_intro(s)
+            main,scene=join_after_intro(s)
             own=next(p for p in scene.data.players if p.player_id==public_uid(pid))
             assert own.team.char1.character_appearance==expected
+            assert next(c for c in main.characters if c.character_id==hero).character_appearance==expected
+            assert next(c for c in main.characters if c.character_id==bench).character_appearance.umbrella_id==STARTER["umbrella_id"]
             assert ask(s,"UpdateTeam",char1=bench)[0].status==pb.StatusCode_OK
             with server.lock: assert db.get_players_info(pid,"team_leader_badge")[0]==5001
     finally:

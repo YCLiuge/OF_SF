@@ -59,6 +59,9 @@ def run(state, resources):
         b,bid = connect(1)
         with a,b:
             pages = {1, 2, 3, 4, 5, 1001, 1002, 1003}
+            seals = {301:56, 302:52, 303:56, 304:55, 305:57, 351:39, 352:35, 353:10}
+            for player in (pid, bid):
+                assert {item:amount(player,item) for item in seals} == seals
             assert amount(pid, 100000008) == 0  # The tutorial can still give its one-time reward.
             for scene in (1, 2, 3, 4, 5, 1):
                 assert call(a, "ChangeSceneChannel", scene_id=scene).status == pb.StatusCode_OK
@@ -73,7 +76,6 @@ def run(state, resources):
                 q=pb.Quest()
                 make_Quest(pid,100031,q)
                 db.set_quest(pid,100031,q.SerializeToString())
-                fund(pid,301,5)
             assert call(a,"ChangeSceneChannel",scene_id=9999).status == pb.StatusCode_OK
             assert starter(a).status == pb.StatusCode_BAD_REQ
             move=pb.PlayerSceneRecordReq()
@@ -82,10 +84,10 @@ def run(state, resources):
             a.sendall(encode(MsgId.PlayerSceneRecordReq,move.SerializeToString(),56))
             next_msg(a,MsgId.PlayerSceneSyncDataNotice,pb.PlayerSceneSyncDataNotice)
             assert starter(a,pb.NpcTalkReq.NpcTalkType_Mechanism).status == pb.StatusCode_BAD_REQ
-            assert starter(a).status == pb.StatusCode_OK and amount(pid,301)==6
+            assert starter(a).status == pb.StatusCode_OK and amount(pid,301)==57
             gained = next_msg(a, MsgId.PlayerUnlockFunctionNotice, pb.PlayerUnlockFunctionNotice)
             assert list(gained.unlock_functions) == [100000008] and amount(pid,100000008) == 1
-            assert starter(a).status == pb.StatusCode_OK and amount(pid,301)==6
+            assert starter(a).status == pb.StatusCode_OK and amount(pid,301)==57
             assert activate(a,1,2).status == pb.StatusCode_ABILITY_BADGE_ACTIVE_PRE_CONDITION_NOT_FINISH
             assert activate(a,1,1).status == pb.StatusCode_ABILITY_BADGE_ACTIVE_PRE_CONDITION_NOT_FINISH
             assert activate(a,1,3).status == pb.StatusCode_CFG_NOT_FOUND  # Decorative grid cell.
@@ -94,7 +96,7 @@ def run(state, resources):
             node=activate(a,1,31)
             assert node.status==pb.StatusCode_OK and [i.main_item.item_id for i in node.items]==[101000000]
             left=amount(pid,301)
-            assert left==5 and not activate(a,1,31).items and amount(pid,301)==left
+            assert left==56 and not activate(a,1,31).items and amount(pid,301)==left
             assert activate(a,1,1).status==pb.StatusCode_OK
             assert claim(a,[50101010]).status==pb.StatusCode_ABILITY_BADGE_ACHIEVE_NOT_COMPLETE
             assert claim(a,[0]).status==pb.StatusCode_CFG_NOT_FOUND
@@ -111,7 +113,6 @@ def run(state, resources):
             assert len(areas)==8 and sum(len(v) for v in NODE_REWARDS.values())==198
             with game.lock,db.conn:
                 db.set_players_info(pid,"level",10)
-                for row in areas.values():fund(pid,row["item_i_d"],75)
             for page,area in areas.items():
                 valid=set(NODE_REWARDS[page])
                 boxes=_table("MoonStone","stone_unlock_data")[area["unlock_i_d"]]["stone_unlock_data_group_info"]
@@ -132,6 +133,7 @@ def run(state, resources):
                 assert state.ability_badge_pages[0].is_reward and set(state.ability_badge_pages[0].active_box_ids)==valid
             assert amount(pid,120000004)>0
             assert {info.ability_id for info in call(a,"PlayerAbilityList").ability_list}==set(ABILITY_BY_ITEM.values())
+            assert {item:amount(pid,item) for item in seals} == {item:(2 if item==301 else 0) for item in seals}
             assert not call(b,"PlayerAbilityList").ability_list and not call(b,"AbilityBadgeList",scene_id=1).ability_badge_pages[0].is_reward
             # Historical saves may hold a token before the associated ability row exists.
             items = list(ABILITY_BY_ITEM)[:3]
@@ -166,6 +168,7 @@ def run(state, resources):
             assert 50101010 in view.ability_badge_reward_achieve_ids and len(call(a,"PlayerAbilityList").ability_list)==75
             assert claim(a,[50101010]).status==pb.StatusCode_ABILITY_BADGE_ACHIEVE_REWARDED
             assert activate(a,1,31).status==pb.StatusCode_OK
+            assert amount(pid,301) == 2 and amount(pid,302) == 0
         # Previously all functions were written to every player, even before the first map.
         with game.lock, db.conn:
             db.set_players_info(bid, "unlock_functions", [100000008, 915])
@@ -175,9 +178,13 @@ def run(state, resources):
         # A restored, valid node alone is sufficient evidence for a historical partial save.
         with game.lock, db.conn:
             db.set_ability_tree(bid, 1, [31])
+            fund(bid,301,4)
+            fund(bid,302,99)
+            db.conn.execute("DELETE FROM claimed_rewards WHERE player_id=? AND system='badge_seal_funding'", (bid,))
         b,_=connect(1, earned=True)
         with b:
             assert list(call(b,"AbilityBadgeList",scene_id=1).ability_badge_pages[0].active_box_ids) == [31]
+            assert amount(bid,301) == 55 and amount(bid,302) == 99
         with game.lock, db.conn:
             db.set_ability_tree(bid, 1, [])
             q = pb.Quest(quest_id=100031, status=pb.QuestStatus_Finish)
