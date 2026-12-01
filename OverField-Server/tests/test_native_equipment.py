@@ -68,6 +68,7 @@ def run(root, resources):
                                 (pid, pb.DropItem(index=899, items=[old]).SerializeToString()))
                 db.conn.execute("INSERT INTO private_boxes(player_id,zone,dynamic,idx,template,data) VALUES(?,1,1,899,1,?)",
                                 (pid, pb.TreasureBoxData(index=899, rewards=[old]).SerializeToString()))
+                db.conn.execute("INSERT INTO private_boxes(player_id,zone,dynamic,idx,template) VALUES(?,1,1,898,1)", (pid,))
                 db.conn.execute("DELETE FROM realm_weapon_migrations")
                 stone = make_item(20001, 1, pid)
                 db.set_item_detail(pid, stone.SerializeToString(), item_id=20001)
@@ -136,6 +137,7 @@ def run(root, resources):
             record = message.FromString(db.conn.execute(sql, (pid,)).fetchone()[0])
             item = getattr(record, field)[0] if field else record
             assert item.main_item.weapon == fixed
+        assert db.conn.execute("SELECT data FROM private_boxes WHERE player_id=? AND idx=898", (pid,)).fetchone() == (None,)
         assert load(pid, released.instance_id, "weapon").main_item.weapon == released
         sock, _, _ = login(host.port, identity.issue_ticket(*one))
         with sock:

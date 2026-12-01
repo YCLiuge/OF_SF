@@ -113,7 +113,7 @@ def migrate(conn):
             arguments = ",".join("?" for _ in keys)
             cursor = (0,) * len(keys)
             while rows := conn.execute(f"SELECT {order},{column} FROM {table} WHERE ({order}) > ({arguments}) "
-                                       f"ORDER BY {order} LIMIT 256", cursor).fetchall():
+                                       f"AND typeof({column}) = 'blob' ORDER BY {order} LIMIT 256", cursor).fetchall():
                 cursor = rows[-1][:-1]
                 pending = []
                 for *identity, blob in rows:
