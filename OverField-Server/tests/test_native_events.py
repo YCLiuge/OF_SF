@@ -18,14 +18,14 @@ NOTICES = {getattr(MsgId, name): getattr(pb, name) for name in (
     "AchieveNotice", "ActivityChangeNotice", "ActivityRegularDataNotice", "ActivitySignInDataNotice", "ActivityQuestDataNotice")}
 
 
-def rpc(sock, name, packet, **fields):
+def rpc(sock, name, packet, *, notices=NOTICES, **fields):
     req = getattr(pb, name + "Req")(**fields)
     sock.sendall(encode(getattr(MsgId, name + "Req"), req.SerializeToString(), packet))
     info = []
     for _ in range(200):
         head, body = receive(sock)
-        if head.msg_id in NOTICES:
-            info.append(NOTICES[head.msg_id].FromString(body))
+        if head.msg_id in notices:
+            info.append(notices[head.msg_id].FromString(body))
         elif head.msg_id == getattr(MsgId, name + "Rsp") and head.packet_id == packet:
             return getattr(pb, name + "Rsp").FromString(body), info
     raise AssertionError(name)
@@ -85,8 +85,10 @@ def run(root, resources):
         with service.lock:
             return {item: (balance(pid, item) or pb.ItemDetail()).main_item.base_item.num for item in items}
 
+    claim_notices = {**NOTICES, MsgId.PackNotice: pb.PackNotice}
+
     def claim(sock, seq, goal=GOAL, pool=1):
-        return rpc(sock, "ActivityRegularReward", seq, activity_id=DAILY, param=goal, pool_type=pool)
+        return rpc(sock, "ActivityRegularReward", seq, notices=claim_notices, activity_id=DAILY, param=goal, pool_type=pool)
 
     def apply(*entries):
         config = {"events": [{"id": aid, "enabled": enabled, "opens_at": opens, "closes_at": closes}
@@ -117,7 +119,12 @@ def run(root, resources):
                 assert {d.main_item.item_id: d.main_item.base_item.num for d in reply.rewards} == expected
                 assert dessert(notice)[0].is_reward and values(peer, expected) == neighbor
                 assert values(pid, expected) == {k: before[k] + num for k, num in expected.items()}
-                assert claim(first, 12)[0].status == pb.StatusCode_REPEAT_GET_REWARD
+                for packet in (12, 13):
+                    retry, notices = claim(first, packet)
+                    assert retry.status == pb.StatusCode_OK and retry.param == GOAL and retry.pool_type == 1
+                    assert not retry.rewards and dessert(notices)[0].is_reward
+                    assert not any(isinstance(m, pb.PackNotice) for m in notices)
+                assert values(pid, expected) == {k: before[k] + num for k, num in expected.items()}
                 state = values(pid, (10, 11, 170, 180))
                 for potion, currency, amount in ((170, 11, 50), (180, 10, 30)):
                     result, _ = rpc(first, "ItemUse", potion, item_id=potion, num=2)
@@ -144,9 +151,13 @@ def run(root, resources):
             service.stop()
         service.start()
         try:
-            first, _, snapshot = connect(0)
+            first, pid, snapshot = connect(0)
             with first:
-                assert dessert(snapshot)[0].is_reward and claim(first, 35)[0].status == pb.StatusCode_REPEAT_GET_REWARD
+                before = values(pid, expected)
+                retry, notices = claim(first, 35)
+                assert dessert(snapshot)[0].is_reward and dessert(notices)[0].is_reward
+                assert retry.status == pb.StatusCode_OK and not retry.rewards
+                assert values(pid, expected) == before
                 try:
                     apply((260730104, True, "2025-01-01 00:00:00", None))
                 except ValueError:

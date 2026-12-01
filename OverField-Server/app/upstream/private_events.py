@@ -205,7 +205,7 @@ def claim(session, req, rsp):
     if req.activity_id != DAILY:
         return pb.StatusCode_FAIL
     instant = shop.now()
-    activity = current(res.index("Activity", "activity")[DAILY], instant, settings())
+    activity = current(res.index("Activity", "activity")[DAILY], instant, settings(instant))
     if activity is None:
         return pb.StatusCode_Activity_Close
     goal = next((row for row in _goals() if row["achieve_i_d"] == req.param), None)
@@ -216,9 +216,12 @@ def claim(session, req, rsp):
     day = _day(instant)
     rsp.param, rsp.pool_type = req.param, req.pool_type
     status = _reward(session, "daily_dessert", _claim_key(day, req.param), amounts, rsp)
-    if status == pb.StatusCode_OK:
-        _notice_daily(session, day, activity)
-    return status
+    if status not in (pb.StatusCode_OK, pb.StatusCode_REPEAT_GET_REWARD):
+        return status
+    # A retry may follow a lost reply or a stale activity page. The existing
+    # receipt guarantees the rewards were granted, so refresh the claimed state.
+    _notice_daily(session, day, activity)
+    return pb.StatusCode_OK
 
 
 def use_potion(session, req, rsp):
