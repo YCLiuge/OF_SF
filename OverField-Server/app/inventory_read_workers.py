@@ -168,8 +168,8 @@ class InventoryReadWorkers:
         from utils import inventory_index
 
         count = int(os.environ.get("OF_INVENTORY_READ_WORKERS", "0"))
-        if not 0 <= count <= 4:
-            raise ValueError("OF_INVENTORY_READ_WORKERS must be in 0..4")
+        if not 0 <= count <= 16:
+            raise ValueError("OF_INVENTORY_READ_WORKERS must be in 0..16")
         try:
             enabled = count and conn.execute("PRAGMA main.journal_mode").fetchone()[0] == "wal"
             if conn is not None:
@@ -213,9 +213,13 @@ def _serve(path):
     from utils import inventory_index
 
     replies = (pb.GetWeaponRsp, pb.GetArmorRsp, pb.GetPosterRsp, pb.GetPetRsp)
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0, isolation_level=None)) as reader:
+    mmap_mib = int(os.environ.get("OF_GAME_DB_MMAP_MIB", "0"))
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0,
+                                 isolation_level=None, cached_statements=256)) as reader:
         if reader.execute("PRAGMA main.journal_mode").fetchone() != ("wal",):
             return
+        if mmap_mib > 0:
+            reader.execute(f"PRAGMA main.mmap_size = {mmap_mib * 1048576}")
         output = sys.stdout.buffer
         output.write(b"R")
         output.flush()

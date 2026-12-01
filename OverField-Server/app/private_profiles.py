@@ -41,6 +41,10 @@ class ProfileHandler(BaseHTTPRequestHandler):
 
     def setup(self):
         self.request.settimeout(7)
+        try:
+            self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
         if self.server.tls_context is not None:
             self.request = self.server.tls_context.wrap_socket(self.request, server_side=True)
         super().setup()
@@ -230,6 +234,8 @@ def create_profile_server(identity, *, bind_host="127.0.0.1", port=18881,
     hosts.update(("localhost", "127.0.0.1", "::1"))
     class Server(ThreadingHTTPServer):
         address_family = socket.AF_INET6 if bind.version == 6 else socket.AF_INET
+        daemon_threads = True
+        request_queue_size = 512
     service = Server((bind.compressed, port), ProfileHandler)
     service.identity = identity
     service.content_catalog = of_contracts.ContentCatalog(identity.path.parent)

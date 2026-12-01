@@ -101,11 +101,23 @@ def init():
             raise ValueError("OF_GAME_DB_CACHE_KIB must be an integer between 1 and 2147483647 KiB") from None
         if not 1 <= cache_kib <= 2147483647:
             raise ValueError("OF_GAME_DB_CACHE_KIB must be an integer between 1 and 2147483647 KiB")
-        conn = sqlite3.connect(Config.DB_PATH, check_same_thread=False)
+        sync_mode = os.environ.get("OF_GAME_DB_SYNCHRONOUS", "FULL").upper()
+        if sync_mode not in ("FULL", "NORMAL"):
+            raise ValueError("OF_GAME_DB_SYNCHRONOUS must be FULL or NORMAL")
+        mmap_mib = int(os.environ.get("OF_GAME_DB_MMAP_MIB", "0"))
+        if not 0 <= mmap_mib <= 4096:
+            raise ValueError("OF_GAME_DB_MMAP_MIB must be in 0..4096")
+        autockpt = int(os.environ.get("OF_GAME_WAL_AUTOCHECKPOINT", "1000"))
+        if not 100 <= autockpt <= 65536:
+            raise ValueError("OF_GAME_WAL_AUTOCHECKPOINT must be in 100..65536")
+        conn = sqlite3.connect(Config.DB_PATH, check_same_thread=False, cached_statements=512)
         conn.execute("PRAGMA journal_mode = WAL;")
-        # A successful gameplay receipt acknowledges a durable commit on this file.
-        conn.execute("PRAGMA synchronous = FULL;")
+        conn.execute(f"PRAGMA synchronous = {sync_mode};")
         conn.execute(f"PRAGMA main.cache_size = -{cache_kib}")
+        if mmap_mib:
+            conn.execute(f"PRAGMA main.mmap_size = {mmap_mib * 1048576}")
+        if autockpt != 1000:
+            conn.execute(f"PRAGMA wal_autocheckpoint = {autockpt}")
         conn.commit()
 
     db = db_warp(conn)

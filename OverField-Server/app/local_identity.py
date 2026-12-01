@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from hashlib import sha256
 import hmac
+import os
 from pathlib import Path
 import re
 import secrets
@@ -68,6 +69,11 @@ class LocalIdentity:
         self.path = Path(database).resolve()
         self.ticket_ttl = ticket_ttl
         self._clock = clock
+        self._has_native_resume = None
+        sync_mode = os.environ.get("OF_IDENTITY_SYNCHRONOUS", "FULL").upper()
+        if sync_mode not in ("FULL", "NORMAL"):
+            raise ValueError("OF_IDENTITY_SYNCHRONOUS must be FULL or NORMAL")
+        self._sync_pragma = f"PRAGMA synchronous={sync_mode}"
         with self._write() as db:
             appid, = db.execute("PRAGMA application_id").fetchone()
             version, = db.execute("PRAGMA user_version").fetchone()
@@ -106,10 +112,10 @@ class LocalIdentity:
 
     @contextmanager
     def _write(self):
-        db = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        db = sqlite3.connect(self.path, timeout=10, isolation_level=None, cached_statements=128)
         try:
             db.execute("PRAGMA foreign_keys=ON")
-            db.execute("PRAGMA synchronous=FULL")
+            db.execute(self._sync_pragma)
             db.execute("BEGIN IMMEDIATE")
             with db:
                 yield db
@@ -188,9 +194,14 @@ class LocalIdentity:
             # A native grant has its own rotating resume ticket. An ordinary
             # single-use ticket has no logout or reconnect state to persist.
             resume = None
-            if track_resume and db.execute("SELECT 1 FROM sqlite_schema WHERE name='realm_native_resume'").fetchone():
-                if db.execute("SELECT 1 FROM realm_native_resume WHERE slot=? AND game_digest=?",
-                              (row[0], digest)).fetchone():
+            if track_resume:
+                has_resume = self._has_native_resume
+                if has_resume is None:
+                    has_resume = bool(db.execute("SELECT 1 FROM sqlite_schema WHERE name='realm_native_resume'").fetchone())
+                    if has_resume:
+                        self._has_native_resume = True
+                if has_resume and db.execute("SELECT 1 FROM realm_native_resume WHERE slot=? AND game_digest=?",
+                                             (row[0], digest)).fetchone():
                     resume = digest
         return row[0], resume
 

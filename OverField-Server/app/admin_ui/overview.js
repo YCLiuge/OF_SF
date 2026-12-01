@@ -183,7 +183,9 @@ export async function renderOverview(host, ctx) {
       h('span', 'rt-sep'),
       h('span', 'rt-item', h('span', null, '账号注册'), h('span', rt.registration === 'open' ? 'tag ok' : 'tag', rt.registration === 'open' ? '开放' : '关闭')),
       h('span', 'rt-item mono', h('span', null, '端口'), `HTTP :${rt.http_port || 18881} · TCP :${rt.game_port || 11033}`),
-      h('span', 'rt-item mono', h('span', null, '读进程 / 发送'), `W=${rt.read_workers ?? 0} · ${rt.send_mode || 'shared'}`),
+      h('span', 'rt-item mono', h('span', null, '并发管线'),
+        `读W=${rt.read_workers ?? 0}/R=${rt.wal_readers ?? 4} · 发送 ${rt.send_mode || 'shared'}${rt.send_shards ? '×' + rt.send_shards : ''}`),
+      rt.db_cache_mib && h('span', 'rt-item mono', h('span', null, '缓存/同步'), `${rt.db_cache_mib}MiB · ${rt.db_sync || 'FULL'}`),
       rt.python && h('span', 'rt-item mono', h('span', null, '引擎'), `Py ${rt.python} · SQLite ${rt.sqlite}`)
     ),
     h('div', 'cap-bar-wrap',

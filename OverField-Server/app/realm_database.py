@@ -1,6 +1,7 @@
 """Open the authoritative game database and initialize the shared private-realm tables."""
 from collections import deque
 from contextlib import contextmanager
+import os
 import sqlite3
 
 from config import Config
@@ -13,10 +14,17 @@ class WalReaders:
         self._idle = deque()
         if Config.IN_MEMORY or db.conn.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
             return
-        for _ in range(4):
+        count = int(os.environ.get("OF_GAME_WAL_READERS", "4"))
+        if not 1 <= count <= 64:
+            raise ValueError("OF_GAME_WAL_READERS must be in 1..64")
+        mmap_mib = int(os.environ.get("OF_GAME_DB_MMAP_MIB", "0"))
+        for _ in range(count):
             try:
                 reader = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0,
-                                         isolation_level=None, check_same_thread=False)
+                                         isolation_level=None, check_same_thread=False,
+                                         cached_statements=256)
+                if mmap_mib > 0:
+                    reader.execute(f"PRAGMA main.mmap_size = {mmap_mib * 1048576}")
             except sqlite3.Error:
                 break
             self._idle.append(reader)

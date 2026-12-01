@@ -326,7 +326,11 @@ def collect_telemetry(state: Path, realm_status: dict, capacity: dict) -> dict:
             "game_port": int(os.environ.get("OF_GAME_PORT", "11033")),
             "admin_port": int(os.environ.get("OF_ADMIN_PORT", "0") or 0),
             "read_workers": int(os.environ.get("OF_INVENTORY_READ_WORKERS", "0") or 0),
+            "wal_readers": int(os.environ.get("OF_GAME_WAL_READERS", "4") or 4),
             "send_mode": os.environ.get("OF_GAME_SEND_MODE", "shared"),
+            "send_shards": int(os.environ.get("OF_GAME_SEND_SHARDS") or min(4, max(1, (os.cpu_count() or 2) // 2))),
+            "db_sync": os.environ.get("OF_GAME_DB_SYNCHRONOUS", "FULL").upper(),
+            "db_cache_mib": round(int(os.environ.get("OF_GAME_DB_CACHE_KIB", "32768") or 32768) / 1024),
         },
         "storage": {
             "game_bytes": game_bytes,

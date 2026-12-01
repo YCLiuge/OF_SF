@@ -7,7 +7,7 @@ _action: List = []
 _scene_action: Dict[int, Dict[int, List]] = defaultdict(lambda: defaultdict(list))
 _chat_msg: List = []
 _sessions_by_player: Dict[int, Any] = {}
-_rec_list: List = []
+_rec_list: Dict[Any, None] = {}
 
 lock_scene = threading.Lock()
 lock_action = threading.Lock()
@@ -102,11 +102,8 @@ def get_recorder(scene_id: int, channel_id: int) -> Optional[Any]:
 
 def up_recorder(scene_id: int, channel_id: int, player_id: int, rec_data: Any) -> None:
     with lock_scene:
-        with lock_rec_list:
-            _scene[scene_id][channel_id][player_id] = rec_data
-            rec = (scene_id, channel_id)
-            if rec not in _rec_list:
-                _rec_list.append(rec)
+        _scene[scene_id][channel_id][player_id] = rec_data
+        _rec_list[(scene_id, channel_id)] = None
 
 
 def up_action(scene_id: int, channel_id: int, msg) -> None:

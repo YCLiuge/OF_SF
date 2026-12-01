@@ -4,6 +4,7 @@ from contextlib import closing
 import hashlib
 import hmac
 import ipaddress
+import os
 import re
 import secrets
 import sqlite3
@@ -14,6 +15,8 @@ from weakref import WeakValueDictionary
 
 from local_identity import SLOT, PROFILE_KEY, _digest, chosen_name, visible_nickname
 from profile_issuance import authorizes_game_key
+
+_SCRYPT_LIMITER = threading.BoundedSemaphore(min(32, max(4, os.cpu_count() or 8)))
 
 PREFIX = "/local/v1/accounts/"
 ROUTES = {PREFIX+k for k in ("challenge","lookup","check-nickname","register","login","change-password","bind","launch","claim-gift","import-preview","import-apply","import-undo")}
@@ -132,7 +135,8 @@ def nickname(text):
 
 
 def derive(password, salt):
-    return hashlib.scrypt(password,salt=salt,n=N,r=R,p=P,maxmem=64*1024*1024,dklen=32)
+    with _SCRYPT_LIMITER:
+        return hashlib.scrypt(password,salt=salt,n=N,r=R,p=P,maxmem=64*1024*1024,dklen=32)
 
 
 def ticket(identity,db,slot,name):

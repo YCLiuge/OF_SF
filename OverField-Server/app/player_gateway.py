@@ -5,6 +5,7 @@ from contextlib import suppress
 import ipaddress
 from pathlib import Path
 import re
+import socket
 import ssl
 import struct
 from time import monotonic
@@ -152,6 +153,7 @@ class Gate:
             await close(writer)
             return
         self.connected += 1
+        _set_nodelay(writer)
         try:
             route = await asyncio.wait_for(reader.readuntil(b"\n"), 7)
             direct_http = route.endswith((b" HTTP/1.0\r\n", b" HTTP/1.1\r\n"))
@@ -170,6 +172,14 @@ class Gate:
             await close(writer)
 
 
+def _set_nodelay(writer):
+    get_extra = getattr(writer, "get_extra_info", None)
+    sock = get_extra("socket") if get_extra is not None else None
+    if hasattr(sock, "setsockopt"):
+        with suppress(OSError):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+
 async def read_request_head(reader, first_line):
     if first_line is None:
         return await reader.readuntil(b"\r\n\r\n")
@@ -185,13 +195,22 @@ async def read_request_head(reader, first_line):
 
 
 async def loopback(port):
-    return await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port), 6)
+    reader, writer = await asyncio.wait_for(asyncio.open_connection("127.0.0.1", port), 6)
+    _set_nodelay(writer)
+    return reader, writer
 
 
 async def transfer(reader, writer, timeout):
-    while chunk := await asyncio.wait_for(reader.read(65536), timeout):
-        writer.write(chunk)
-        await asyncio.wait_for(writer.drain(), timeout)
+    transport = getattr(writer, "transport", None)
+    buf_size = getattr(transport, "get_write_buffer_size", None)
+    while True:
+        async with asyncio.timeout(timeout):
+            chunk = await reader.read(65536)
+            if not chunk:
+                break
+            writer.write(chunk)
+            if buf_size is None or buf_size() > 0:
+                await writer.drain()
 
 
 async def reject(writer, status):
@@ -214,7 +233,10 @@ def tls(cert, key):
 
 
 async def listen(gate, host, port, context):
-    return await asyncio.start_server(gate.accept, host, port, ssl=context, ssl_handshake_timeout=7, limit=8192)
+    return await asyncio.start_server(
+        gate.accept, host, port, ssl=context, ssl_handshake_timeout=7,
+        limit=8192, backlog=min(max(getattr(gate, "limit", 512), 128), 2048),
+    )
 
 
 async def listen_terminated(gate,host,port,identity_file):
@@ -225,7 +247,7 @@ async def listen_terminated(gate,host,port,identity_file):
             await close(writer)
             return
         await gate.accept(reader,writer)
-    return await asyncio.start_server(accept,host,port,limit=8192)
+    return await asyncio.start_server(accept,host,port,limit=8192,backlog=min(max(getattr(gate, "limit", 512), 128), 2048))
 
 
 def arguments(commands):

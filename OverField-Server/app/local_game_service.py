@@ -57,6 +57,17 @@ class _TransactionOutput(local):
 _transaction_output = _TransactionOutput()
 
 
+def _flush_wakes(senders, wakes):
+    if not wakes:
+        return
+    wake_all = getattr(senders, "wake_all", None)
+    if wake_all is not None:
+        wake_all(wakes)
+    else:
+        for writer in wakes:
+            writer.wake()
+
+
 class _GameplayLock:
     """Full access always takes storage before scene. Public movement needs only scene."""
     def __init__(self, storage, scene):
@@ -378,6 +389,10 @@ class _TCP(socketserver.ThreadingTCPServer):
         if not admitted:
             self.shutdown_request(request)
             return
+        try:
+            request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        except OSError:
+            pass
         try:
             super().process_request(request, client_address)
         except BaseException:
@@ -720,7 +735,7 @@ class LocalGameService:
             if self.world is not None:
                 self.world.start(db.conn)
             if sender_mode == "shared":
-                self.senders = RealmSenders()
+                self.senders = RealmSenders.configured()
             from inventory_read_workers import InventoryReadWorkers
             self.inventory_readers = InventoryReadWorkers.configured(self.data_dir / "game.sqlite", db.conn)
             self.performance = performance
@@ -1004,10 +1019,19 @@ class LocalGameService:
                                               MsgId.ChangeNickNameReq, MsgId.GetArchiveInfoReq):
             raise ValueError("Request main data before other gameplay")
         if msg_id == MsgId.PlayerSceneRecordReq:
-            with timed_lock(self.scene_lock, "scene"):
-                if (not s.dungeon[0] and s.scene_membership == (s.scene_id, s.channel_id)
-                        and not getattr(s, "action_challenge", False)):
-                    return self._public_movement(s, body, packet_id)
+            senders = getattr(self, "senders", None)
+            wakes = None
+            if senders is not None and _transaction_output.writer_wakes is None:
+                wakes = _transaction_output.writer_wakes = {}
+            try:
+                with timed_lock(self.scene_lock, "scene"):
+                    if (not s.dungeon[0] and s.scene_membership == (s.scene_id, s.channel_id)
+                            and not getattr(s, "action_challenge", False)):
+                        return self._public_movement(s, body, packet_id)
+            finally:
+                if wakes is not None:
+                    _transaction_output.writer_wakes = None
+                    _flush_wakes(senders, wakes)
         if msg_id == MsgId.GetArchiveInfoReq and not getattr(s, "action_challenge", False):
             response = self._read_archive(s, body)
             if response is not None:
@@ -1049,16 +1073,15 @@ class LocalGameService:
         if msg_id == MsgId.PrivateChatMsgRecordReq and not getattr(s, "action_challenge", False):
             with self.chat_history_readers.prepare(s.player_id, body) as prepared:
                 return self._dispatch_player_data(s, msg_id, packet_id, prepared)
-        if msg_id == MsgId.PlayerPingReq and self.senders is not None and _transaction_output.writer_wakes is None:
-            # Enqueue committed responses in order, then wake the socket loop
-            # outside the gameplay locks. Keep disconnect/cancellation immediate.
+        if getattr(self, "senders", None) is not None and _transaction_output.writer_wakes is None:
+            # Enqueue committed responses in order, then wake the socket loop(s)
+            # in one batch outside the gameplay locks. Keep disconnect immediate.
             wakes = _transaction_output.writer_wakes = {}
             try:
                 return self._dispatch_gameplay(s, msg_id, packet_id, body)
             finally:
                 _transaction_output.writer_wakes = None
-                for writer in wakes:
-                    writer.wake()
+                _flush_wakes(self.senders, wakes)
         return self._dispatch_gameplay(s, msg_id, packet_id, body)
 
     def _read_worker_page(self, session, msg_id, packet_id, body):
@@ -1125,13 +1148,22 @@ class LocalGameService:
         self._publish_pending()
 
     def _dispatch_player_data(self, session, msg_id, packet_id, body):
-        with timed_lock(self.storage_lock, "storage"):
-            with timed_transaction(db.conn):
-                output = self._capture_player_data(session, msg_id, packet_id, body)
-            with timed_lock(self.scene_lock, "publish_scene"):
-                notice_sync.tod_time = int((21600 + time.time() * 50) % 86400)
-                self._stage_player_output(output)
-                self._publish_pending()
+        senders = getattr(self, "senders", None)
+        wakes = None
+        if senders is not None and _transaction_output.writer_wakes is None:
+            wakes = _transaction_output.writer_wakes = {}
+        try:
+            with timed_lock(self.storage_lock, "storage"):
+                with timed_transaction(db.conn):
+                    output = self._capture_player_data(session, msg_id, packet_id, body)
+                with timed_lock(self.scene_lock, "publish_scene"):
+                    notice_sync.tod_time = int((21600 + time.time() * 50) % 86400)
+                    self._stage_player_output(output)
+                    self._publish_pending()
+        finally:
+            if wakes is not None:
+                _transaction_output.writer_wakes = None
+                _flush_wakes(senders, wakes)
 
     def _capture_player_data(self, session, msg_id, packet_id, body):
         # The caller owns storage. Only movement can overtake this transaction.
@@ -1236,16 +1268,25 @@ class LocalGameService:
                     job.error = exc
         # Membership, freeze/blacklist changes and competing writes still hold storage.
         # A movement may have advanced a receiver's native sequence during the disk flush.
-        with timed_lock(self.scene_lock, "publish_scene"):
-            notice_sync.tod_time = int((21600 + time.time() * 50) % 86400)
-            for job in batch:
-                if job.error is None and job.result is not None:
-                    try:
-                        stage(job)
-                        self._publish_pending()
-                    except Exception as exc:
-                        self._discard_pending()
-                        job.error = exc
+        senders = getattr(self, "senders", None)
+        wakes = None
+        if senders is not None and _transaction_output.writer_wakes is None:
+            wakes = _transaction_output.writer_wakes = {}
+        try:
+            with timed_lock(self.scene_lock, "publish_scene"):
+                notice_sync.tod_time = int((21600 + time.time() * 50) % 86400)
+                for job in batch:
+                    if job.error is None and job.result is not None:
+                        try:
+                            stage(job)
+                            self._publish_pending()
+                        except Exception as exc:
+                            self._discard_pending()
+                            job.error = exc
+        finally:
+            if wakes is not None:
+                _transaction_output.writer_wakes = None
+                _flush_wakes(senders, wakes)
 
     def _dispatch_gameplay(self, s, msg_id, packet_id, body):
         # Channel admission is transactional in the scene-switch handler.
@@ -1395,11 +1436,11 @@ class LocalGameService:
                         pending.setdefault(player, pose)
             raise
 
-    def _broadcast_scene(self,key,msg_id,notice,*,room_team=None,prepare_movement=False):
+    def _broadcast_scene(self,key,msg_id,notice,*,room_team=None,prepare_movement=False,wire_ready=False):
         recipients=self.scene_members.get(key)
         if not recipients:
             return
-        data=realm_uids.outgoing(notice).SerializeToString()
+        data=(notice if wire_ready else realm_uids.outgoing(notice)).SerializeToString()
         broadcast=broadcast_frames(msg_id,data) if len(recipients)>=4 else None
         if prepare_movement and broadcast is not None and not any(peer.responses for peer in recipients):
             return [(peer, broadcast(peer.sequence)) for peer in recipients if peer.running]
@@ -1417,6 +1458,7 @@ class LocalGameService:
         # fan-out before publishing. Other callers stage notifications for commit.
         prepare_movement = prepare_movement and not self.pending_publish and len(scene_data._rec_list) == 1
         movement_frames = None
+        to_wire = realm_uids.wire_uid
         for sid,ch in scene_data._rec_list:
             channels=scene_data._scene[sid]
             changed=channels.pop(ch)
@@ -1424,9 +1466,9 @@ class LocalGameService:
                 del scene_data._scene[sid]
             notice=pb.PlayerSceneSyncDataNotice(status=pb.StatusCode_OK)
             for pid,record in changed.items():
-                item=notice.data.add();item.player_id=pid;item.data.add().CopyFrom(record)
+                item=notice.data.add();item.player_id=to_wire(pid);item.data.add().CopyFrom(record)
             movement_frames = self._broadcast_scene((sid,ch),MsgId.PlayerSceneSyncDataNotice,notice,
-                                                   prepare_movement=prepare_movement)
+                                                   prepare_movement=prepare_movement,wire_ready=True)
         scene_data._rec_list.clear()
         return movement_frames
 
