@@ -36,7 +36,7 @@ def _safe_scalar(conn: sqlite3.Connection, sql: str, args=(), default=0):
         return default
 
 
-def list_accounts(state: Path, data: dict) -> dict:
+def list_accounts(state: Path, data: dict, *, online_slots=None) -> dict:
     query_raw = (data.get("query") or "").strip()
     limit = int(data.get("limit", 40))
     offset = int(data.get("offset", 0))
@@ -90,12 +90,20 @@ def list_accounts(state: Path, data: dict) -> dict:
             params = [needle, needle, f"%{query_raw}%"]
 
         total = db.execute("SELECT COUNT(*)" + joins + where, params).fetchone()[0]
-        order = f" ORDER BY {online_expr} DESC, coalesce({login_expr}, 0) DESC, a.username COLLATE NOCASE ASC LIMIT ? OFFSET ?"
+        live_set = set(online_slots) if online_slots is not None else set()
+        if live_set and not query_raw and offset == 0:
+            placeholders = ",".join("?" for _ in live_set)
+            live_order = f"CASE WHEN a.slot IN ({placeholders}) THEN 1 ELSE {online_expr} END"
+            order = f" ORDER BY {live_order} DESC, coalesce({login_expr}, 0) DESC, a.username COLLATE NOCASE ASC LIMIT ? OFFSET ?"
+            query_params = [*params, *live_set, limit, offset]
+        else:
+            order = f" ORDER BY {online_expr} DESC, coalesce({login_expr}, 0) DESC, a.username COLLATE NOCASE ASC LIMIT ? OFFSET ?"
+            query_params = [*params, limit, offset]
         select_cols = ", ".join([
             "a.username", "a.slot", epoch_expr, nick_expr, uid_expr,
             level_expr, wlevel_expr, online_expr, likes_expr, created_expr, login_expr, gm_expr,
         ])
-        rows = db.execute("SELECT " + select_cols + joins + where + order, [*params, limit, offset]).fetchall()
+        rows = db.execute("SELECT " + select_cols + joins + where + order, query_params).fetchall()
         accounts = [
             {
                 "username": r[0],
@@ -105,7 +113,7 @@ def list_accounts(state: Path, data: dict) -> dict:
                 "uid": r[4],
                 "level": r[5],
                 "world_level": r[6],
-                "is_online": bool(r[7]),
+                "is_online": bool(r[7]) or (r[1] in live_set),
                 "garden_likes": int(r[8] or 0),
                 "create_time": r[9],
                 "last_login_time": r[10],
@@ -168,7 +176,7 @@ def gm_overview(state: Path, limit: int = 40) -> dict:
         return {"administrators": admins, "records": records, "denied": denied}
 
 
-def collect_telemetry(state: Path, realm_status: dict, capacity: dict) -> dict:
+def collect_telemetry(state: Path, realm_status: dict, capacity: dict, *, online_slots=None) -> dict:
     state = Path(state)
     auth_path = state / "identity.sqlite3"
     game_path = state / "game.sqlite"
@@ -222,6 +230,8 @@ def collect_telemetry(state: Path, realm_status: dict, capacity: dict) -> dict:
                     counts["online_characters"] = _safe_scalar(gdb, "SELECT COUNT(*) FROM players WHERE is_online=1")
         except sqlite3.OperationalError:
             pass
+    if online_slots is not None:
+        counts["online_characters"] = max(counts["online_characters"], len(online_slots))
 
     # World & schedule summary
     enabled_pools = []
@@ -304,7 +314,7 @@ def collect_telemetry(state: Path, realm_status: dict, capacity: dict) -> dict:
     except Exception:
         pass
 
-    recent = list_accounts(state, {"limit": 8, "offset": 0})["accounts"]
+    recent = list_accounts(state, {"limit": 8, "offset": 0}, online_slots=online_slots)["accounts"]
 
     reg_env = os.environ.get("OF_ACCOUNT_REGISTRATION")
     bind_env = os.environ.get("OF_BIND", "127.0.0.1")

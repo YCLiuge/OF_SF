@@ -118,7 +118,7 @@ def serve(state):
                 thread.start()
                 pending.write_text(run_id,encoding="ascii")
                 pending.replace(active)
-                with realm_admin_http.listener(admin_cfg, state, request_stop, game.capacity) as admin_thread:
+                with realm_admin_http.listener(admin_cfg, state, request_stop, game.capacity, live_game=game) as admin_thread:
                     print("Server ready: %s profile %s:%d, game TCP %s:%d, advertised %s, registration %s" % (
                         "HTTPS" if tls else "HTTP", cfg["bind"], cfg["http_port"], cfg["bind"],
                         cfg["game_port"], cfg["game_host"], registration), flush=True)
@@ -193,7 +193,7 @@ def self_test():
                    "test_inventory_read_workers.py", "test_game_performance.py",
                    "test_game_db_cache.py",
                    "test_chat_lock_domains.py", "test_profile_write_batches.py", "test_gacha_lock_domains.py",
-                   "test_federated_scene.py", "test_achievement_schema.py", "test_realm_admin.py", "test_realm_admin_http.py", "test_private_profiles.py", "test_migrate.py", "test_game_dispatch.py","test_local_picker.py",
+                   "test_federated_scene.py", "test_achievement_schema.py", "test_realm_admin.py", "test_realm_admin_http.py", "test_account_admin_ops.py", "test_private_profiles.py", "test_migrate.py", "test_game_dispatch.py","test_local_picker.py",
                    "test_game_realm.py", "test_game_archive.py", "test_game_dungeon.py","test_dungeon_updates.py","test_native_appearance.py","test_native_activity_rewards.py",
                    "test_native_first_quest.py", "test_story_entry.py", "test_bottle_intro.py",
                    "test_native_mail.py", "test_native_manual.py", "test_native_recovery.py",

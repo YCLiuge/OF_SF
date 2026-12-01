@@ -1,12 +1,12 @@
 import { api, h, fmtNum } from './api.js';
 
-export function rewardPicker(channel, onChange = () => {}) {
+export function rewardPicker(channel, onChange = () => {}, opts = {}) {
   const selected = new Map();
   let offset = 0, pageSize = 24, generation = 0, timer = null, rows = [];
 
   const search = h('input', {
     type: 'search', class: 'grow',
-    placeholder: '搜索物品名称或编号…', 'aria-label': '搜索物品名称或编号',
+    placeholder: opts.placeholder || '搜索物品名称或编号…', 'aria-label': opts.ariaLabel || '搜索物品名称或编号',
   });
   const groupSelect = h('select', { 'aria-label': '奖励分类' }, h('option', { value: '' }, '全部分类'));
   const cards = h('div', 'picker-grid');
@@ -25,10 +25,11 @@ export function rewardPicker(channel, onChange = () => {}) {
   }
 
   function renderBasket() {
-    basketTitle.textContent = `${channel === 'mail' ? '已选邮件附件' : '已选兑换奖励'}（${selected.size} / 16）`;
+    const labelBase = opts.basketLabel || (channel === 'mail' ? '已选邮件附件' : '已选兑换奖励');
+    basketTitle.textContent = `${labelBase}（${selected.size} / 16）`;
     basketList.replaceChildren();
     if (!selected.size) {
-      basketList.append(h('p', 'muted-note', channel === 'mail' ? '未添加附件（允许仅发送纯文本邮件）。' : '请从上方至少勾选 1 种奖励物品。'));
+      basketList.append(h('p', 'muted-note', opts.emptyText || (channel === 'mail' ? '未添加附件（允许仅发送纯文本邮件）。' : '请从上方至少勾选 1 种奖励物品。')));
       return;
     }
     for (const [id, row] of selected) {
@@ -139,7 +140,7 @@ export function rewardPicker(channel, onChange = () => {}) {
 
   const host = h('div', 'panel',
     h('div', 'panel-head',
-      h('h3', null, channel === 'mail' ? '物品附件选择器' : '兑换码奖励选择器'),
+      h('h3', null, opts.title || (channel === 'mail' ? '物品附件选择器' : '兑换码奖励选择器')),
       pageInfo
     ),
     h('div', 'panel-body',

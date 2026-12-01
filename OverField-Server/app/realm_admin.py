@@ -68,10 +68,30 @@ OPERATIONS = {
          "offset": {"type": "integer", "minimum": 0, "maximum": 1000000}}, read_only=True),
     "accounts.find": operation("any","精确查找本服登录账号、游戏名或公开 UID。",
         {"field":{"type":"string","enum":["username","nickname","uid"]},"value":STRING},("field","value"),read_only=True),
+    "accounts.detail": operation("any", "读取单个账号与角色完整档案、货币余额、背包叠加物品与实例装备。",
+        {"account_ref": STRING}, ("account_ref",), read_only=True),
     "accounts.reset": operation("any","为选中的本服账号设置新密码。旧登录票和重连凭据立即失效。",
         {"username":STRING,"account_ref":STRING,"password_version":{"type":"integer","minimum":0},
          "new_password":{"type":"string","format":"password","minLength":8,"maxLength":128,"writeOnly":True}},
         ("username","account_ref","password_version","new_password")),
+    "accounts.kick": operation("any", "强制断开指定账号的在线连接并安全保存当前状态。",
+        {"account_ref": STRING}, ("account_ref",)),
+    "accounts.profile.update": operation("any", "修改指定账号的角色昵称、等级或世界等级。",
+        {"account_ref": STRING, "nickname": STRING,
+         "level": {"type": "integer", "minimum": 1, "maximum": 100},
+         "world_level": {"type": "integer", "minimum": 0, "maximum": 10}},
+        ("account_ref",), 2),
+    "accounts.items.mutate": operation("any", "向指定角色背包直接发放物品、修改堆叠物品数量或移除背包物品与实例装备。",
+        {"account_ref": STRING,
+         "action": {"type": "string", "enum": ["grant", "set_count", "remove_item", "remove_instance"]},
+         "items": {"type": "array", "maxItems": 16, "items": CODE_REWARD},
+         "item_id": ID,
+         "count": {"type": "integer", "minimum": 0, "maximum": 2000000000},
+         "instance_id": ID},
+        ("account_ref", "action")),
+    "accounts.delete": operation("any", "彻底注销并清理指定登录账号及其名下角色全部存档数据。",
+        {"username": STRING, "account_ref": STRING, "confirm_username": STRING},
+        ("username", "account_ref", "confirm_username")),
     "gm.list": operation("any", "读取本服游戏内 GM 授权名单与最近审计记录。",
         {"limit": {"type": "integer", "minimum": 1, "maximum": 200}}, read_only=True),
     "gm.grant": operation("any", "按登录账号或公开 UID 授予游戏内 /gm 管理权限。",
@@ -262,7 +282,8 @@ def validate(value, schema, name="input"):
         raise ValueError("Invalid " + name)
 
 
-def run(state, name, data, request_stop, expected=None, live_capacity=None):
+def run(state, name, data, request_stop, expected=None, live_capacity=None, live_game=None):
+    online_slots = live_game.online_slots() if live_game is not None else None
     if name == "rewards.catalog":
         from realm_reward_catalog import search
         return search(data)
@@ -277,11 +298,23 @@ def run(state, name, data, request_stop, expected=None, live_capacity=None):
         return result
     if name == "accounts.list":
         from realm_telemetry import list_accounts
-        return list_accounts(state, data)
-    if name in ("accounts.find","accounts.reset"):
+        return list_accounts(state, data, online_slots=online_slots)
+    if name in ("accounts.find", "accounts.detail", "accounts.reset", "accounts.kick",
+                "accounts.profile.update", "accounts.items.mutate", "accounts.delete"):
         import realm_account_admin
-        if name=="accounts.find":return realm_account_admin.find(state,data["field"],data["value"])
-        return realm_account_admin.reset(state,data)
+        if name == "accounts.find":
+            return realm_account_admin.find(state, data["field"], data["value"], live_game=live_game)
+        if name == "accounts.detail":
+            return realm_account_admin.detail(state, data["account_ref"], live_game=live_game)
+        if name == "accounts.reset":
+            return realm_account_admin.reset(state, data)
+        if name == "accounts.kick":
+            return realm_account_admin.kick(state, data, live_game=live_game)
+        if name == "accounts.profile.update":
+            return realm_account_admin.update_profile(state, data, live_game=live_game)
+        if name == "accounts.items.mutate":
+            return realm_account_admin.mutate_items(state, data, live_game=live_game)
+        return realm_account_admin.delete_account(state, data, live_game=live_game)
     if name == "gm.list":
         from realm_telemetry import gm_overview
         return gm_overview(state, data.get("limit", 40))
@@ -365,7 +398,7 @@ def run(state, name, data, request_stop, expected=None, live_capacity=None):
             "limit": (realm_rules.configure(state, {}) if (state / "identity.sqlite3").is_file() else realm_rules.RealmRules()).game_connections,
             "used": None,
         }
-        return collect_telemetry(state, status(state), cap)
+        return collect_telemetry(state, status(state), cap, online_slots=online_slots)
     if name == "realm.stop":
         if status(state)["lifecycle"] not in ("running", "stopping"):
             raise ValueError("The selected realm has no running server")
@@ -410,12 +443,12 @@ def operation_spec(name):
     return OPERATIONS[name]
 
 
-def execute(state, name, data, request_stop, *, authorize=None, expected=None, live_capacity=None):
+def execute(state, name, data, request_stop, *, authorize=None, expected=None, live_capacity=None, live_game=None):
     spec = operation_spec(name)
     validate(data, spec["inputSchema"])
     if authorize:
         authorize(name, spec, data)
-    return run(state, name, data, request_stop, expected, live_capacity)
+    return run(state, name, data, request_stop, expected, live_capacity, live_game)
 
 
 def schema():

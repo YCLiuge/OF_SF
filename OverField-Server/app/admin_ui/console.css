@@ -62,8 +62,8 @@
   --danger-soft:rgba(220,53,69,.12);
   --danger-border:rgba(220,53,69,.32);
 
-  --blur:blur(20px) saturate(175%);
-  --blur-heavy:blur(28px) saturate(190%);
+  --blur:blur(12px) saturate(140%);
+  --blur-heavy:blur(16px) saturate(150%);
   --radius:12px;
   --radius-sm:8px;
   --shadow:0 4px 20px -4px rgba(68,26,46,.07),0 1px 3px rgba(68,26,46,.04),inset 0 1px 0 var(--glass-shine);
@@ -423,47 +423,65 @@ h1,h2,h3,h4,p{margin:0}
 
 .ambient-canvas{
   position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden;
+  contain:strict;
 }
 .orb{
-  position:absolute;border-radius:50%;filter:blur(72px);
-  will-change:transform;transition:background .45s ease;
+  position:absolute;border-radius:50%;
 }
 .orb-1{
-  width:52vw;height:52vw;max-width:680px;max-height:680px;
-  top:-16%;left:-8%;background:radial-gradient(circle,var(--orb-1) 0%,transparent 70%);
-  animation:orbDriftA 22s ease-in-out infinite alternate;
+  width:56vw;height:56vw;max-width:740px;max-height:740px;
+  top:-18%;left:-10%;background:radial-gradient(circle,var(--orb-1) 0%,transparent 66%);
 }
 .orb-2{
-  width:48vw;height:48vw;max-width:620px;max-height:620px;
-  top:18%;right:-10%;background:radial-gradient(circle,var(--orb-2) 0%,transparent 70%);
-  animation:orbDriftB 26s ease-in-out infinite alternate;
+  width:52vw;height:52vw;max-width:680px;max-height:680px;
+  top:16%;right:-12%;background:radial-gradient(circle,var(--orb-2) 0%,transparent 66%);
 }
 .orb-3{
-  width:46vw;height:46vw;max-width:600px;max-height:600px;
-  bottom:-18%;left:24%;background:radial-gradient(circle,var(--orb-3) 0%,transparent 70%);
-  animation:orbDriftA 28s ease-in-out infinite alternate-reverse;
+  width:50vw;height:50vw;max-width:660px;max-height:660px;
+  bottom:-20%;left:22%;background:radial-gradient(circle,var(--orb-3) 0%,transparent 66%);
 }
 .ambient-grid{
   position:absolute;inset:0;
   background-image:radial-gradient(var(--glass-border-strong) .75px,transparent .75px);
-  background-size:24px 24px;opacity:.26;
-  mask-image:radial-gradient(ellipse at 50% 35%,#000 30%,transparent 85%);
-}
-@keyframes orbDriftA{
-  0%{transform:translate3d(0,0,0) scale(1)}
-  100%{transform:translate3d(34px,24px,0) scale(1.06)}
-}
-@keyframes orbDriftB{
-  0%{transform:translate3d(0,0,0) scale(1)}
-  100%{transform:translate3d(-32px,28px,0) scale(1.05)}
+  background-size:24px 24px;opacity:.18;
 }
 @keyframes glassRise{
-  from{opacity:0;transform:translateY(6px)}
+  from{opacity:0;transform:translateY(4px)}
   to{opacity:1;transform:translateY(0)}
 }
 @media(prefers-reduced-motion:reduce){
-  .orb{animation:none!important}
   .wb-view{animation:none!important}
+}
+
+/* Headless Server / RDP Software-Rasterizer Lite Mode */
+html[data-perf=lite],html[data-perf=lite][data-palette]{
+  --blur:none;
+  --blur-heavy:none;
+  --glass-bg:rgba(255,255,255,.97);
+  --glass-strong:#ffffff;
+  --glass-subtle:rgba(249,247,251,.97);
+  --glass-rail:rgba(252,250,253,.98);
+  --glass-input:#ffffff;
+}
+html[data-perf=lite][data-theme=dark],html[data-perf=lite][data-theme=dark][data-palette]{
+  --glass-bg:rgba(24,22,34,.97);
+  --glass-strong:rgba(30,28,42,.99);
+  --glass-subtle:rgba(20,18,29,.97);
+  --glass-rail:rgba(19,17,27,.98);
+  --glass-input:rgba(28,26,39,.98);
+}
+html[data-perf=lite] *,html[data-perf=lite] *::before,html[data-perf=lite] *::after{
+  backdrop-filter:none!important;-webkit-backdrop-filter:none!important;
+}
+html[data-perf=lite] .ambient-grid{display:none}
+html[data-perf=lite] .wb-view,html[data-perf=lite] .drawer,html[data-perf=lite] .toast,html[data-perf=lite] .cmd-dialog,html[data-perf=lite] .auth-panel{
+  animation:none!important;
+}
+html[data-perf=lite] button,html[data-perf=lite] .kpi-cell,html[data-perf=lite] .gacha-card,html[data-perf=lite] .picker-card,html[data-perf=lite] .data-table tbody tr{
+  transition:none!important;
+}
+html[data-perf=lite] .kpi-cell.interactive:hover,html[data-perf=lite] .gacha-card:hover,html[data-perf=lite] .picker-card:hover,html[data-perf=lite] .quick-chip:hover{
+  transform:none!important;
 }
 
 main{position:relative;z-index:1}
@@ -480,10 +498,9 @@ main{position:relative;z-index:1}
 button,input,select,textarea{font:inherit;color:inherit}
 input,select,textarea{
   width:100%;background:var(--glass-input);color:var(--ink);
-  backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);
   border:1px solid var(--border-strong);border-radius:var(--radius-sm);
   padding:7.5px 11px;font-size:13px;line-height:1.4;
-  transition:border-color .16s ease,box-shadow .16s ease,background-color .16s ease;
+  transition:border-color .14s ease,box-shadow .14s ease,background-color .14s ease;
 }
 input:hover:not(:disabled),select:hover:not(:disabled),textarea:hover:not(:disabled){border-color:var(--accent)}
 input:focus,select:focus,textarea:focus{
@@ -525,7 +542,6 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .ghost-btn{
   display:inline-flex;align-items:center;justify-content:center;gap:6px;
   background:var(--glass-bg);color:var(--ink-secondary);
-  backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);
   border:1px solid var(--border-strong);padding:7px 12px;
   box-shadow:inset 0 1px 0 var(--glass-shine);
 }
@@ -759,7 +775,6 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .seg-tabs{
   display:inline-flex;align-items:center;gap:3px;
   padding:3.5px;background:var(--glass-subtle);
-  backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);
   border:1px solid var(--border);border-radius:10px;flex-wrap:wrap;
 }
 .seg-tab{
@@ -776,9 +791,9 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 /* Frosted Glass Panels */
 .panel{
   background:var(--panel);
-  backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);
   border:1px solid var(--border);
   border-radius:var(--radius);box-shadow:var(--shadow);
+  contain:layout style;
 }
 .panel-head{
   display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;
@@ -798,7 +813,7 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .runtime-strip{
   display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;
   padding:11px 18px;
-  background:var(--panel);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);
+  background:var(--panel);
   border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);
 }
 .runtime-items{display:flex;align-items:center;gap:15px;flex-wrap:wrap;font-size:12.5px}
@@ -812,7 +827,7 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .kpi-cell{
   position:relative;overflow:hidden;
   padding:14px 15px;display:flex;flex-direction:column;gap:6px;min-width:0;
-  background:var(--panel);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);
+  background:var(--panel);
   border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow);
   transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease,background .16s ease;
 }
@@ -850,7 +865,7 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .quick-actions-bar{
   display:flex;align-items:center;gap:8px;flex-wrap:wrap;
   padding:10px 16px;
-  background:var(--glass-subtle);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);
+  background:var(--glass-subtle);
   border:1px solid var(--border);border-radius:var(--radius);
 }
 .quick-actions-label{font-size:12px;font-weight:600;color:var(--muted);margin-right:4px}
@@ -877,7 +892,7 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .cap-editor{
   display:flex;align-items:center;gap:10px;flex-wrap:wrap;
   padding:12px 18px;
-  background:var(--accent-soft);backdrop-filter:var(--blur);-webkit-backdrop-filter:var(--blur);
+  background:var(--accent-soft);
   border:1px solid var(--accent-border);border-radius:var(--radius);
   box-shadow:var(--shadow);
 }
@@ -1033,8 +1048,8 @@ button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
   .palette-capsule{gap:4px;padding:3px 6px}
   .swatch-dot{width:13px;height:13px}
 }
-@media(max-width:460px){
-  .top-crumb,.crumb-sep{display:none}
+@media(max-width:560px){
+  .top-crumb,.crumb-sep,#global-refresh,.palette-capsule{display:none}
   .kpi-strip{grid-template-columns:1fr 1fr}
   .kpi-val{font-size:17px}
 }

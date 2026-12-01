@@ -446,8 +446,9 @@ class _Connection(socketserver.BaseRequestHandler):
                         reply_uid, reply_account, reply_os = slot, 0, 0
                 else:
                     if host.native_accounts:
-                        with host.stages.login_step("channel"):
-                            host.online_identity.verify_channel(req.sdk_uid,req.login_token,self.client_address[0])
+                        if host.native_accounts.requires_channel_verification():
+                            with host.stages.login_step("channel"):
+                                host.online_identity.verify_channel(req.sdk_uid,req.login_token,self.client_address[0])
                         with host.stages.login_step("local_handoff"):
                             selected = host.native_accounts.claim(self.request)
                         if host.remote_password:
@@ -457,7 +458,7 @@ class _Connection(socketserver.BaseRequestHandler):
                             slot=selected
                     else:
                         slot = host.online_identity.authenticate(req.sdk_uid, req.login_token, self.client_address[0])
-                    reply_uid, reply_account, reply_os = req.sdk_uid, req.account_type, req.os
+                    reply_uid, reply_account, reply_os = req.sdk_uid or slot, req.account_type, req.os
                 if remote_player is not None:
                     pass
                 elif remote_grant:
@@ -583,7 +584,7 @@ class _Connection(socketserver.BaseRequestHandler):
             if session is not None:
                 session.disconnect()
                 host._leave(session)
-                if private_game_digest is not None and not session.logout_requested:
+                if private_game_digest is not None and not session.logout_requested and not getattr(session, "purged", False):
                     from realm_accounts import end_native_session
                     end_native_session(host.identity,slot,private_game_digest,logout=False)
                 if session.writer is not None:session.writer.finished.wait()
@@ -591,6 +592,40 @@ class _Connection(socketserver.BaseRequestHandler):
 
 class LocalGameService:
     """One packaged realm per process. A separate file-backed identity service issues tickets."""
+    def online_slots(self):
+        with self.scene_lock:
+            return frozenset(self.active.keys())
+
+    def kick_slot(self, slot, *, purge=False):
+        with self.slot_available:
+            with self.scene_lock:
+                session = self.active.get(slot)
+                pid = session.player_id if session is not None else None
+                if pid is None and purge and db.conn is not None:
+                    row = db.conn.execute("SELECT player_id FROM private_slots WHERE slot=?", (slot,)).fetchone()
+                    if row:
+                        pid = row[0]
+                if purge:
+                    if session is not None:
+                        session.purged = True
+                    if pid is not None:
+                        self.pending_poses.pop(pid, None)
+                        self.pending_dungeon_poses.pop(pid, None)
+                        self.pending_reclaims.pop(pid, None)
+            if session is None:
+                return False
+            session.disconnect()
+            self.slot_available.wait_for(
+                lambda: self.active.get(slot) is not session or self.closing.is_set(),
+                timeout=3.0,
+            )
+            if purge and pid is not None:
+                with self.scene_lock:
+                    self.pending_poses.pop(pid, None)
+                    self.pending_dungeon_poses.pop(pid, None)
+                    self.pending_reclaims.pop(pid, None)
+            return True
+
     def release_connection(self, request):
         with self.connections_lock:
             self.connections.discard(request)
@@ -1499,16 +1534,23 @@ class LocalGameService:
                 self.active.pop(s.slot)
                 self.slot_available.notify_all()
             scene_data.unregister_session(s)
-            try:
-                self._flush_poses(s.player_id)
-            except sqlite3.Error:
-                _log.exception("Could not checkpoint disconnected player's pose, will retry")
+            purged = bool(getattr(s, "purged", False))
+            if purged:
+                self.pending_poses.pop(s.player_id, None)
+                self.pending_dungeon_poses.pop(s.player_id, None)
+                self.pending_reclaims.pop(s.player_id, None)
+            else:
+                try:
+                    self._flush_poses(s.player_id)
+                except sqlite3.Error:
+                    _log.exception("Could not checkpoint disconnected player's pose, will retry")
             if s.logged_in:
                 from private_referrals import touch
                 import private_shop
                 try:
                     with db.conn:
-                        touch(s.player_id,private_shop.now(),False)
+                        if not purged:
+                            touch(s.player_id,private_shop.now(),False)
                         self.gomoku.depart(s.player_id)
                         if not self.closing.is_set():
                             from private_mp_rooms import disconnected as leave_mp_room
@@ -1522,6 +1564,8 @@ class LocalGameService:
                     try:
                         self._reclaim_departed(s.player_id)
                     except Exception:
+                        if purged:
+                            self.pending_reclaims.pop(s.player_id, None)
                         _log.exception("Could not reclaim disconnected player's furniture, will retry")
             if previous is not None and not self.closing.is_set():
                 notice=pb.ServerSceneSyncDataNotice(status=pb.StatusCode_OK)

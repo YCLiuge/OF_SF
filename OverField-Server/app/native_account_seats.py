@@ -104,6 +104,15 @@ class NativeAccountSeats:
             seats.picker=picker
         return seats
 
+    def requires_channel_verification(self):
+        try:
+            build=(self.client.parent/"version").read_text(encoding="utf-8",errors="ignore").strip()
+        except OSError:
+            return True
+        from channel_policy import TAPTAP, for_build
+        channel=for_build(build)
+        return channel is None or channel==TAPTAP
+
     def attach(self,sock,body):
         required={"ticket","pid","slot"} if self.remote else {"ticket","pid"}
         if set(body)!=required or type(body["pid"]) is not int or not 0<body["pid"]<2**32:

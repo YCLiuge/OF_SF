@@ -103,6 +103,13 @@ def verify(js, until, get, post):
     assert get("rules.get")["home_furniture_limit"] == 345
 
     _nav(js, until, "overview")
+    # Headless software WebGL auto-detects lite mode; verify toggle to glass and back
+    assert js("document.documentElement.dataset.perf==='lite'")
+    js("document.getElementById('perf-toggle').click()")
+    assert js("document.documentElement.dataset.perf==='glass'")
+    js("document.getElementById('perf-toggle').click()")
+    assert js("document.documentElement.dataset.perf==='lite'")
+
     # Palette switcher & Ctrl+K command palette verification
     js("document.querySelector('[data-swatch=\"azure\"]').click()")
     assert js("document.documentElement.dataset.palette==='azure'")
@@ -180,6 +187,22 @@ def verify_password_reset(js, until, player):
     until(lambda: js("document.querySelector('#workbench').textContent.includes('撤 GM')"))
     _click_btn(js, until, "游戏内 GM 授权与审计")
     until(lambda: js("document.querySelector('#workbench').textContent.includes('console-reset')"))
+
+    # Verify Account Manager drawer: nickname update & permanent account deletion
+    _click_btn(js, until, "玩家名录与账号管理")
+    until(lambda: js("document.querySelector('#workbench').textContent.includes('console-reset')"))
+    _click_btn(js, until, "管理账号")
+    until(lambda: js("!!document.querySelector('input[aria-label=\"修改角色昵称\"]')"))
+    _change(js, 'input[aria-label="修改角色昵称"]', "改名后队长")
+    _click_btn(js, until, "保存角色资料")
+    until(lambda: js("document.getElementById('status').textContent.includes('角色资料已保存')"))
+    _click_btn(js, until, "注销与彻底删号")
+    until(lambda: js("!!document.getElementById('confirm-delete-username')"))
+    _change(js, "#confirm-delete-username", user)
+    _click_btn(js, until, "确认永久删除该账号与角色")
+    until(lambda: js("document.getElementById('status').textContent.includes('已永久删除账号')"))
+    assert player("login", dict(username=user, password=new))[0] == 401
+    assert player("register", dict(username=user, password=old, nickname="改名后队长"))[0] == 201
 
 
 def verify_directory(js, until):

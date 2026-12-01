@@ -8,6 +8,7 @@ import { renderNoticesHub, renderModerationHub } from './results.js';
 
 const THEME_KEY = 'of_sf_admin_theme';
 const PALETTE_KEY = 'of_sf_admin_palette';
+const PERF_KEY = 'of_sf_admin_perf';
 const TOKEN_KEY = 'of_sf_admin_session_token';
 const el = id => document.getElementById(id);
 
@@ -37,7 +38,7 @@ const WORKBENCHES = [
     group: '监控与治理',
     items: [
       { id: 'overview', title: '运行总览', keywords: '总览 状态 在线 容量 监控 内存 数据库 pid overview status', render: renderOverview },
-      { id: 'players', title: '玩家与权限', keywords: '玩家 账号 角色 密码 重置 gm 管理员 审计 uid 昵称 accounts', render: renderPlayers, countFn: t => t?.status?.accounts },
+      { id: 'players', title: '玩家与权限', keywords: '玩家 账号 角色 密码 重置 删号 删除 注销 背包 物品 装备 踢下线 gm 管理员 审计 uid 昵称 accounts', render: renderPlayers, countFn: t => t?.status?.accounts },
       { id: 'moderation', title: '社区内容审核', keywords: '举报 审核 违规 照片墙 分享码 下架 reports photos', render: renderModerationHub, warnFn: t => t?.counts?.pending_reports },
     ],
   },
@@ -109,14 +110,52 @@ function buildAuthPaletteStrip() {
   );
 }
 
+function detectSoftwareRenderer() {
+  try {
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return true;
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+    if (!gl) return true;
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const renderer = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '') : '';
+    return /swiftshader|basic render|software|llvmpipe|microsoft basic|warp/i.test(renderer);
+  } catch {
+    return false;
+  }
+}
+
+function applyPerfMode(mode, announce = false) {
+  const lite = mode === 'lite';
+  document.documentElement.dataset.perf = lite ? 'lite' : 'glass';
+  const btn = el('perf-toggle');
+  if (btn) {
+    btn.textContent = lite ? '毛玻璃' : '流畅';
+    btn.title = lite
+      ? '当前为流畅模式（已关闭毛玻璃与过渡开销）；点击切换回毛玻璃特效'
+      : '当前为毛玻璃特效模式；在服务器本地或远程桌面卡顿时点击切换为流畅模式';
+  }
+  if (announce) {
+    notify(lite ? '已开启流畅模式：关闭毛玻璃与动态阴影，适配服务器与远程桌面' : '已开启毛玻璃视觉特效', 2400, 'ok');
+  }
+}
+
 try {
   applyTheme(localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light');
   applyPalette(localStorage.getItem(PALETTE_KEY) || 'sakura', false);
+  const savedPerf = localStorage.getItem(PERF_KEY);
+  applyPerfMode(savedPerf ? savedPerf : (detectSoftwareRenderer() ? 'lite' : 'glass'), false);
 } catch {
   applyTheme('light');
   applyPalette('sakura', false);
+  applyPerfMode('lite', false);
 }
 buildAuthPaletteStrip();
+
+el('perf-toggle')?.addEventListener('click', () => {
+  const next = document.documentElement.dataset.perf === 'lite' ? 'glass' : 'lite';
+  applyPerfMode(next, true);
+  try { localStorage.setItem(PERF_KEY, next); } catch {}
+});
 
 el('theme-toggle')?.addEventListener('click', () => {
   const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
@@ -293,6 +332,13 @@ function buildCommandCatalog() {
       hint: '外观',
       keywords: '深色 浅色 夜间 暗黑 light dark',
       run: () => el('theme-toggle')?.click(),
+    },
+    {
+      group: '界面色系与外观',
+      label: '切换流畅模式 / 毛玻璃渲染特效',
+      hint: '性能',
+      keywords: '流畅 卡顿 性能 毛玻璃 远程桌面 服务器 lite glass performance',
+      run: () => el('perf-toggle')?.click(),
     },
   ];
 }

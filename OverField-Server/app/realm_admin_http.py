@@ -198,7 +198,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.fail(400, "invalid_request", "Invalid configuration revision.")
         response = admin.response_for(lambda: admin.execute(
             self.server.state, name, admin.decode_request(raw) if self.command == "POST" else values, self.server.request_stop,
-            authorize=authorize_operation, expected=tags[0] if tags else None, live_capacity=self.server.live_capacity))
+            authorize=authorize_operation, expected=tags[0] if tags else None,
+            live_capacity=self.server.live_capacity, live_game=self.server.live_game))
         headers = [("ETag", revision(response["result"]))] if response["ok"] and name in READ_CONFIG else []
         self.reply(200 if response["ok"] else STATUS[response["error"]["code"]], response, headers)
 
@@ -206,13 +207,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def listener(configuration, state, request_stop, live_capacity=None):
+def listener(configuration, state, request_stop, live_capacity=None, *, live_game=None):
     if configuration is None:
         yield None
         return
     port, bearer = configuration
     with AdminServer(("127.0.0.1", port), Handler) as server:
         server.live_capacity = live_capacity
+        server.live_game = live_game
         server.state = state
         server.request_stop = request_stop
         server.bearer = bearer
