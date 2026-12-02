@@ -63,6 +63,12 @@ def run(root, resources):
             equip(a, keys[0])
             assert ride(b, aid, 0).status == pb.StatusCode_PlayerChairRemoved
             equip(a, keys[1])
+            preset = pb.OutfitPreset(pend_pelvis=4645001)
+            assert ask(b, "OutfitPresetUpdate", char_id=101001, preset=preset).status == pb.StatusCode_OK
+            chair = 100_000_000_000 + bid * 1000 + 22
+            assert ask(a, "SceneSitChair", chair_id=chair, is_sit=True).status == pb.StatusCode_OK
+            assert ride(b, aid, 1).status == pb.StatusCode_CHAIR_LOOP
+            assert ask(a, "SceneSitChair", chair_id=chair, is_sit=False).status == pb.StatusCode_OK
             assert ride(b, 1, 1).status == pb.StatusCode_PlayerChairRemoved
             for seat in (-1, 2):
                 assert ride(b, aid, seat).status == pb.StatusCode_BAD_REQ
@@ -71,6 +77,7 @@ def run(root, resources):
             assert (rsp.status,rsp.player_id,rsp.chair_id,rsp.seat_id,rsp.is_sit) == (pb.StatusCode_OK,bid,aid,1,True)
             notified(a, bid, aid, 1, True)
             notified(c, bid, aid, 1, True)
+            assert ask(a, "SceneSitChair", chair_id=chair, is_sit=True).status == pb.StatusCode_CHAIR_LOOP
             assert ride(b, aid, 1).status == pb.StatusCode_OK
             assert ride(b, aid, 0).status == pb.StatusCode_PlayerSitOtherChair
             assert ride(c, aid, 1).status == pb.StatusCode_ChairSeatTaken

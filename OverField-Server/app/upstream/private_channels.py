@@ -238,10 +238,10 @@ def change(s,new_scene,new_channel):
             return_hand(s.player_id, s)
         if s.scene_id == HOME and is_public(s.realm_rules, s.channel_id):
             reclaim(s.player_id, s.channel_id, s)
+        s.home_seat = None
     if new_scene==HOME and s.channel_id!=new_channel:
         owner=owner_for(new_channel)
         if owner and owner!=s.player_id:db.conn.execute("UPDATE garden_info SET access_num=access_num+1 WHERE player_id=?",(owner,))
-    s.home_seat=None
     if new_scene == HOME and s.scene_id == HOME and s.channel_id != new_channel:
         from private_newcomer import record
         record(s, 156)

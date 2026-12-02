@@ -27,6 +27,19 @@ def available(session):
     return session.running and session.logged_in and not session.dungeon[0] and not getattr(session, "mp_room_team", 0)
 
 
+def would_loop(rider, owner):
+    # Follow the single support beneath each player, including vehicle passengers.
+    # Sitting in one's own vehicle is the normal driver position.
+    if not rider.fashion_rider and not rider.vehicle_riders:
+        return rider is owner
+    while owner is not rider:
+        seat = owner.fashion_seat or owner.vehicle_seat
+        if not seat or seat[0] is owner:
+            return False
+        owner = seat[0]
+    return True
+
+
 def broadcast(rider, owner, seat, room, sitting, exclude=None):
     notice = pb.SceneSitVehicleRsp(status=pb.StatusCode_OK, player_id=rider.player_id, chair_id=owner.player_id,
                                    seat_id=seat, is_sit=sitting)
@@ -97,6 +110,8 @@ def update(session, req, rsp):
         return pb.StatusCode_OK
     if other is not None:
         return pb.StatusCode_ChairSeatTaken
+    if owner is not session and would_loop(session, owner):
+        return pb.StatusCode_CHAIR_LOOP
     session.commit_callbacks.append((occupy, (session, owner, req.seat_id, room, equipped)))
     return pb.StatusCode_OK
 

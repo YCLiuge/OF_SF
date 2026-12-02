@@ -1,6 +1,5 @@
 from network.packet_handler import PacketHandler, packet_handler
 from network.msg_id import MsgId
-from config import Config
 
 from proto.net_pb2 import (
     ChangeSceneChannelReq,
@@ -8,9 +7,7 @@ from proto.net_pb2 import (
     SceneDataNotice,
     ServerSceneSyncDataNotice,
     StatusCode,
-    PackNotice,
     SceneActionType,
-    ChatMsgRecordInitNotice,
 )
 
 import server.scene_data as scene_data
@@ -29,19 +26,14 @@ class Handler(PacketHandler):
             session.send(MsgId.ChangeSceneChannelRsp,ChangeSceneChannelRsp(status=status),packet_id)
             return
         scene, channel = route
-        # 向其他玩家广播离开事件
-        notice = ServerSceneSyncDataNotice()
-        notice.status = StatusCode.StatusCode_OK
-        d = notice.data.add()
-        d.player_id = session.player_id
-        sd = d.server_data.add()
-        sd.action_type = SceneActionType.SceneActionType_LEAVE
-        scene_data.up_scene_action(session.scene_id, session.channel_id, notice)
-
         from private_bottle_intro import SCENE, PLAZA, departed
         if session.scene_id == SCENE and scene == PLAZA:
             departed(session)
-        if (session.scene_id, session.channel_id) != route:
+        moving = (session.scene_id, session.channel_id) != route
+        if moving:
+            notice = ServerSceneSyncDataNotice(status=StatusCode.StatusCode_OK)
+            notice.data.add(player_id=session.player_id).server_data.add(action_type=SceneActionType.SceneActionType_LEAVE)
+            scene_data.up_scene_action(session.scene_id, session.channel_id, notice)
             session.active_flag = None
             from private_field_activities import depart
             depart(session)
@@ -75,15 +67,11 @@ class Handler(PacketHandler):
             from private_inventory import store
             store(session)
 
-        # 广播加入消息
-        notice = ServerSceneSyncDataNotice()
-        notice.status = StatusCode.StatusCode_OK
-        d = notice.data.add()
-        d.player_id = session.player_id
-        sd = d.server_data.add()
-        sd.action_type = SceneActionType.SceneActionType_ENTER
-        sd.player.CopyFrom(session.scene_player)
-        scene_data.up_scene_action(session.scene_id, session.channel_id, notice)
+        if moving:
+            notice = ServerSceneSyncDataNotice(status=StatusCode.StatusCode_OK)
+            sd = notice.data.add(player_id=session.player_id).server_data.add(action_type=SceneActionType.SceneActionType_ENTER)
+            sd.player.CopyFrom(session.scene_player)
+            scene_data.up_scene_action(session.scene_id, session.channel_id, notice)
 
         if previous_scene != session.scene_id:
             make_Achieve(session, session.scene_id)
