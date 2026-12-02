@@ -156,6 +156,21 @@ def run(root):
             finally:
                 conn.close()
             assert call("GET","events.get")[1]["result"]["events"]==[daily]
+            conn=http.client.HTTPConnection("127.0.0.1",owner,timeout=3)
+            try:
+                conn.request("GET",api.OPERATIONS+"fireworks.get",headers={"Authorization":"Bearer "+token})
+                read=conn.getresponse()
+                headers={"Authorization":"Bearer "+token,"Content-Type":"application/json","If-Match":read.getheader("ETag")}
+                assert json.loads(read.read())["result"]=={}
+                daily_show={"mode":"daily","start":"21:10","minutes":5}
+                conn.request("POST",api.OPERATIONS+"fireworks.set",json.dumps(daily_show),headers)
+                saved=conn.getresponse()
+                assert saved.status==200 and json.loads(saved.read())["result"]==daily_show
+                conn.request("POST",api.OPERATIONS+"fireworks.set",'{}',headers)
+                stale=conn.getresponse()
+                assert stale.status==412 and json.loads(stale.read())["error"]["code"]=="config_changed"
+            finally:
+                conn.close()
             assert call("POST","rules.schedule",{"uid_start":2000000})[0]==400
             assert call("POST","rules.schedule",{"game_connections":72})[0]==400
             assert call("POST","rules.schedule",{"public_furniture_limit":2})[0]==200

@@ -9,9 +9,11 @@ import private_events
 import private_shop as shop
 import realm_plaza
 from realm_events import SAKURA
+from realm_event_cycles import Calendar
 
 
 _last_show = None
+_theme_calendar = None
 
 
 def window(instant,raw):
@@ -29,7 +31,11 @@ def window(instant,raw):
         if "/樱花季/" in themes[plaza["theme"]]["asset_path"]:
             return plaza["opens_at"],plaza["closes_at"]
         return None
-    for theme in themes.values():
+    global _theme_calendar
+    if _theme_calendar is None or _theme_calendar[0] is not themes:
+        _theme_calendar = themes, Calendar(themes.values())
+    shifted, _ = _theme_calendar[1].project(instant)
+    for theme in shifted.values():
         if "/樱花季/" in theme["asset_path"] and shop.in_window(theme,instant):
             return theme["opening_time"],theme["closing_time"]
     return None
@@ -39,15 +45,12 @@ def show(session,instant,raw=private_events.UNREAD_SETTINGS):
     if (session.scene_id!=HOME or session.dungeon[0] or getattr(session,"mp_room_team",0)
             or not is_public(session.realm_rules,session.channel_id)):
         return None
-    hour=show_hour()
-    if instant.hour!=hour or instant.minute>=10:
-        return None
     if raw is private_events.UNREAD_SETTINGS:
         raw = private_events.raw_settings()
     # Operator and authored windows compare local timestamps to the second.
     # Retain immutable wire bytes only while the inputs match, including a resource reload.
     global _last_show
-    key = (instant.replace(microsecond=0), instant.tzinfo, hour, raw)
+    key = (instant.replace(microsecond=0), instant.tzinfo, raw)
     activities, scene = res["Activity"], res["Scene"]
     cached = _last_show
     if cached is None or cached[0] != key or cached[1] is not activities or cached[2] is not scene:
@@ -62,6 +65,19 @@ def show_hour():
 
 def schedule(instant,raw):
     """Read-only preview for an operator or a simulated realm clock."""
+    config = private_events._decoded(raw).get("fireworks") or {}
+    if config.get("mode") == "disabled":
+        return None
+    if config.get("mode") == "daily":
+        hour, minute = map(int, config["start"].split(":"))
+        start = instant.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if instant < start:
+            start -= timedelta(days=1)
+        end = start + timedelta(minutes=config["minutes"])
+        if instant < end:
+            return pb.FireworksInfo(fireworks_id=10000, fireworks_start_time=int(start.timestamp()),
+                                    fireworks_duration_time=config["minutes"] * 60)
+        return None
     hour=show_hour()
     if instant.hour!=hour or instant.minute>=10:
         return None
@@ -71,6 +87,8 @@ def schedule(instant,raw):
     start=instant.replace(hour=hour,minute=0,second=0,microsecond=0)
     end=min(start+timedelta(minutes=10),datetime.fromisoformat(period[1]).replace(tzinfo=shop.CN)+timedelta(seconds=1))
     start=max(start,datetime.fromisoformat(period[0]).replace(tzinfo=shop.CN))
+    if end <= start:
+        return None
     return pb.FireworksInfo(fireworks_id=10000,fireworks_start_time=int(start.timestamp()),
                             fireworks_duration_time=int((end-start).total_seconds()))
 

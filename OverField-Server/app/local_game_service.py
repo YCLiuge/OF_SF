@@ -292,6 +292,7 @@ class Session:
         self.logout_requested=False
         self.running=True
         self.logged_in=self.remote=False
+        self.last_activity_at=0
         self.responses=[]
         self.commit_callbacks=[]
         self.pending_publish=None
@@ -602,6 +603,10 @@ class LocalGameService:
     def online_slots(self):
         with self.scene_lock:
             return frozenset(self.active.keys())
+
+    def online_activity(self):
+        with self.scene_lock:
+            return {slot: session.last_activity_at for slot, session in self.active.items()}
 
     def kick_slot(self, slot, *, purge=False):
         with self.slot_available:
@@ -1346,12 +1351,18 @@ class LocalGameService:
                 # Scene construction reads committed poses, including switches to this same scene.
                 self._flush_poses(s.player_id)
             previous_key = s.scene_membership
+            activity_at = 0
             try:
                 with timed_transaction(db.conn):
                     if s.logged_in and msg_id==MsgId.PlayerMainDataReq:
                         raise ValueError("Request main data once per session")
                     notice_sync.tod_time=int((21600+time.time()*50)%86400)
                     result = self.handlers[msg_id].handle(s,body,packet_id)
+                    if s.logged_in and msg_id in (MsgId.PlayerMainDataReq, MsgId.PlayerPingReq):
+                        activity_at = int(time.time())
+                        if msg_id == MsgId.PlayerMainDataReq:
+                            db.conn.execute("UPDATE players SET last_login_time=MAX(COALESCE(last_login_time,0),?) "
+                                            "WHERE player_id=?", (activity_at, s.player_id))
                     if msg_id in (MsgId.ChangeSceneChannelReq,MsgId.PlayerMainDataReq):
                         db.conn.execute("INSERT OR REPLACE INTO private_locations(player_id,scene,channel) VALUES(?,?,?)",(s.player_id,s.scene_id,s.channel_id))
                     key = (s.scene_id,s.channel_id) if s.logged_in and not s.dungeon[0] else None
@@ -1370,6 +1381,8 @@ class LocalGameService:
                 scene_data._scene.clear()
                 scene_data._rec_list.clear()
                 raise
+            if activity_at:
+                s.last_activity_at = max(s.last_activity_at, activity_at)
             scene_data.sync_chat_channels(s)
             if previous_key != s.scene_membership:
                 from private_vehicle_seats import depart as leave_vehicle
@@ -1567,7 +1580,7 @@ class LocalGameService:
                 import private_shop
                 try:
                     with db.conn:
-                        if not purged:
+                        if not purged and s.last_activity_at:
                             touch(s.player_id,private_shop.now(),False)
                         self.gomoku.depart(s.player_id)
                         if not self.closing.is_set():

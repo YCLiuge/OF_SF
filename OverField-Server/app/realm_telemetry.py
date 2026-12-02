@@ -36,7 +36,14 @@ def _safe_scalar(conn: sqlite3.Connection, sql: str, args=(), default=0):
         return default
 
 
-def list_accounts(state: Path, data: dict, *, online_slots=None) -> dict:
+UNRECORDED_LOGIN = 1700000000
+
+
+def latest_activity(*stamps):
+    return max((stamp for stamp in stamps if type(stamp) is int and stamp > UNRECORDED_LOGIN), default=None)
+
+
+def list_accounts(state: Path, data: dict, *, online_activity=None) -> dict:
     query_raw = (data.get("query") or "").strip()
     limit = int(data.get("limit", 40))
     offset = int(data.get("offset", 0))
@@ -60,6 +67,7 @@ def list_accounts(state: Path, data: dict, *, online_slots=None) -> dict:
         has_uids = played and "realm_public_uids" in game_tables
         has_gm = "gm_grants" in game_tables
         has_epochs = "realm_password_epochs" in main_tables
+        has_presence = played and "referral_presence" in game_tables
 
         joins = " FROM realm_accounts a JOIN profiles p USING(slot)"
         if has_epochs:
@@ -70,6 +78,8 @@ def list_accounts(state: Path, data: dict, *, online_slots=None) -> dict:
             joins += " LEFT JOIN game.realm_public_uids u ON u.player_id=g.player_id"
         if has_gm:
             joins += " LEFT JOIN game.gm_grants gm ON gm.slot=a.slot"
+        if has_presence:
+            joins += " LEFT JOIN game.referral_presence presence ON presence.player=g.player_id"
 
         uid_expr = "coalesce(u.uid, g.player_id)" if has_uids else ("g.player_id" if played else "NULL")
         nick_expr = "coalesce(g.player_name, p.nickname)" if played else "p.nickname"
@@ -80,6 +90,7 @@ def list_accounts(state: Path, data: dict, *, online_slots=None) -> dict:
         likes_expr = "coalesce(g.garden_like_num, 0)" if played else "0"
         created_expr = "g.create_time" if played else "p.created"
         login_expr = "g.last_login_time" if played else "NULL"
+        seen_expr = "presence.last_seen" if has_presence else "NULL"
         gm_expr = "CASE WHEN gm.slot IS NOT NULL THEN 1 ELSE 0 END" if has_gm else "0"
 
         where = ""
@@ -90,20 +101,19 @@ def list_accounts(state: Path, data: dict, *, online_slots=None) -> dict:
             params = [needle, needle, f"%{query_raw}%"]
 
         total = db.execute("SELECT COUNT(*)" + joins + where, params).fetchone()[0]
-        live_set = set(online_slots) if online_slots is not None else set()
-        if live_set and not query_raw and offset == 0:
-            placeholders = ",".join("?" for _ in live_set)
-            live_order = f"CASE WHEN a.slot IN ({placeholders}) THEN 1 ELSE {online_expr} END"
-            order = f" ORDER BY {live_order} DESC, coalesce({login_expr}, 0) DESC, a.username COLLATE NOCASE ASC LIMIT ? OFFSET ?"
-            query_params = [*params, *live_set, limit, offset]
-        else:
-            order = f" ORDER BY {online_expr} DESC, coalesce({login_expr}, 0) DESC, a.username COLLATE NOCASE ASC LIMIT ? OFFSET ?"
-            query_params = [*params, limit, offset]
+        live_expr = "NULL"
+        if online_activity is not None:
+            db.create_function("active_time", 1, online_activity.get, deterministic=True)
+            live_expr = "active_time(a.slot)"
+            online_expr = f"{live_expr} IS NOT NULL"
+        order = (f" ORDER BY {online_expr} DESC,"
+                 f" max(coalesce({login_expr},0), coalesce({seen_expr},0), coalesce({live_expr},0)) DESC,"
+                 " a.username COLLATE NOCASE ASC LIMIT ? OFFSET ?")
         select_cols = ", ".join([
             "a.username", "a.slot", epoch_expr, nick_expr, uid_expr,
-            level_expr, wlevel_expr, online_expr, likes_expr, created_expr, login_expr, gm_expr,
+            level_expr, wlevel_expr, online_expr, likes_expr, created_expr, login_expr, gm_expr, seen_expr, live_expr,
         ])
-        rows = db.execute("SELECT " + select_cols + joins + where + order, query_params).fetchall()
+        rows = db.execute("SELECT " + select_cols + joins + where + order, [*params, limit, offset]).fetchall()
         accounts = [
             {
                 "username": r[0],
@@ -113,10 +123,11 @@ def list_accounts(state: Path, data: dict, *, online_slots=None) -> dict:
                 "uid": r[4],
                 "level": r[5],
                 "world_level": r[6],
-                "is_online": bool(r[7]) or (r[1] in live_set),
+                "is_online": bool(r[7]),
                 "garden_likes": int(r[8] or 0),
                 "create_time": r[9],
                 "last_login_time": r[10],
+                "last_active_time": latest_activity(r[10], r[12], r[13]),
                 "is_gm": bool(r[11]),
             }
             for r in rows
@@ -176,7 +187,7 @@ def gm_overview(state: Path, limit: int = 40) -> dict:
         return {"administrators": admins, "records": records, "denied": denied}
 
 
-def collect_telemetry(state: Path, realm_status: dict, capacity: dict, *, online_slots=None) -> dict:
+def collect_telemetry(state: Path, realm_status: dict, capacity: dict, *, online_activity=None) -> dict:
     state = Path(state)
     auth_path = state / "identity.sqlite3"
     game_path = state / "game.sqlite"
@@ -230,8 +241,8 @@ def collect_telemetry(state: Path, realm_status: dict, capacity: dict, *, online
                     counts["online_characters"] = _safe_scalar(gdb, "SELECT COUNT(*) FROM players WHERE is_online=1")
         except sqlite3.OperationalError:
             pass
-    if online_slots is not None:
-        counts["online_characters"] = max(counts["online_characters"], len(online_slots))
+    if online_activity is not None:
+        counts["online_characters"] = max(counts["online_characters"], len(online_activity))
 
     # World & schedule summary
     enabled_pools = []
@@ -314,7 +325,7 @@ def collect_telemetry(state: Path, realm_status: dict, capacity: dict, *, online
     except Exception:
         pass
 
-    recent = list_accounts(state, {"limit": 8, "offset": 0}, online_slots=online_slots)["accounts"]
+    recent = list_accounts(state, {"limit": 8, "offset": 0}, online_activity=online_activity)["accounts"]
 
     reg_env = os.environ.get("OF_ACCOUNT_REGISTRATION")
     bind_env = os.environ.get("OF_BIND", "127.0.0.1")

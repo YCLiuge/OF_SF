@@ -7,6 +7,7 @@ from proto import net_pb2 as pb
 from private_dungeons import _table, reward_items
 import private_shop as shop
 from private_gameplay_transaction import grant_typed
+from realm_event_cycles import scope
 from utils import db
 from utils.achievement_dates import definitions, group_dates, remember_observed
 from private_achievement_progress import counts as book_counts
@@ -49,7 +50,7 @@ def _sign_cfg(aid):
 
 
 def _sign_days(player,activity,max_days,instant):
-    aid=activity["i_d"]
+    aid=scope(activity)
     # Use the same 04:00 UTC+8 rollover as the private realm's daily shops.
     day=(instant-timedelta(hours=4)).date().toordinal()
     key=str(aid)
@@ -100,7 +101,8 @@ def sign_in(session,req,rsp):
     instant=shop.now()
     activity=_table("Activity","activity").get(req.activity_id)
     if not activity or activity.get("new_activity_type")!=1:return pb.StatusCode_CFG_NOT_FOUND
-    if not private_events.current(activity, instant, private_events.settings()):return pb.StatusCode_Activity_Close
+    activity = private_events.current(activity, instant, private_events.settings(instant))
+    if activity is None:return pb.StatusCode_Activity_Close
     days=_sign_cfg(activity.get("activity_i_d",req.activity_id))
     entry=next((r for r in days if r["days"]==req.day),None)
     if not entry or not 1<=req.day<32:return pb.StatusCode_CFG_NOT_FOUND
@@ -110,7 +112,7 @@ def sign_in(session,req,rsp):
     amounts=Counter()
     for item in entry.get("activity_sign_reward_item",()):
         amounts[item["item_i_d"]]+=item["item_num"]
-    status=_reward(session,"activity_sign",f"{req.activity_id}:{req.day}",amounts,rsp)
+    status=_reward(session,"activity_sign",f"{scope(activity)}:{req.day}",amounts,rsp)
     rsp.reward_id=(mask|1<<req.day) if status==pb.StatusCode_OK else mask
     return status
 

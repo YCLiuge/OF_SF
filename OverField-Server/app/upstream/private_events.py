@@ -8,6 +8,7 @@ from proto import net_pb2 as pb
 from utils.res_loader import res
 import private_shop as shop
 from realm_events import DAILY, NEWCOMER, WISH, SAKURA, SCHEMA
+from realm_event_cycles import activity_calendars, activity_family
 import realm_plaza
 from utils import db
 
@@ -61,15 +62,34 @@ def active_arcade():
     return plaza["arcade"] if realm_plaza.active(plaza, shop.now()) else None
 
 
-def current(activity, instant, overrides):
+_cycle_catalog = None
+
+
+def effective(activity, instant, overrides):
     override = overrides.get(activity["i_d"])
     if override:
         if not override["enabled"]:
             return None
-        activity = dict(activity)
-        for field, column in (("opens_at", "opening_time"), ("closes_at", "closing_time")):
-            if override[field] is not None:
-                activity[column] = override[field]
+        if override["opens_at"] is not None or override["closes_at"] is not None:
+            return {**activity, **{column:override[field] for field, column in (
+                ("opens_at", "opening_time"), ("closes_at", "closing_time")) if override[field] is not None}}
+    group = activity_family(activity)
+    if group is None or not all(activity.get(key) for key in ("opening_time", "closing_time")):
+        return activity
+    global _cycle_catalog
+    source = res.index("Activity", "activity")
+    if _cycle_catalog is None or _cycle_catalog[0] is not source:
+        _cycle_catalog = source, activity_calendars(source.values())
+    calendar = _cycle_catalog[1].get(group)
+    if calendar and activity["i_d"] in calendar.rows:
+        return calendar.rows_for(calendar.cycle(instant))[activity["i_d"]]
+    return activity
+
+
+def current(activity, instant, overrides):
+    activity = effective(activity, instant, overrides)
+    if activity is None:
+        return None
     return activity if shop.in_window(activity, instant) else None
 
 
@@ -129,15 +149,14 @@ def _calendar(instant, overrides, returning):
         aid = activity["i_d"]
         if (aid in (DAILY, NEWCOMER, WISH) or aid in SAKURA or activity.get("new_activity_type") in (1, 2, 3, 6, 12, 13)
                 or activity.get("new_activity_type") in (8,9,10,11) or activity_dialogue(activity) or (aid in overrides and aid in realm_plaza.PAGES)):
-            override = overrides.get(aid, {})
-            if not override.get("enabled", True):
+            row = effective(activity, instant, overrides)
+            if row is None:
                 continue
-            for column, field, seconds in (("opening_time", "opens_at", 0), ("closing_time", "closes_at", 1)):
-                value = override.get(field) or activity.get(column)
+            for column, seconds in (("opening_time", 0), ("closing_time", 1)):
+                value = row.get(column)
                 if value:
                     bounds.append(datetime.fromisoformat(value).replace(tzinfo=shop.CN) + timedelta(seconds=seconds))
-            row = current(activity, instant, overrides)
-            if row and (row.get("new_activity_type") != 11 or returning):
+            if shop.in_window(row, instant) and (row.get("new_activity_type") != 11 or returning):
                 rows[aid] = row
     # A persistent client receives changes on its next normal heartbeat, including the daily reset.
     day = _day(instant)

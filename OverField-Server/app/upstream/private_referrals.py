@@ -1,13 +1,17 @@
 """Private activity invitation codes, returning players, task progress and per-period rewards."""
 from datetime import datetime, timedelta
+from hashlib import blake2s
 import secrets
 import time
 
 from network.msg_id import MsgId
+from network.packet_handler import PacketHandler, packet_handler
 from private_activity_rewards import deliver_once
 from utils.res_loader import res
 from private_social_profile import config
+from private_request import PreparedMutation, cached_mutation
 from proto import net_pb2 as pb
+from realm_event_cycles import scope, scope_id
 from server.scene_data import get_session
 from utils import db
 import private_shop as shop
@@ -62,6 +66,10 @@ def related(aid,kind):
                  and r.get("opening_time")==base.get("opening_time") and r.get("closing_time")==base.get("closing_time")),0)
 
 
+def related_scope(row, kind):
+    return scope({"i_d": related(row["i_d"], kind), "_rotation": row.get("_rotation")})
+
+
 def tasks(row):
     template=row["activity_i_d"]
     if row["new_activity_type"]==INVITE:
@@ -79,11 +87,11 @@ def order_count(pid):
 
 
 def counts(pid,row):
-    aid=row["i_d"]
+    aid=scope(row)
     kind=row["new_activity_type"]
     if kind==RETURN:
         from private_sandbag import progress
-        hits,days=progress(pid,related(aid,12))
+        hits,days=progress(pid,related_scope(row,12))
         return {183:hits,184:days,82:1}
     total,at_level=db.conn.execute("""SELECT COUNT(*),COALESCE(SUM(p.level>=3),0) FROM referral_links l
         JOIN players p ON p.player_id=l.guest WHERE l.activity=? AND l.owner=?""",(aid,pid)).fetchone()
@@ -120,14 +128,15 @@ def day_seen(pid,aid,instant):
 
 def view(s,row,instant,notify=True):
     pid,aid,kind=s.player_id,row["i_d"],row["new_activity_type"]
-    family=related(aid,RECALL) if kind==RETURN else aid
+    key_id=scope(row)
+    family=related_scope(row,RECALL) if kind==RETURN else key_id
     registered=db.conn.execute("SELECT 1 FROM referral_links WHERE activity=? AND guest=?",(family,pid)).fetchone()
     if kind==RETURN and registered and (notify or getattr(s,"referral_day",None)!=(instant-timedelta(hours=5)).date()):
         day_seen(pid,family,instant)
         s.referral_day=(instant-timedelta(hours=5)).date()
     progress=counts(pid,row)
-    awards=claimed(pid,aid)
-    key=(aid,tuple(progress.items()),frozenset(awards),bool(registered))
+    awards=claimed(pid,key_id)
+    key=(key_id,tuple(progress.items()),frozenset(awards),bool(registered))
     if not notify and getattr(s,"referral_views",{}).get(aid)==key:
         return
     notice=pb.ActivityInviteNotice(status=pb.StatusCode_OK) if kind==INVITE else pb.ActivityRecallNotice(status=pb.StatusCode_OK)
@@ -137,13 +146,18 @@ def view(s,row,instant,notify=True):
         if row.get(attr):
             setattr(entry.base,field,int(datetime.fromisoformat(row[attr]).replace(tzinfo=shop.CN).timestamp()*1000))
     if kind!=RETURN:
-        entry.invite_code=code_for(aid,pid)
+        entry.invite_code=code_for(key_id,pid)
     entry.been_invited=bool(registered)
     entry.rewarded_tasks.extend(sorted(awards))
     if kind==INVITE:
         all_counts=dict(db.conn.execute("""SELECT activity,COUNT(*) FROM referral_links WHERE owner=? AND activity IN
             (SELECT activity FROM referral_codes WHERE owner=?) GROUP BY activity""",(pid,pid)))
-        invite_counts={k:v for k,v in all_counts.items() if res.index("Activity","activity")[k]["new_activity_type"]==INVITE}
+        activities = res.index("Activity", "activity")
+        invite_counts = {}
+        for key,count in all_counts.items():
+            template = scope_id(key)
+            if activities.get(template, {}).get("new_activity_type") == INVITE:
+                invite_counts[template] = invite_counts.get(template, 0) + count
         entry.invited=progress[170]
         entry.invited_total=sum(invite_counts.values())
         update=pb.ActivityInviteCountUpdateNotice(status=pb.StatusCode_OK,invited_total=entry.invited_total)
@@ -183,30 +197,31 @@ def use(s,req,rsp,kind):
     found=db.conn.execute("SELECT activity,owner FROM referral_codes WHERE code=?",(code,)).fetchone()
     if not found or found[1]==pid:
         return pb.StatusCode_INVITE_CODE_NOT_EXIST
-    aid,owner=found
+    key,owner=found
+    aid = scope_id(key)
     instant=shop.now()
     row=row_for(aid,instant)
-    if not row or row["new_activity_type"]!=kind:
+    if not row or row["new_activity_type"]!=kind or scope(row) != key:
         return pb.StatusCode_ACTIVITY_INVITE_NOT_OPEN
     if kind==RECALL:
         paired=row_for(related(aid,RETURN),instant)
-        if not paired or not is_returning(pid,instant):
+        if not paired or scope(paired) != related_scope(row, RETURN) or not is_returning(pid,instant):
             return pb.StatusCode_ACTIVITY_INVITE_NOT_OPEN
         items=res.index("InteractionActivity","homecoming_reward")[paired["activity_i_d"]]["homecoming_reward_item"]
     else:
         items=res.index("ActivityInvite","activity_invite")[row["activity_i_d"]]["activity_invite_item"]
-    if db.conn.execute("SELECT 1 FROM referral_links WHERE activity=? AND guest=?",(aid,pid)).fetchone():
+    if db.conn.execute("SELECT 1 FROM referral_links WHERE activity=? AND guest=?",(key,pid)).fetchone():
         return pb.StatusCode_INVITE_CODE_ALREADY_FILLED
-    result=deliver_once(s,"referral_bind",aid,{r["item_i_d"]:r["item_num"] for r in items},rsp.rewards)
+    result=deliver_once(s,"referral_bind",key,{r["item_i_d"]:r["item_num"] for r in items},rsp.rewards)
     if result!=pb.StatusCode_OK:
         return result
-    db.conn.execute("INSERT INTO referral_links VALUES(?,?,?,?)",(aid,owner,pid,order_count(pid)))
+    db.conn.execute("INSERT INTO referral_links VALUES(?,?,?,?)",(key,owner,pid,order_count(pid)))
     if kind==RECALL:
-        day_seen(pid,aid,instant)
+        day_seen(pid,key,instant)
     for peer in get_session():
         if peer.player_id in (owner,pid):
             for active in getattr(peer,"referral_rows",()):
-                if active["i_d"]==aid or (kind==RECALL and active["i_d"]==paired["i_d"]):
+                if scope(active)==key or (kind==RECALL and scope(active)==scope(paired)):
                     view(peer,active,instant)
     return pb.StatusCode_OK
 
@@ -217,7 +232,7 @@ def claim(s,req,rsp,kinds):
     row=row_for(req.activity_id,instant)
     if not row or row.get("new_activity_type") not in kinds:
         return pb.StatusCode_ACTIVITY_INVITE_NOT_OPEN
-    pid,aid,goal=s.player_id,req.activity_id,req.condition_id
+    pid,aid,goal=s.player_id,scope(row),req.condition_id
     if row["new_activity_type"]==RETURN and not is_returning(pid,instant):
         return pb.StatusCode_ACTIVITY_INVITE_NOT_OPEN
     entry=next((t for t in tasks(row) if t[0]==goal),None)
@@ -250,3 +265,24 @@ def invite_claim(s,req,rsp):
 
 def recall_claim(s,req,rsp):
     return claim(s,req,rsp,(RECALL,RETURN))
+
+
+def handler(name, update):
+    request_type = getattr(pb, name + "Req")
+
+    @packet_handler(getattr(MsgId, name + "Req"))
+    class Handler(PacketHandler):
+        def handle(self, session, data, packet_id):
+            request = request_type.FromString(data)
+            aid = getattr(request, "activity_id", 0)
+            if not hasattr(request, "activity_id"):
+                code = request.code.strip().upper()
+                saved = db.conn.execute("SELECT activity FROM referral_codes WHERE code=?", (code,)).fetchone()
+                if saved:
+                    aid = scope_id(saved[0])
+            row = row_for(aid, shop.now())
+            key = scope(row) if row else None
+            receipt = PreparedMutation(request, blake2s(data).digest() if packet_id else b"")
+            return cached_mutation(session, name, receipt, packet_id, update, context=(key,))
+
+    return Handler

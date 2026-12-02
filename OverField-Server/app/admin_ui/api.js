@@ -181,6 +181,11 @@ export function fmtShortDate(val) {
   return String(val).slice(0, 16);
 }
 
+export function fmtPlayerActivity(player) {
+  if (player.last_active_time) return fmtShortDate(player.last_active_time);
+  return player.uid ? '暂无记录' : '未进图';
+}
+
 export function beijingOffsetWindow(days) {
   const now = new Date(Date.now() + 8 * 3600 * 1000);
   const end = new Date(now.getTime() + days * 86400 * 1000);

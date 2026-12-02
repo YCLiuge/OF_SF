@@ -148,11 +148,15 @@ def validate(settings):
     return settings
 
 
-def configure(state, settings=None, *, plaza=False, expected=None):
+def configure(state, settings=None, *, plaza=False, fireworks=False, expected=None):
+    section = "plaza" if plaza else "fireworks" if fireworks else None
     if settings is not None:
         if plaza:
             import realm_plaza
             settings = realm_plaza.validate(settings)
+        elif fireworks:
+            import realm_fireworks
+            settings = realm_fireworks.validate(settings)
         else:
             validate(settings)
     with exclusive_state(state, purpose="profiles") as root:
@@ -162,11 +166,11 @@ def configure(state, settings=None, *, plaza=False, expected=None):
             stored = conn.execute("SELECT settings FROM private_event_config WHERE id=1").fetchone()
             combined = json.loads(stored[0]) if stored else {"events": []}
             if settings is not None:
-                check(combined.get("plaza", {}) if plaza else {"events": combined["events"]}, expected)
-                if plaza:
-                    combined["plaza"] = settings
+                check(combined.get(section, {}) if section else {"events": combined["events"]}, expected)
+                if section:
+                    combined[section] = settings
                 else:
                     combined["events"] = settings["events"]
                 conn.execute("INSERT OR REPLACE INTO private_event_config VALUES(1,?)",
                              (json.dumps(combined, separators=(",", ":")),))
-            return combined.get("plaza", {}) if plaza else {"events": combined["events"]}
+            return combined.get(section, {}) if section else {"events": combined["events"]}

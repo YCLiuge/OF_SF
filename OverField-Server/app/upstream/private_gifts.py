@@ -115,9 +115,10 @@ def claim(player, shop_id, grid_id, request_id, *, pool=0):
         return failure(pb.StatusCode_BAD_REQ)
     level = row[0]
     instant = shop.now()
-    key = shop.counter_key(grid,instant)
+    from private_battle_pass import payment_key, season_key, shop_season
+    battle_pass, season = shop_season(shop_id, instant)
+    key = shop.counter_key(grid, instant, season=season)
     bought = shop.count(player,key)
-    battle_pass = next((r for r in res["BattlePass"]["battle_pass"]["datas"] if r.get("shop_i_d")==shop_id),None)
     limit = grid.get("buy_max_count", -1)
     if (shop_id == 300 or battle_pass) and limit >= 0 and bought >= limit:
         return failure(pb.StatusCode_SHOP_GRID_BUY_NUM_LIMIT)
@@ -127,7 +128,10 @@ def claim(player, shop_id, grid_id, request_id, *, pool=0):
     if not alternatives:
         return failure(pb.StatusCode_CFG_NOT_FOUND)
     # Archived private gifts remain selectable. Prefer the dated variant corresponding to today.
-    goods = next((g for g in alternatives if shop.in_window(g,instant)),alternatives[-1])
+    goods = (shop.select_goods(grid, level, instant, season=season, pool_id=selected) if season
+             else next((g for g in alternatives if shop.in_window(g,instant)),alternatives[-1]))
+    if not goods:
+        return failure(pb.StatusCode_Activity_Close)
     totals = Counter()
     for item,num in ((goods.get("item_i_d"),goods.get("item_num",0)),
                      (goods.get("add_item_i_d"),goods.get("add_item_num",0))):
@@ -150,13 +154,14 @@ def claim(player, shop_id, grid_id, request_id, *, pool=0):
     if battle_pass:
         # An activation card already opened this track. Selling the private
         # all-rewards gift as well would pay its previously claimed tiers twice.
+        keys = (season_key(season),) if season else (
+            str(row["i_d"]) for row in res.index("Activity","activity").values()
+            if row.get("new_activity_type") == 3 and row.get("activity_i_d") == battle_pass["i_d"])
         if any(db.conn.execute("SELECT 1 FROM player_kv WHERE player_id=? AND ns='pass_card' AND k=? AND v<>0",
-                               (player, str(row["i_d"]))).fetchone()
-               for row in res.index("Activity","activity").values()
-               if row.get("new_activity_type") == 3 and row.get("activity_i_d") == battle_pass["i_d"]):
+                               (player, key)).fetchone() for key in keys):
             return failure(pb.StatusCode_BattlePass_HasBuy)
         owns_pass = db.conn.execute("SELECT 1 FROM player_kv WHERE player_id=? AND ns='private_pass' AND k=?",
-                                    (player,str(battle_pass["i_d"]))).fetchone()
+                                    (player,payment_key(season, battle_pass))).fetchone()
         if not owns_pass:
             for tier in battle_pass.get("battle_pass_level_ups", ()):
                 rewards = tier.get("battle_pass_reward", ())
@@ -201,7 +206,8 @@ def claim(player, shop_id, grid_id, request_id, *, pool=0):
                 ON CONFLICT(player_id) DO UPDATE SET over_due_time=excluded.over_due_time""",(player,expiry))
             extra.append((MsgId.MonthCardNotice,pb.MonthCardNotice(status=pb.StatusCode_OK,over_due_time=expiry)))
         if battle_pass:
-            db.conn.execute("INSERT OR IGNORE INTO player_kv VALUES(?,'private_pass',?,1)",(player,str(battle_pass["i_d"])))
+            db.conn.execute("INSERT OR IGNORE INTO player_kv VALUES(?,'private_pass',?,1)",
+                            (player,payment_key(season, battle_pass)))
             extra.append((MsgId.ActivityBattlePassBuyNotice,pb.ActivityBattlePassBuyNotice(
                 status=pb.StatusCode_OK,activity_battle_pass_id=battle_pass["i_d"],battle_pass_lv=1)))
         db.conn.execute("INSERT OR REPLACE INTO player_kv VALUES(?,'shop_buy',?,?)",(player,key,bought+1))

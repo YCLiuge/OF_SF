@@ -1,11 +1,13 @@
 """National 1.1.12 blessing-tree layouts, private balances and per-character redemptions."""
 from collections import Counter
+import json
 
 from network.msg_id import MsgId
 from proto import net_pb2 as pb
 from utils.res_loader import res
 import private_shop as shop
 from private_shop import now
+from realm_blessings import cycle_number, edition_window
 from utils import db
 
 
@@ -19,13 +21,44 @@ def known_nodes(stored, nodes):
     return list(dict.fromkeys(node for node in stored if node in nodes))
 
 
+def overrides():
+    from private_events import _decoded, raw_settings
+
+    return {row["id"]:row for row in _decoded(raw_settings()).get("blessings", ())}
+
+
+def period_for(layout_id, custom, cycle):
+    edition = res.index("BlessingTree", "blessing_tree", "blessing_tree_info_i_d").get(layout_id)
+    if edition is None:
+        return (), 0
+    key = edition["i_d"]
+    return edition_window(key, custom.get(key), cycle)
+
+
+def claims_for(player, tree, cycle):
+    if not cycle:
+        return db.get_bless_tree(player, tree)
+    row = db.conn.execute("SELECT v FROM player_kv WHERE player_id=? AND ns='blessing_cycle' AND k=?",
+                          (player, f"{cycle}:{tree}")).fetchone()
+    return json.loads(row[0]) if row else ()
+
+
+def save_claims(player, tree, cycle, claims):
+    if not cycle:
+        db.set_bless_tree(player, tree, claims)
+        return
+    db.conn.execute("INSERT OR REPLACE INTO player_kv VALUES(?,'blessing_cycle',?,?)",
+                    (player, f"{cycle}:{tree}", json.dumps(claims)))
+
+
 def query(session, req, rsp):
     rsp.def_id = req.def_id
     nodes = layout(req.def_id)
     if not nodes:
         return pb.StatusCode_CFG_NOT_FOUND
+    _, cycle = period_for(req.def_id, overrides(), cycle_number(now()))
     rsp.tress.SetInParent()
-    rsp.tress.tree_ids.extend(known_nodes(db.get_bless_tree(session.player_id, req.def_id), nodes))
+    rsp.tress.tree_ids.extend(known_nodes(claims_for(session.player_id, req.def_id, cycle), nodes))
     return pb.StatusCode_OK
 
 
@@ -49,11 +82,21 @@ def login_notice(player):
     stored = db.get_bless_tree(player)
     catalog = res.index("Item", "item")
     typed = shop.INSTANCE_TAGS | {pb.EBagItemTag_Fashion}
+    custom = overrides()
+    cycle = cycle_number(now())
+    repeated = {}
+    if cycle:
+        prefix = f"{cycle}:"
+        for key, raw in db.conn.execute("SELECT k,v FROM player_kv WHERE player_id=? AND ns='blessing_cycle' AND k LIKE ?",
+                                       (player, prefix + "%")):
+            repeated[int(key[len(prefix):])] = json.loads(raw)
     earned = Counter()
     for tree in res.index("BlessingTree", "blessing_tree_info"):
         nodes = layout(tree)
         claims = known_nodes(stored.get(tree, ()), nodes)
-        notice.trees[tree].tree_ids.extend(claims)
+        _, selected = period_for(tree, custom, cycle)
+        visible = known_nodes(repeated.get(tree, ()), nodes) if selected else claims
+        notice.trees[tree].tree_ids.extend(visible)
         for key in claims:
             row = nodes[key]
             template = row["reward_item_i_d"]
@@ -63,17 +106,6 @@ def login_notice(player):
     return notice
 
 
-def is_open(tree, period):
-    from private_events import _decoded,raw_settings
-    from realm_blessings import dates
-    overrides=_decoded(raw_settings()).get("blessings",())
-    match=next((row for row in overrides if row["id"]==tree),None)
-    if match is None:
-        return shop.in_window(period,now())
-    start,end=dates(match)
-    return match["enabled"] and start<=now().strftime("%Y-%m-%d %H:%M:%S")<=end
-
-
 def unlock(session, req, rsp):
     rsp.def_id, rsp.tree_id = req.def_id, req.tree_id
     player = session.player_id
@@ -81,11 +113,12 @@ def unlock(session, req, rsp):
     node = nodes.get(req.tree_id)
     if not node:
         return pb.StatusCode_CFG_NOT_FOUND
-    got = known_nodes(db.get_bless_tree(player, req.def_id), nodes)
+    instant = now()
+    window, cycle = period_for(req.def_id, overrides(), cycle_number(instant))
+    got = known_nodes(claims_for(player, req.def_id, cycle), nodes)
     if req.tree_id in got:
         return pb.StatusCode_PLAYER_BLESS_TREE_EXIST
-    period = res.index("BlessingTree", "blessing_tree", "blessing_tree_info_i_d").get(req.def_id)
-    if not period or not is_open(req.def_id, period):
+    if not window or not window[0] <= instant.strftime("%Y-%m-%d %H:%M:%S") <= window[1]:
         return pb.StatusCode_Activity_Close
     parent = node.get("relate_box_i_d")
     if parent and parent not in got:
@@ -104,7 +137,7 @@ def unlock(session, req, rsp):
         stock.main_item.base_item.num -= amount
         db.set_item_detail(player, stock.SerializeToString(), currency)
         shop.award(player, {node["reward_item_i_d"]:node["reward_item_count"]}, grant, notice)
-        db.set_bless_tree(player, req.def_id, got + [req.tree_id])
+        save_claims(player, req.def_id, cycle, got + [req.tree_id])
     except (shop.UnsupportedGoods, OverflowError):
         db.conn.execute("ROLLBACK TO bless_tree_node")
         return pb.StatusCode_CFG_NOT_FOUND

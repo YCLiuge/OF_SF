@@ -1,4 +1,4 @@
-import { api, state, h, fmtNum, fmtTime, fmtShortDate, copyText, notify } from './api.js';
+import { api, state, h, fmtNum, fmtTime, fmtPlayerActivity, copyText, notify } from './api.js';
 import { rewardPicker } from './reward_picker.js';
 
 const KIND_LABELS = {
@@ -160,7 +160,7 @@ export async function renderPlayers(host, ctx, opts = {}) {
             h('span', 'mono', `登录账号：${acct.username}`),
             acct.level && h('span', 'mono', `Lv.${acct.level} · 世界 W${acct.world_level ?? 1}`),
             acct.birthday && h('span', null, `生日：${acct.birthday}`),
-            h('span', null, `最后登录：${fmtShortDate(acct.last_login_time)}`)
+            h('span', null, `最后活跃 ${fmtPlayerActivity(acct)}`)
           )
         ),
         h('div', 'row-actions',
@@ -800,7 +800,7 @@ export async function renderPlayers(host, ctx, opts = {}) {
                 h('th', null, '等级 / 世界'),
                 h('th', null, '家园赞'),
                 h('th', null, '状态与权限'),
-                h('th', null, '最后登录'),
+                h('th', null, '最后活跃'),
                 h('th', null, '操作')
               )
             ),
@@ -824,7 +824,7 @@ export async function renderPlayers(host, ctx, opts = {}) {
                     ' ',
                     r.is_gm && h('span', 'tag accent', 'GM')
                   ),
-                  h('td', 'mono muted-note', fmtShortDate(r.last_login_time)),
+                  h('td', 'mono muted-note', fmtPlayerActivity(r)),
                   h('td', null,
                     h('div', 'row-actions',
                       state.operations['accounts.detail'] && h('button', {

@@ -129,6 +129,10 @@ OPERATIONS = {
                            {"theme": ID, "arcade": {"type": "integer", "minimum": 0},
                             "activities": {"type": "array", "maxItems": 64, "items": ID},
                             "opens_at": STRING, "closes_at": STRING}),
+    "fireworks.get": operation("any", "读取罗塔广场烟花安排。", read_only=True),
+    "fireworks.set": operation("any", "设置广场烟花的每日北京时间和时长，或关闭烟花。空对象沿用活动排期。",
+                               {"mode": {"type": "string", "enum": ["daily", "disabled"]},
+                                "start": STRING, "minutes": {"type": "integer", "minimum": 1, "maximum": 10}}),
     "events.catalog": operation("any", "List supported native activity pages, game schedules and rewards.", read_only=True),
     "events.get": operation("any", "Read this realm's activity overrides.", read_only=True),
     "events.set": operation("any", "Replace the overrides for native activity pages.",
@@ -292,7 +296,6 @@ def validate(value, schema, name="input"):
 
 
 def run(state, name, data, request_stop, expected=None, live_capacity=None, live_game=None):
-    online_slots = live_game.online_slots() if live_game is not None else None
     if name == "rewards.catalog":
         from realm_reward_catalog import search
         return search(data)
@@ -307,7 +310,7 @@ def run(state, name, data, request_stop, expected=None, live_capacity=None, live
         return result
     if name == "accounts.list":
         from realm_telemetry import list_accounts
-        return list_accounts(state, data, online_slots=online_slots)
+        return list_accounts(state, data, online_activity=live_game.online_activity() if live_game else None)
     if name in ("accounts.find", "accounts.detail", "accounts.reset", "accounts.kick",
                 "accounts.profile.update", "accounts.items.mutate", "accounts.delete"):
         import realm_account_admin
@@ -370,6 +373,10 @@ def run(state, name, data, request_stop, expected=None, live_capacity=None, live
         return realm_events.configure(state, plaza=True) if (state / "identity.sqlite3").is_file() else {}
     if name == "plaza.set":
         return realm_events.configure(state, data, plaza=True, expected=expected)
+    if name == "fireworks.get":
+        return realm_events.configure(state, fireworks=True) if (state / "identity.sqlite3").is_file() else {}
+    if name == "fireworks.set":
+        return realm_events.configure(state, data, fireworks=True, expected=expected)
     if name == "rules.catalog":
         from realm_operator_forms import star_templates
         return {"templates": star_templates()}
@@ -407,7 +414,7 @@ def run(state, name, data, request_stop, expected=None, live_capacity=None, live
             "limit": (realm_rules.configure(state, {}) if (state / "identity.sqlite3").is_file() else realm_rules.RealmRules()).game_connections,
             "used": None,
         }
-        return collect_telemetry(state, status(state), cap, online_slots=online_slots)
+        return collect_telemetry(state, status(state), cap, online_activity=live_game.online_activity() if live_game else None)
     if name == "realm.stop":
         if status(state)["lifecycle"] not in ("running", "stopping"):
             raise ValueError("The selected realm has no running server")

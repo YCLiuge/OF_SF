@@ -170,9 +170,11 @@ class Assets:
             finally:
                 temporary.unlink(missing_ok=True)
 
-    def select_plaza(self, config):
+    def select_plaza(self, config, *, instant=None):
         import plaza_assets
         from realm_blessings import validate_plan
+        from realm_event_cycles import CN, client_dates, stamp
+        from datetime import datetime
         series = RESOURCE_SERIES[getattr(self, "build", BUILD)]
         stock_bundle = series.patches[self.patch].plaza_bundle
         if not series.edit_plaza:
@@ -180,7 +182,21 @@ class Assets:
                 return self.patch
             config = {}
         else:
-            config = validate_plan(config, active_only=True)
+            instant = instant or datetime.now(CN)
+            config = validate_plan(config, active_only=True, instant=instant)
+            activity_dates, theme_dates, arcade_dates = client_dates(instant)
+            now = stamp(instant)
+            if activity_dates:
+                config["rotation_activities"] = activity_dates
+                festival = next((activity_dates[aid] for aid in (260326150, 260815150) if
+                                 aid in activity_dates and activity_dates[aid][0] <= now <= activity_dates[aid][1]), None)
+                if festival:
+                    config["rotation_festival"] = festival
+            if "theme" not in config:
+                if theme_dates:
+                    config["rotation_themes"] = plaza_assets.rotating_themes(theme_dates, now, stock_bundle)
+                if arcade_dates:
+                    config["rotation_arcades"] = arcade_dates
         with self.plaza_lock:
             if config == self.plaza_config:
                 return self.plaza_version

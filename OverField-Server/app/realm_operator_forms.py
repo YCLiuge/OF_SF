@@ -1,5 +1,6 @@
 """Human-readable choices for existing owner operations."""
 from functools import lru_cache
+from datetime import datetime
 import json
 from pathlib import Path
 
@@ -14,7 +15,15 @@ def activity_names():
 
 
 def titled_events(entries):
+    from realm_event_cycles import CN, stock_activities
+
     names = activity_names()
+    now = datetime.now(CN)
+    shifted = {}
+    for series in stock_activities().values():
+        cycle = series.cycle(now)
+        if cycle:
+            shifted.update(series.rows_for(cycle))
     result = []
     for row in entries:
         official = names.get(str(row["id"]))
@@ -23,7 +32,11 @@ def titled_events(entries):
             official = row["name"]
         if not official:
             official = {"activity_gift": "活动礼包", "photo_show": "摄影投稿", "turntable": "扭蛋机"}.get(row["kind"], row["name"])
-        result.append({**row, "name": official})
+        item = {**row, "name": official}
+        if rotated := shifted.get(row["id"]):
+            item.update(rotation=rotated["_rotation"], rotation_opens_at=rotated["opening_time"],
+                        rotation_closes_at=rotated["closing_time"])
+        result.append(item)
     return result
 
 

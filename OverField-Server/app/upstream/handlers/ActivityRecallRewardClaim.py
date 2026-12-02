@@ -1,4 +1,3 @@
-from private_request import handler
-from private_referrals import recall_claim
+from private_referrals import handler, recall_claim
 
-Handler = handler("ActivityRecallRewardClaim", recall_claim, replay=True)
+Handler = handler("ActivityRecallRewardClaim", recall_claim)

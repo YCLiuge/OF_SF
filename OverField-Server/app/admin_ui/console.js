@@ -47,7 +47,7 @@ const WORKBENCHES = [
     items: [
       { id: 'gacha', title: '招募卡池工作台', keywords: '招募 抽卡 卡池 概率 保底 up 复刻 探索员 映像 gacha', render: renderGachaStudio, countFn: t => t?.world?.enabled_pools?.length },
       { id: 'events', title: '活动排期工作台', keywords: '活动 签到 通行证 扭蛋 烟花 礼包 日历 events', render: renderEventsStudio },
-      { id: 'world', title: '舞台与祈愿树', keywords: '罗塔 广场 海上舞台 街机 祈愿树 兑换 节点 plaza blessings', render: renderWorldDirector },
+      { id: 'world', title: '舞台与祈愿树', keywords: '罗塔 广场 海上舞台 烟花 街机 祈愿树 兑换 节点 plaza blessings fireworks', render: renderWorldDirector },
     ],
   },
   {
@@ -262,6 +262,7 @@ function renderRail() {
 
 function inferSubTab(routeId, term) {
   if (!term) return {};
+  if (routeId === 'world' && (term.includes('烟花') || term.includes('firework'))) return { tab: 'fireworks' };
   if (routeId === 'world' && term.includes('祈愿')) return { tab: 'blessings' };
   if (routeId === 'rewards') {
     if (term.includes('兑换') || term.includes('礼包码')) return { tab: 'codes' };

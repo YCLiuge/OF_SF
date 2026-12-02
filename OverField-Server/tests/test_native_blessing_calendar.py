@@ -1,6 +1,6 @@
 """Exercise edition overrides, private resource delivery and stock blessing node redemptions."""
 import argparse
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 from pathlib import Path
 import struct
@@ -107,6 +107,78 @@ def run(root, resources):
     print("PASS native blessing edition catalog, independent realm and resource schedules, validation, dates, claims, restart and reset.")
 
 
+def replay(root, resources):
+    from private_bless_tree import login_notice
+
+    identity = LocalIdentity(root/"identity.sqlite3")
+    account = identity.create_profile("祈愿循环")
+    game = LocalGameService(identity,root,resources,port=0)
+    stock, first, replay_start = realm_blessings.replay_calendar()
+    assert first == datetime(2025,5,1,tzinfo=CN)
+    assert replay_start == datetime(2027,4,4,tzinfo=CN)
+    assert stock[20004][1] == replay_start - timedelta(seconds=1)
+    assert 107 not in stock and len(stock) == 62
+    duration = replay_start - first
+    before = replay_start - timedelta(seconds=1)
+    assert realm_blessings.validate_plan({}, active_only=True, instant=before) == {}
+    plan = realm_blessings.validate_plan({}, active_only=True, instant=replay_start)["blessings"]
+    expected = {row["id"]: row for row in plan}
+    assert set(expected) == set(stock)
+    for tree, dates in stock.items():
+        shifted = tuple(datetime.fromisoformat(date).replace(tzinfo=CN) for date in realm_blessings.dates(expected[tree]))
+        assert shifted == tuple(date + duration for date in dates)
+    assert realm_blessings.validate_plan({}, active_only=True, instant=replay_start+timedelta(days=56))["blessings"] == plan
+    adjusted = {row["id"]:row for row in realm_blessings.replay_plan([CLOSE], replay_start)}
+    assert adjusted[115] == CLOSE and adjusted[101] == expected[101]
+
+    when = [first]
+    seq = iter(range(100,115))
+    table = json.loads((resources/"data/BlessingTree.json").read_bytes())
+    root_node = next(r for r in table["blessing_tree_info"]["datas"] if r["i_d"] == 101)["blessing_tree_info_group_info"][0]
+    item, cost = root_node["item_i_d"], root_node["item_count"]
+    node = root_node["box_i_d"]
+
+    def exchange(sock):
+        return call(sock,"BlessTreeUnlock",next(seq),def_id=101,tree_id=node).status
+
+    def claims(sock):
+        return list(call(sock,"BlessTree",next(seq),def_id=101).tress.tree_ids)
+
+    with patch("private_bless_tree.now", side_effect=lambda:when[0]):
+        game.start()
+        try:
+            sock,_,player = login(game.port,identity.issue_ticket(*account))
+            with sock:
+                join(sock)
+                with game.lock, db.conn:
+                    set_balance(player,item,cost*3)
+                assert exchange(sock)==pb.StatusCode_OK and claims(sock)==[node]
+                when[0] = before
+                assert claims(sock)==[node]
+                when[0] = replay_start
+                assert not claims(sock)
+                with game.lock, db.conn:
+                    assert not login_notice(player).trees[101].tree_ids
+                assert exchange(sock)==pb.StatusCode_OK and claims(sock)==[node]
+                assert exchange(sock)==pb.StatusCode_PLAYER_BLESS_TREE_EXIST and balance(player,item)==cost
+        finally:
+            game.stop()
+        game.start()
+        try:
+            sock,_,player = login(game.port,identity.issue_ticket(*account))
+            with sock:
+                join(sock)
+                assert claims(sock)==[node]
+                with game.lock, db.conn:
+                    assert list(login_notice(player).trees[101].tree_ids)==[node]
+                when[0] = replay_start+duration
+                assert not claims(sock) and exchange(sock)==pb.StatusCode_OK and balance(player,item)==0
+                assert db.get_bless_tree(player,101)==[node]
+        finally:
+            game.stop()
+    print("PASS blessing calendar rollover, unchanged overlapping dates, manual priority and independent per-cycle redemption history.")
+
+
 def inspect_bundle(blob):
     from plaza_assets import _lz4
     header=blob.index(b"\0",blob.index(b"\0",12)+1)+1
@@ -167,6 +239,18 @@ def client_resource(client):
             a,b=seen[tree][field]
             expected[a:b]=value.encode()
     assert expected==changed and assets.select_plaza({})==baseline
+    _, _, replay_start = realm_blessings.replay_calendar()
+    loop = realm_blessings.validate_plan({}, active_only=True, instant=replay_start)
+    rotated_version = assets.select_plaza(loop)
+    assert rotated_version not in (baseline, version)
+    name = next(f for f in assets.plaza_versions[rotated_version] if f.endswith(".bundle"))
+    with assets.open(name) as src:
+        rotated = inspect_bundle(src.read())[begin:begin+size]
+    for tree, row in ((row["id"], row) for row in loop["blessings"]):
+        for field, date in enumerate(realm_blessings.dates(row), 2):
+            a, b = seen[tree][field]
+            assert rotated[a:b].decode() == date
+    assert assets.select_plaza(loop)==rotated_version
     print("PASS stock 1.1.12 client resource delivery, two selected date pairs, all other bytes unchanged and default calendar restored.")
 
 
@@ -177,5 +261,7 @@ if __name__=="__main__":
     args=cli.parse_args()
     with TemporaryDirectory() as tmp:
         run(Path(tmp),args.resources)
+    with TemporaryDirectory() as tmp:
+        replay(Path(tmp),args.resources)
     if args.client:
         client_resource(args.client)

@@ -4,7 +4,6 @@ from datetime import timedelta
 from network.msg_id import MsgId
 from proto import net_pb2 as pb
 import private_battle_pass as passes
-import private_events
 from private_gameplay_transaction import run
 import private_shop as shop
 from utils import db
@@ -35,19 +34,18 @@ def _activate(session, req, rsp, pending):
 
     if req.item_id != 128 or req.num != 1:
         return pb.StatusCode_BAD_REQ
-    overrides = private_events.settings(instant)
-    active = [opened for row in res.index("Activity","activity").values()
-              if row.get("new_activity_type") == 3 and (opened := private_events.current(row, instant, overrides))]
+    active = passes.active_seasons(instant)
     if len(active) != 1:
         return pb.StatusCode_Activity_Close
     row = active[0]
     template = passes._template(row)
     if not template:
         return pb.StatusCode_CFG_NOT_FOUND
-    if passes._read(player, "private_pass", template["i_d"]) or passes._read(player, "pass_card", row["i_d"]):
+    key = passes.season_key(row)
+    if passes._read(player, "private_pass", passes.payment_key(row, template)) or passes._read(player, "pass_card", key):
         return pb.StatusCode_BattlePass_HasBuy
     pending.balances.change(req.item_id, -1)
-    passes._write(player, "pass_card", row["i_d"], 1)
+    passes._write(player, "pass_card", key, 1)
     notice = pb.ActivityBattlePassInfoNotice(status=pb.StatusCode_OK)
     passes._pass_info(session, notice, row, template, instant)
     info = notice.info[0]

@@ -5,6 +5,7 @@ from pathlib import Path
 import sqlite3
 import sys
 from tempfile import TemporaryDirectory
+import time
 from unittest.mock import patch
 
 TESTS_DIR = Path(__file__).resolve().parent
@@ -19,6 +20,7 @@ from native_account_seats import NativeAccountSeats
 import realm_admin
 import realm_accounts
 from test_game_realm import join, login, next_msg
+from test_observed_initialization import call
 
 
 def main():
@@ -72,13 +74,19 @@ def main():
             res = login(game.port, reg["ticket"])
             assert res is not None
             sock, _, _ = res
-            join(sock)
+            with patch("local_game_service.time", wraps=time) as game_time:
+                joined_at = int(time.time()) - 20
+                game_time.time.return_value = joined_at
+                join(sock)
 
             # Verify live online status in accounts.list, accounts.detail, and realm.telemetry
             listed = call_admin("accounts.list", {"query": "bili_tester"})
             assert listed["total"] == 1 and listed["accounts"][0]["is_online"] is True
+            assert listed["accounts"][0]["last_login_time"] == joined_at
             tel = call_admin("realm.telemetry")
             assert tel["counts"]["online_characters"] >= 1
+            never = next(row for row in tel["recent_players"] if row["account_ref"] == other["slot"])
+            assert never["uid"] is None and never["last_active_time"] is None
 
             det = call_admin("accounts.detail", {"account_ref": slot})
             assert det["account"]["is_online"] is True
@@ -86,6 +94,18 @@ def main():
             assert det["account"]["nickname"] == "樱庭测试员"
             uid = det["account"]["uid"]
             assert isinstance(uid, int) and uid > 0
+            pid = det["account"]["player_id"]
+            from utils import db
+            first_seen = joined_at + 1
+            with game.lock, db.conn:
+                db.conn.execute("UPDATE referral_presence SET last_seen=? WHERE player=?", (first_seen, pid))
+            with patch("local_game_service.time", wraps=time) as game_time:
+                beat_at = joined_at + 10
+                game_time.time.return_value = beat_at
+                assert call(sock, "PlayerPing").status == pb.StatusCode_OK
+            recent = call_admin("realm.telemetry")["recent_players"][0]
+            assert recent["account_ref"] == slot and recent["last_active_time"] == beat_at
+            assert call_admin("accounts.detail", {"account_ref": slot})["account"]["last_active_time"] == beat_at
 
             # Live grant while player is online -> PackNotice arrives on live TCP socket without kicking
             from realm_mail import warehouse_weapons
@@ -119,6 +139,15 @@ def main():
 
             det3 = call_admin("accounts.detail", {"account_ref": slot})
             assert det3["account"]["is_online"] is False
+            assert det3["account"]["last_active_time"] >= beat_at
+            # The previously unmaintained players.last_login_time stays at this sentinel in older saves.
+            from realm_telemetry import UNRECORDED_LOGIN
+            with game.lock, db.conn:
+                db.conn.execute("UPDATE players SET last_login_time=? WHERE player_id=?", (UNRECORDED_LOGIN, pid))
+                db.conn.execute("UPDATE referral_presence SET last_seen=? WHERE player=?", (first_seen, pid))
+            legacy = call_admin("accounts.list", {"query": "bili_tester"})["accounts"][0]
+            assert legacy["is_online"] is False and legacy["last_active_time"] == first_seen
+            assert call_admin("accounts.detail", {"account_ref": slot})["account"]["last_active_time"] == first_seen
             assert next(c["count"] for c in det3["currencies"] if c["item_id"] == 101) == 12345
 
             # Remove stackable item & remove weapon instance
@@ -185,7 +214,7 @@ def main():
                 sock.close()
             game.stop()
 
-    print("PASS live/offline account detail, item grant/set/remove, profile update, kick, deletion, and channel policy")
+    print("PASS account activity timestamps, legacy presence, live/offline account detail, inventory, profile, kick and deletion")
 
 
 if __name__ == "__main__":

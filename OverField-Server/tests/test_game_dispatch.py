@@ -313,7 +313,9 @@ class MountedClient(unittest.TestCase):
             self.skipTest("No item icon correction for this stock package")
         with assets.open_stock(digest + ".bundle") as file:
             original = inspect_bundle(file.read())
-        version = assets.select_plaza({})
+        from realm_event_cycles import stock_activities, stock_arcades, stock_themes
+        before_replay = min(series.start for series in (*stock_activities().values(), stock_arcades(), stock_themes()))
+        version = assets.select_plaza({}, instant=before_replay)
         self.assertNotEqual(version, assets.patch)
         files = assets.plaza_versions[version]
         updated = inspect_bundle(next(data for name, data in files.items() if name.endswith(".bundle")))
@@ -360,7 +362,7 @@ class MountedClient(unittest.TestCase):
                 self.assertIn(art_root + path.lower() + b".png", manifest)
             expected[item] = after
         self.assertEqual(rows(updated), expected)
-        self.assertEqual(assets.select_plaza({}), version)
+        self.assertEqual(assets.select_plaza({}, instant=before_replay), version)
 
     def test_scheduled_plaza_package(self):
         import struct

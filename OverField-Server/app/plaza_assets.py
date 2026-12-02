@@ -304,9 +304,49 @@ def _stage_dates(node, config, sheets):
     edit_dates(node, sheets, "Scene", 4, 3, {i: interval if i == theme else (OFF_START, OFF_END) for i in range(3,59)})
     selected = set(config["activities"])
     controlled = controlled_activities(selected)
-    edit_dates(node, sheets, "Activity", 1, 3, {i: interval if i in selected else (OFF_START, OFF_END) for i in controlled})
     edit_dates(node, sheets, "SeasonalMiniGames", 1, 2, {i: interval if i == config["arcade"] else (OFF_START, OFF_END)
                                                   for i in range(12000,12004)})
+    return {i: interval if i in selected else (OFF_START, OFF_END) for i in controlled}
+
+
+def rotating_themes(windows, now, bundle):
+    if bundle not in (NOVEMBER_BUNDLE, EVENING_BUNDLE):
+        return windows
+    # A few late themed editions reuse an earlier native row with the same prefab.
+    # When two logical rows target that slot, keep the active or nearest upcoming dates.
+    candidates = {}
+    for key, interval in windows.items():
+        native = NOVEMBER_THEME_ROWS.get(key, key)
+        candidates.setdefault(native, []).append(interval)
+    selected = {}
+    for key, intervals in candidates.items():
+        active = [value for value in intervals if value[0] <= now <= value[1]]
+        future = [value for value in intervals if value[0] > now]
+        selected[key] = max(active) if active else min(future) if future else max(intervals)
+    return selected
+
+
+def _calendar_dates(node, config, sheets):
+    from battle_pass_assets import apply as pass_dates
+
+    activity_dates = dict(config.get("rotation_activities", {}))
+    if "theme" in config:
+        activity_dates.update(_stage_dates(node, config, sheets))
+    else:
+        if config.get("rotation_themes"):
+            edit_dates(node, sheets, "Scene", 4, 3, config["rotation_themes"])
+        if config.get("rotation_arcades"):
+            edit_dates(node, sheets, "SeasonalMiniGames", 1, 2, config["rotation_arcades"])
+    if "rotation_festival" in config and not {260326150, 260815150}.intersection(config.get("activities", [])):
+        edit_dates(node, sheets, "NPC", 1, 4, {10301: config["rotation_festival"]})
+    if activity_dates:
+        edit_dates(node, sheets, "Activity", 1, 3, activity_dates)
+        pass_dates(node, sheets, activity_dates)
+    photos = {aid: (photo_deadline(aid, *window),) for aid, window in activity_dates.items()
+              if aid in photo_editions() and window != (OFF_START, OFF_END)
+              and aid not in config.get("activities", ())}
+    if photos:
+        edit_dates(node, sheets, "ActivityFashionShow", 1, 2, photos)
 
 
 def updated_bundle(blob, config):
@@ -338,8 +378,8 @@ def updated_bundle(blob, config):
         _open_rotating_abyss(node, *ABYSS_SHEETS[digest])
     if digest in ITEM_ICON_SHEETS:
         _edit_icons(node, *ITEM_ICON_SHEETS[digest], item_icon_replacements(digest))
-    if layout[0] and "theme" in config:
-        _stage_dates(node, config, layout[0])
+    if layout[0]:
+        _calendar_dates(node, config, layout[0])
     if layout[0] and config.get("blessings"):
         from realm_blessings import dates
         edit_dates(node,layout[0],"BlessingTree",1,2,{row["id"]:dates(row) if row["enabled"] else (OFF_START,OFF_END)

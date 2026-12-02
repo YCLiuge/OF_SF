@@ -266,6 +266,27 @@ def run(root, resources):
             with writer:
                 join_after_intro(writer)
                 concurrent_uploads(a, b, writer)
+            entry = dict(file=WEBP, title="循环投稿", is_activity=True)
+            with patch("private_photos.now",return_value=datetime(2024,8,15,12,tzinfo=CN)):
+                archived=call(a,"UploadPhotoShare",170,**entry)
+                assert archived.status==OK and archived.info.activity_id==8000
+            with patch("private_photos.now",return_value=datetime(2026,11,13,12,tzinfo=CN)):
+                rank=call(b,"PhotoShareSearch",171,search_type=pb.PhotoSearchType_Activity_Rank)
+                assert rank.status==OK and rank.total_num==0
+                # Reusing both the old payload and its packet ID is legal in a new edition.
+                reopened=call(a,"UploadPhotoShare",170,**entry)
+                assert reopened.status==OK and reopened.info.activity_id==8000
+                assert reopened.info.code!=archived.info.code
+                assert call(a,"UploadPhotoShare",170,**entry)==reopened
+                assert call(b,"PhotoShareDetail",172,code=archived.info.code).info.activity_id==8000
+                rank=call(b,"PhotoShareSearch",173,search_type=pb.PhotoSearchType_Activity_Rank)
+                assert [entry.code for entry in rank.activity_photos]==[reopened.info.code]
+                rows=execute(state,"photos.list",{"limit":1},None)["photos"]
+                assert rows[0]["code"]==reopened.info.code and rows[0]["activity"]==8000
+            with patch("private_photos.now",return_value=datetime(2026,11,20,12,tzinfo=CN)):
+                late=call(a,"UploadPhotoShare",174,**dict(entry,title="投稿截止后"))
+                assert late.status==pb.StatusCode_PS_ACTIVITY_UPLOAD_END
+                assert call(b,"PhotoShareSearch",175,search_type=pb.PhotoSearchType_Activity_Rank).total_num==1
     finally:
         game.stop()
     packed=root/"backup.zip"

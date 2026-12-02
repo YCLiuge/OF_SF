@@ -3,7 +3,6 @@ from network.msg_id import MsgId
 from proto import net_pb2 as pb
 from utils import db
 from utils.res_loader import res
-import private_events
 import private_gifts
 import private_shop as shop
 from private_wishes import send_mail
@@ -30,11 +29,8 @@ def describe_once(session, board):
 
 
 def pass_shops(instant):
-    overrides = private_events.settings(instant)
-    passes = res.index("BattlePass", "battle_pass")
-    return {passes[row["activity_i_d"]]["shop_i_d"] for row in res.index("Activity", "activity").values()
-            if row.get("new_activity_type") == 3 and row.get("activity_i_d") in passes
-            and private_events.current(row, instant, overrides)}
+    from private_battle_pass import _template, active_seasons
+    return {_template(row)["shop_i_d"]: row for row in active_seasons(instant)}
 
 
 def expired(mail, instant):
@@ -44,25 +40,30 @@ def expired(mail, instant):
 def issue(session, code, pending):
     player = session.player_id
     instant = shop.now()
-    boards = {CATEGORIES[code]} if CATEGORIES[code] is not None else pass_shops(instant)
+    from private_battle_pass import rotation_key
+    boards = {CATEGORIES[code]: None} if CATEGORIES[code] is not None else pass_shops(instant)
     level = db.get_players_info(player, "level")[0]
     available = 0
     for entry in private_gifts.catalog():
         board, grid_id = entry["shop"], entry["grid"]
         if board not in boards:
             continue
+        season = boards[board]
         grid = next(g for g in res.index("Shop", "grid")[board]["items"] if g["grid_i_d"] == grid_id)
-        bought = shop.count(player, shop.counter_key(grid, instant))
+        bought = shop.count(player, shop.counter_key(grid, instant, season=season))
         limit = grid.get("buy_max_count", -1)
         if limit >= 0 and bought >= limit:
             continue
         pool = grid.get("first_buy_shop_pool_i_d", entry["pool"]) if not bought else entry["pool"]
-        goods = next((r for r in res.index("Shop", "pool")[pool]["items"]
-                      if r.get("min_level", 1) <= level <= r.get("max_level", 100)), None)
+        goods = (shop.select_goods(grid, level, instant, season=season, pool_id=pool) if season else
+                 next((r for r in res.index("Shop", "pool")[pool]["items"]
+                       if r.get("min_level", 1) <= level <= r.get("max_level", 100)), None))
         if not goods or not goods.get("item_i_d") or not goods.get("item_num"):
             continue
         available += 1
         key = f"{board}/{grid_id}"
+        if cycle := rotation_key(season):
+            key += "/" + cycle
         row = db.conn.execute("SELECT v FROM player_kv WHERE player_id=? AND ns='offer_mail' AND k=?",
                               (player, key)).fetchone()
         raw = db.get_mail(player, int(row[0])) if row else None
@@ -78,7 +79,7 @@ def issue(session, code, pending):
         if board == 200:
             title = "月卡 · 30天"
         elif code == "OFPASS":
-            title = "高级通行证 " + goods.get("opening_time", "")[:10]
+            title = "高级通行证 " + season["opening_time"][:10]
         preview = [(goods["item_i_d"], goods["item_num"])]
         text = "点「领取」即可免费获得本服商品。" + ("月卡日奖请在月卡页领取。" if board == 200 else
                 "首领加赠按领取时的角色记录结算。" if board == 100 else "")
@@ -94,15 +95,18 @@ def issue(session, code, pending):
 def selections(player, mails):
     if not any(mail.sender == SENDER for mail in mails):
         return {}
-    return {int(mid): tuple(map(int, key.split("/"))) for key, mid in db.conn.execute(
+    return {int(mid): key.split("/") for key, mid in db.conn.execute(
         "SELECT k,v FROM player_kv WHERE player_id=? AND ns='offer_mail'", (player,))}
 
 
 def settle(player, mail, product):
-    shop_id, grid_id = product
+    shop_id, grid_id = map(int, product[:2])
     instant = shop.now()
     if expired(mail, instant):
         return pb.StatusCode_MAIL_NO_REWARD, None, None, []
-    if shop_id not in (100, 200, 300) and shop_id not in pass_shops(instant):
-        return pb.StatusCode_Activity_Close, None, None, []
+    if shop_id not in (100, 200, 300):
+        from private_battle_pass import rotation_key
+        active = pass_shops(instant).get(shop_id)
+        if not active or rotation_key(active) != (product[2] if len(product) > 2 else ""):
+            return pb.StatusCode_Activity_Close, None, None, []
     return private_gifts.claim(player, shop_id, grid_id, f"realm-offer-mail-{mail.mail_id:010d}")

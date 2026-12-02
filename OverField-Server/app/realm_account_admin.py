@@ -189,13 +189,15 @@ def reset(state, data):
 
 
 def detail(state, account_ref: str, *, live_game=None) -> dict:
+    from realm_telemetry import latest_activity
+
     if not isinstance(account_ref, str) or not SLOT.fullmatch(account_ref):
         raise ValueError("无效的账号标识。")
     auth = Path(state) / "identity.sqlite3"
     if not auth.is_file():
         raise FileNotFoundError("账号不存在。")
 
-    online = live_game.online_slots() if live_game is not None else frozenset()
+    activity = live_game.online_activity() if live_game is not None else None
     names = display_names()
     item_tags = realm_codes.tags()
 
@@ -233,7 +235,8 @@ def detail(state, account_ref: str, *, live_game=None) -> dict:
         "garden_likes": 0,
         "create_time": None,
         "last_login_time": None,
-        "is_online": slot in online,
+        "last_active_time": None,
+        "is_online": activity is not None and slot in activity,
         "is_gm": False,
         "import_state": None,
     }
@@ -292,7 +295,13 @@ def detail(state, account_ref: str, *, live_game=None) -> dict:
                         account_info["garden_likes"] = int(prow[7] or 0)
                         account_info["create_time"] = prow[8]
                         account_info["last_login_time"] = prow[9]
-                        account_info["is_online"] = account_info["is_online"] or bool(prow[10])
+                        presence = None
+                        if "referral_presence" in gtables:
+                            presence = gdb.execute("SELECT last_seen FROM referral_presence WHERE player=?", (pid,)).fetchone()
+                        account_info["last_active_time"] = latest_activity(
+                            prow[9], presence[0] if presence else None, activity.get(slot) if activity is not None else None)
+                        if activity is None:
+                            account_info["is_online"] = bool(prow[10])
 
                 if account_info["has_character"] and "items" in gtables:
                     for item_id, blob in gdb.execute(

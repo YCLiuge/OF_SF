@@ -1,4 +1,4 @@
-import { api, state, h, svgIcon, fmtNum, fmtBytes, fmtDuration, fmtShortDate, copyText, notify, LIFECYCLE_LABELS } from './api.js';
+import { api, state, h, svgIcon, fmtNum, fmtBytes, fmtDuration, fmtPlayerActivity, copyText, notify, LIFECYCLE_LABELS } from './api.js';
 
 const POLL_KEY = 'of_sf_overview_poll';
 const POLL_STEPS = [0, 15, 30];
@@ -372,7 +372,7 @@ export async function renderOverview(host, ctx) {
                   ),
                   h('td', 'mono', p.username),
                   h('td', 'mono', p.level ? `Lv.${p.level} / W${p.world_level ?? 1}` : '—'),
-                  h('td', 'mono muted-note', fmtShortDate(p.last_login_time)),
+                  h('td', 'mono muted-note', fmtPlayerActivity(p)),
                   h('td', null,
                     h('div', 'row-actions',
                       h('button', {

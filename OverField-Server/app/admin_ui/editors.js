@@ -79,7 +79,7 @@ export function editorFor(group, catalog, snapshotData, onDirty) {
   const inspector = h('aside', 'panel inspector-sticky');
 
   const itemState = id => (!overrides.has(id) ? 'stock' : overrides.get(id).enabled ? 'on' : 'off');
-  const dateSpan = r => `${r.opens_at?.slice(0, 10) || '不限起'} → ${r.closes_at?.slice(0, 10) || '不限止'}`;
+  const dateSpan = r => `${(r.rotation_opens_at || r.opens_at)?.slice(0, 10) || '不限起'} → ${(r.rotation_closes_at || r.closes_at)?.slice(0, 10) || '不限止'}`;
 
   function renderInspector() {
     const spec = byId.get(selectedId);
@@ -114,6 +114,8 @@ export function editorFor(group, catalog, snapshotData, onDirty) {
       h('dl', 'kv-list',
         h('div', 'kv-row', h('dt', null, '期次编号 / 类型'), h('dd', 'mono', `#${spec.id} · ${kindLabel}`)),
         h('div', 'kv-row', h('dt', null, '国服原表时间'), h('dd', 'mono', `${spec.opens_at || '不限'} → ${spec.closes_at || '不限'}`)),
+        spec.rotation && h('div', 'kv-row', h('dt', null, `第 ${spec.rotation} 轮复刻`),
+          h('dd', 'mono', `${spec.rotation_opens_at} → ${spec.rotation_closes_at}`)),
         spec.nodes != null && h('div', 'kv-row', h('dt', null, '兑换节点数'), h('dd', 'mono', `${spec.nodes} 个节点`)),
         spec.currency_ids?.length > 0 && h('div', 'kv-row',
           h('dt', null, '消耗代币'),
@@ -323,18 +325,19 @@ export async function renderWorldDirector(host, ctx, opts = {}) {
   host.replaceChildren(header, body);
 
   function switchTab(next) {
+    if (activeTab === next) return;
     if (!ctx.confirmLeave()) return;
     ctx.setDirty(false);
     activeTab = next;
-    if (activeTab === 'plaza') loadPlaza();
-    else loadBlessings();
+    loadActiveTab();
   }
 
   function buildTabs(actions = []) {
     return h('div', 'wb-actions',
       h('div', { class: 'seg-tabs', role: 'tablist' },
         h('button', { type: 'button', class: 'seg-tab', role: 'tab', 'aria-selected': String(activeTab === 'plaza'), onClick: () => switchTab('plaza') }, '海上舞台导演台 (58 套)'),
-        h('button', { type: 'button', class: 'seg-tab', role: 'tab', 'aria-selected': String(activeTab === 'blessings'), onClick: () => switchTab('blessings') }, '祈愿树排期 (63 期)')
+        h('button', { type: 'button', class: 'seg-tab', role: 'tab', 'aria-selected': String(activeTab === 'blessings'), onClick: () => switchTab('blessings') }, '祈愿树排期 (63 期)'),
+        h('button', { type: 'button', class: 'seg-tab', role: 'tab', 'aria-selected': String(activeTab === 'fireworks'), onClick: () => switchTab('fireworks') }, '广场烟花')
       ),
       ...actions
     );
@@ -402,7 +405,7 @@ export async function renderWorldDirector(host, ctx, opts = {}) {
           h('button', {
             type: 'button', class: 'seg-tab', 'aria-selected': String(!custom),
             onClick: () => { if (custom) { custom = false; mark(); renderPlazaBody(); } },
-          }, '沿用游戏原表日历'),
+          }, '自动循环排期'),
           h('button', {
             type: 'button', class: 'seg-tab', 'aria-selected': String(custom),
             onClick: () => { if (!custom) { custom = true; mark(); renderPlazaBody(); } },
@@ -417,7 +420,7 @@ export async function renderWorldDirector(host, ctx, opts = {}) {
         b.setAttribute('aria-selected', String((b.textContent.includes('自定义')) === custom));
       }
       if (!custom) {
-        detailHost.replaceChildren(h('div', 'panel-body', h('p', 'muted-note', '当前处于原表自动排期模式。保存后将清除自定义舞台覆盖。')));
+        detailHost.replaceChildren(h('div', 'panel-body', h('p', 'muted-note', '按原表安排舞台，末期结束后回到第一期。')));
         return;
       }
       draft.theme ??= catalog.themes[0]?.id || 1;
@@ -594,8 +597,79 @@ export async function renderWorldDirector(host, ctx, opts = {}) {
     body.replaceChildren(studio.host);
   }
 
-  if (activeTab === 'blessings') await loadBlessings();
-  else await loadPlaza();
+  async function loadFireworks() {
+    const heading = h('div', null, h('h1', 'wb-title', '广场烟花'),
+      h('p', 'wb-sub', '适用于罗塔花园广场的公共频道，按北京时间执行。'));
+    header.replaceChildren(heading, buildTabs());
+    body.replaceChildren(h('p', 'muted-note', '正在读取广场烟花设置…'));
+    let snapshot;
+    try {
+      snapshot = await api('fireworks.get', undefined, { snapshot: true });
+    } catch (err) {
+      if (activeTab === 'fireworks') body.replaceChildren(h('div', 'alert-banner danger', err.message));
+      return;
+    }
+    if (activeTab !== 'fireworks') return;
+    const config = snapshot.data || {};
+    const mode = h('select', {},
+      h('option', { value: 'auto' }, '跟随樱花活动'),
+      h('option', { value: 'daily' }, '每日定时'),
+      h('option', { value: 'disabled' }, '关闭'));
+    mode.value = config.mode || 'auto';
+    const start = h('input', { type: 'time', step: '60', value: config.start || '20:00', required: true });
+    const length = h('input', { type: 'number', min: '1', max: '10', step: '1', value: config.minutes ?? 10, required: true });
+    const timeField = h('label', 'field', h('span', null, '开始时间（北京时间）'), start);
+    const durationField = h('label', 'field', h('span', null, '时长（分钟）'), length);
+    const note = h('p', 'muted-note');
+    const saveBtn = h('button', { type: 'button', class: 'solid-btn sm', disabled: true, onClick: save }, '保存烟花设置');
+    const reloadBtn = h('button', { type: 'button', class: 'ghost-btn sm', onClick: () => {
+      if (ctx.confirmLeave()) discard();
+    } }, '重新读取');
+    function renderMode() {
+      const scheduled = mode.value === 'daily';
+      timeField.style.display = durationField.style.display = scheduled ? '' : 'none';
+      start.disabled = length.disabled = !scheduled;
+      note.textContent = mode.value === 'auto' ? '樱花活动期间每天 20:00 开始，持续 10 分钟。'
+        : mode.value === 'daily' ? '每天按所选时间点放烟花，可跨午夜。' : '广场暂停安排烟花。';
+    }
+    function discard() { ctx.setDirty(false); loadFireworks(); }
+    function mark() {
+      renderMode();
+      saveBtn.disabled = false;
+      ctx.setDirty(true, { save, discard });
+    }
+    async function save() {
+      const daily = mode.value === 'daily';
+      if (daily && (!start.checkValidity() || !length.checkValidity())) {
+        (start.checkValidity() ? length : start).reportValidity();
+        return;
+      }
+      const value = daily ? { mode: 'daily', start: start.value, minutes: length.valueAsNumber }
+        : mode.value === 'disabled' ? { mode: 'disabled' } : {};
+      saveBtn.disabled = true;
+      try {
+        await api('fireworks.set', value, { tag: snapshot.tag });
+        ctx.setDirty(false);
+        notify('广场烟花设置已保存');
+        if (activeTab === 'fireworks') await loadFireworks();
+      } catch (err) {
+        notify(err.message);
+        saveBtn.disabled = false;
+      }
+    }
+    mode.onchange = start.oninput = length.oninput = mark;
+    renderMode();
+    header.replaceChildren(heading, buildTabs([reloadBtn, saveBtn]));
+    body.replaceChildren(h('div', 'panel', h('div', 'panel-body',
+      h('div', 'field-grid', h('label', 'field', h('span', null, '放映安排'), mode), timeField, durationField), note)));
+  }
+
+  function loadActiveTab() {
+    if (activeTab === 'fireworks') return loadFireworks();
+    if (activeTab === 'blessings') return loadBlessings();
+    return loadPlaza();
+  }
+  await loadActiveTab();
 }
 
 export async function renderRealmSettings(host, ctx) {

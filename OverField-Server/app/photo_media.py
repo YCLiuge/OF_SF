@@ -75,9 +75,12 @@ def moderate(root, operation, data):
                                      uri=True, timeout=3)) as conn, conn:
             present = conn.execute("SELECT 1 FROM sqlite_master WHERE name='realm_photos'").fetchone()
             if present and listing:
+                from realm_event_cycles import scope_id
+
                 rows = conn.execute("SELECT code,name,title,activity,posted FROM realm_photos WHERE code < ?"
                                     " ORDER BY code DESC LIMIT ?", (data.get("before",2**63-1),data.get("limit",30)))
-                return {"photos":[dict(code=c,code_text=str(c),author=n,title=t,activity=a,posted_ms=ts) for c,n,t,a,ts in rows]}
+                return {"photos":[dict(code=c,code_text=str(c),author=n,title=t,activity=scope_id(a),posted_ms=ts)
+                                  for c,n,t,a,ts in rows]}
             if present:
                 conn.execute("PRAGMA foreign_keys=ON")
                 if conn.execute("DELETE FROM realm_photos WHERE code=?", (data["code"],)).rowcount:

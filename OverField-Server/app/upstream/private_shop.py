@@ -27,7 +27,7 @@ def in_window(row,instant):
     return row.get("opening_time","")<=moment<= (row.get("closing_time") or "9999")
 
 
-def counter_key(grid,instant):
+def counter_key(grid, instant, *, season=None):
     # Legacy 1.1.12 saves use the pool ID and reset period as their purchase key.
     refresh=grid.get("new_shop_refresh_type")
     if refresh==2:
@@ -40,7 +40,13 @@ def counter_key(grid,instant):
         period="m"+instant.strftime("%Y%m")
     else:
         period="p"
-    return f"{grid['shop_pool_i_d']}:{period}"
+    key = f"{grid['shop_pool_i_d']}:{period}"
+    if season:
+        from private_battle_pass import rotation_key
+        cycle = rotation_key(season)
+        if cycle:
+            return f"{key}@{cycle}"
+    return key
 
 
 def count(player,key):
@@ -48,8 +54,16 @@ def count(player,key):
     return int(row[0]) if row else 0
 
 
-def select_goods(grid,level,instant):
-    pool=res.index("Shop","pool").get(grid["shop_pool_i_d"],{})
+def select_goods(grid, level, instant, *, season=None, pool_id=None):
+    pool=res.index("Shop","pool").get(pool_id if pool_id is not None else grid["shop_pool_i_d"],{})
+    if season:
+        # Pass merchandise follows its effective opening. Preserve a relative
+        # delay such as the February edition's one-second purchase offset.
+        original = res.index("Activity", "activity")[season["i_d"]]
+        start = datetime.fromisoformat(original["opening_time"]).replace(tzinfo=CN)
+        end = datetime.fromisoformat(original["closing_time"]).replace(tzinfo=CN)
+        moved = datetime.fromisoformat(season["opening_time"]).replace(tzinfo=CN)
+        instant = min(end, start + (instant - moved))
     return next((v for v in pool.get("items",()) if v.get("min_level",1)<=level<=v.get("max_level",100)
                  and in_window(v,instant)),None)
 
@@ -68,13 +82,16 @@ def info(session,req,rsp):
     if cfg is None:
         return pb.StatusCode_CFG_NOT_FOUND
     instant=now()
-    if not in_window(res.index("Shop","info").get(req.shop_id,{}),instant):
+    from private_battle_pass import shop_season
+    template, season = shop_season(req.shop_id, instant)
+    if (template and not season) or (not template and not in_window(res.index("Shop","info").get(req.shop_id,{}),instant)):
         return pb.StatusCode_OK
     level=db.get_players_info(session.player_id,"level")[0]
     for grid in cfg.get("items",()):
-        goods=select_goods(grid,level,instant)
+        goods=select_goods(grid, level, instant, season=season)
         if goods:
-            grid_info(rsp.grids.add(),req.shop_id,grid,goods,count(session.player_id,counter_key(grid,instant)))
+            grid_info(rsp.grids.add(),req.shop_id,grid,goods,
+                      count(session.player_id, counter_key(grid, instant, season=season)))
     return pb.StatusCode_OK
 
 

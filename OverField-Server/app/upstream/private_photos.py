@@ -17,6 +17,7 @@ from private_outfit_dye import outfit, store_outfit, worn
 from private_request import PreparedMutation
 from private_shop import now
 from proto import net_pb2 as pb
+from realm_event_cycles import scope, scope_id
 from utils import db
 from utils.pb_create import make_ScenePlayer
 
@@ -96,11 +97,11 @@ def active_show(uploading=False):
         if selected:
             aid = row["i_d"]
             effective = shows[row["activity_i_d"]]["start_day"]
-            if in_plaza and aid in plaza["activities"]:
+            if selected.get("_rotation") or (in_plaza and aid in plaza["activities"]):
                 effective = realm_plaza.photo_deadline(aid,selected["opening_time"],selected["closing_time"])
             if uploading and instant.strftime("%Y-%m-%d %H:%M:%S") > effective:
                 raise Rejected(pb.StatusCode_PS_ACTIVITY_UPLOAD_END)
-            return aid
+            return scope(selected)
     return 0
 
 
@@ -114,8 +115,9 @@ def detail_for(player, code):
     if not row:
         raise Rejected(pb.StatusCode_PS_NOT_EXIST)
     data = pb.PhotoDetailInfo.FromString(row[0])
-    (data.code,data.activity_id,data.title,data.tag1,data.tag2,data.tag3,data.likes_total,
+    (data.code,activity,data.title,data.tag1,data.tag2,data.tag3,data.likes_total,
      data.favorite_total,data.dye_download_total) = row[1:10]
+    data.activity_id = scope_id(activity)
     data.title = photo_caption(data.title, limit("Title_Length")) or data.title
     if not data.badge:
         # Older releases saved an uninitialized session field in every published snapshot.
@@ -193,7 +195,7 @@ def upload(s, req, rsp, write):
         return pb.StatusCode_PS_ACTIVITY_NOT_OPEN
     # Activity is authoritative at commit. Preserve the exact digest of legacy rows.
     fingerprint = prefix.copy()
-    fingerprint.update(activity.to_bytes(4,"big"))
+    fingerprint.update(activity.to_bytes(4,"big") if isinstance(activity,int) else activity.encode("ascii"))
     fingerprint = fingerprint.digest()
     player = s.player_id
     prior = db.conn.execute("SELECT code FROM realm_photos WHERE owner=? AND fingerprint=?",(player,fingerprint)).fetchone()
@@ -307,7 +309,7 @@ def search(s, req, rsp):
     for code,owner,activity,title,likes,liked,blob in db.conn.execute(sql,(*params,end-start,start)):
         summary = pb.PhotoDetailInfo.FromString(blob)
         result.add(code=code,player_id=owner,player_label=owner,player_name=summary.player_name,head=summary.head,
-                   activity_id=activity,title=photo_caption(title, limit("Title_Length")) or title,likes_total=likes,likes_status=bool(liked),status=pb.AuditStatus_SUCCESS)
+                   activity_id=scope_id(activity),title=photo_caption(title, limit("Title_Length")) or title,likes_total=likes,likes_status=bool(liked),status=pb.AuditStatus_SUCCESS)
     rsp.end_index = end
     return pb.StatusCode_OK
 

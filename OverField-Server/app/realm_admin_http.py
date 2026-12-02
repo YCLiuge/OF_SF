@@ -14,8 +14,8 @@ import realm_admin as admin
 
 PREFIX = "/admin/v1"
 OPERATIONS = PREFIX + "/operations/"
-READ_CONFIG = {name + ".get" for name in ("events", "blessings", "plaza", "gacha", "rules", "resources")}
-WRITE_CONFIG = {"events.set", "blessings.set", "plaza.set", "gacha.set", "rules.schedule", "resources.set"}
+READ_CONFIG = {name + ".get" for name in ("events", "blessings", "plaza", "fireworks", "gacha", "rules", "resources")}
+WRITE_CONFIG = {"events.set", "blessings.set", "plaza.set", "fireworks.set", "gacha.set", "rules.schedule", "resources.set"}
 STATUS = {"config_changed": 412, "invalid_request": 400, "unknown_operation": 404, "not_found": 404,
           "already_exists": 409, "state_busy": 409, "storage_error": 500}
 

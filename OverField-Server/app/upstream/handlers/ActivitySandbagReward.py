@@ -1,4 +1,3 @@
-from private_request import handler
-from private_sandbag import claim
+from private_sandbag import claim_once, handler
 
-Handler = handler("ActivitySandbagReward", claim, replay=True)
+Handler = handler("ActivitySandbagReward", claim_once)

@@ -1,4 +1,3 @@
-from private_request import handler
-from private_sandbag import hit
+from private_sandbag import handler, hit_once
 
-Handler = handler("ActivitySandbagHit", hit, replay=True)
+Handler = handler("ActivitySandbagHit", hit_once)

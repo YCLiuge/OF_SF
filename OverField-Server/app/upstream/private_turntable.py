@@ -1,6 +1,7 @@
 """Limited native capsule machines, discounts, completion gifts and per-edition history."""
 from collections import Counter
 from datetime import datetime
+from functools import partial
 import random
 
 from network.msg_id import MsgId
@@ -9,6 +10,7 @@ from private_gameplay_transaction import run
 from proto import net_pb2 as pb
 import private_shop as shop
 from utils import db
+from realm_event_cycles import scope
 
 
 def setup():
@@ -61,38 +63,34 @@ def send(session, activities):
     notice = pb.ActivityTurntableDataNotice(status=pb.StatusCode_OK)
     for activity in activities:
         if activity.get("new_activity_type") == 6:
-            counts, discount = state(session.player_id, activity["i_d"])
+            counts, discount = state(session.player_id, scope(activity))
             snapshot(notice,activity,pool(config(activity)),counts,discount)
     if notice.activities:
         session.send(MsgId.ActivityTurntableDataNotice, notice, 0)
 
 
-def send_after_draw(session, event):
+def active_wheel(event, instant):
     from private_events import current, settings
-    activity = res.index("Activity", "activity")[event]
-    instant = shop.now()
-    if active := current(activity, instant, settings(instant)):
-        send(session, (active,))
 
-
-def draw(session, req, rsp):
-    return run(session, req, rsp, settle)
-
-
-def settle(session, req, rsp, pending):
-    from private_events import current, settings
-    activity = res.index("Activity","activity").get(req.activity_id)
+    activity = res.index("Activity","activity").get(event)
     if not activity or activity.get("new_activity_type") != 6:
-        return pb.StatusCode_CFG_NOT_FOUND
-    if req.draw_times not in (1,10):
+        return None, pb.StatusCode_CFG_NOT_FOUND
+    active = current(activity, instant, settings(instant))
+    return active, pb.StatusCode_OK if active is not None else pb.StatusCode_Activity_Close
+
+
+def draw(session, req, rsp, *, activity, status, instant):
+    if status != pb.StatusCode_CFG_NOT_FOUND and req.draw_times not in (1, 10):
         return pb.StatusCode_BAD_REQ
-    instant = shop.now()
-    activity = current(activity,instant,settings(instant))
-    if activity is None:
-        return pb.StatusCode_Activity_Close
+    if status != pb.StatusCode_OK:
+        return status
+    return run(session, req, rsp, partial(settle, activity=activity, instant=instant))
+
+
+def settle(session, req, rsp, pending, *, activity, instant):
     cfg = config(activity)
     slots = pool(cfg)
-    player, event = session.player_id, req.activity_id
+    player, event = session.player_id, scope(activity)
     counts, discount = state(player,event)
     left = slots_left(slots,counts)
     if finished(slots,left) or sum(left.values()) < req.draw_times:
@@ -127,7 +125,7 @@ def settle(session, req, rsp, pending):
         pending.balances.change(item,(req.draw_times-len(log)) * price)
     pending.grant(gained,rsp.rewards)
     db.conn.executemany("INSERT INTO private_wheel_draws VALUES(?,?,?,?,?,?,?,?)",log)
-    rsp.activity_id = event
+    rsp.activity_id = req.activity_id
     return pb.StatusCode_OK
 
 
@@ -136,10 +134,12 @@ def record(session, req, rsp):
     if not activity or activity.get("new_activity_type") != 6:
         return pb.StatusCode_CFG_NOT_FOUND
     page = max(req.page,1)
-    player, event = session.player_id, req.activity_id
+    instant = shop.now()
+    effective, _ = active_wheel(req.activity_id, instant)
+    player, event = session.player_id, scope(effective or activity)
     total, = db.conn.execute("SELECT count(*) FROM private_wheel_draws WHERE player=? AND event=?",
                              (player,event)).fetchone()
-    rsp.activity_id, rsp.page, rsp.total_page = event, page, (total+9)//10
+    rsp.activity_id, rsp.page, rsp.total_page = req.activity_id, page, (total+9)//10
     for idx,item,quantity,when in db.conn.execute("""SELECT slot,item,quantity,drawn_at FROM private_wheel_draws
             WHERE player=? AND event=? ORDER BY sequence DESC LIMIT 10 OFFSET ?""", (player,event,(page-1)*10)):
         rsp.records.add(index=idx,item_id=item,item_num=quantity,draw_time=when)

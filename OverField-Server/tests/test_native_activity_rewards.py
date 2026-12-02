@@ -47,6 +47,8 @@ def run(state,resources):
                         db.set_players_info(player, "level", 1)
                 assert status[2001].login_day==1 and status[2002].open_time>0
                 assert 5014 not in status
+                originally_dated=call(a,"ActivitySignIn",activity_id=2002,day=1)
+                assert originally_dated.status==pb.StatusCode_OK
                 start=count(pid,104)
                 assert call(a,"ActivitySignIn",activity_id=2001,day=2).status!=pb.StatusCode_OK
                 first=call(a,"ActivitySignIn",activity_id=2001,day=1)
@@ -88,6 +90,16 @@ def run(state,resources):
                 view=call(a,"GetAchieveOneGroup",group_id=group)
                 assert view.is_reward and list(view.current_group_achieve_info.rewarded_achieve_id_lst)==[key]
                 assert not call(b,"GetAchieveGroupList").rewarded_group_id_lst
+            clock[0]=datetime(2027,6,24,5,0,tzinfo=CN)
+            a,_,status=connect(0)
+            with a:
+                assert status[2002].login_day==1 and status[2002].reward_id==0
+                assert status[2002].open_time==int(datetime(2027,6,24,tzinfo=CN).timestamp()*1000)
+                assert status[2001].reward_id==6
+                assert call(a,"ActivitySignIn",activity_id=2002,day=2).status!=pb.StatusCode_OK
+                fresh=call(a,"ActivitySignIn",activity_id=2002,day=1)
+                assert fresh.status==pb.StatusCode_OK and fresh.rewards==originally_dated.rewards
+                assert call(a,"ActivitySignIn",activity_id=2002,day=1).status==pb.StatusCode_REPEAT_GET_REWARD
         finally:game.stop()
     print("PASS native 04:00 UTC+8 sign-in rollover and rewards, active windows, achievement completion gates, per-role balances, claim deduplication and relog.")
 

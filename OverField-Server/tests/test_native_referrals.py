@@ -9,6 +9,7 @@ from unittest.mock import patch
 from local_game_service import LocalGameService,MsgId,pb
 from local_identity import LocalIdentity
 from private_shop import CN
+from private_sandbag import total
 from test_game_realm import login
 from test_native_events import rpc,NOTICES
 from realm_events import configure
@@ -103,6 +104,35 @@ def run(root,resources):
                 assert events[promoter].invite_code==code
                 assert earned(claim(a,"Recall",promoter,80509004,31))=={118:3}
                 assert claim(a,"Recall",promoter,80509004,32).status==pb.StatusCode_ACTIVITY_INVITE_TASK_CLAIMED
+            clock.return_value=datetime(2026,10,26,12,tzinfo=CN)
+            with ExitStack() as stack:
+                a,owner,events=enter(0);stack.enter_context(a)
+                again=events[promoter]
+                assert again.invite_code!=code and not again.rewarded_tasks
+                b,guest,events=enter(1);stack.enter_context(b)
+                assert ret in events and not events[ret].been_invited
+                assert use(b,"Recall",code,26).status==pb.StatusCode_ACTIVITY_INVITE_NOT_OPEN
+                assert use(b,"Recall",again.invite_code,26).status==pb.StatusCode_OK
+                assert earned(claim(a,"Recall",promoter,80509001,28))=={5173:1}
+                assert claim(b,"Recall",ret,80509011,37).status==pb.StatusCode_ACTIVITY_INVITE_TASK_NOT_COMPLETED
+                assert rpc(b,"ChangeSceneChannel",35,scene_id=9999,channel_label=1)[0].status==pb.StatusCode_OK
+                event=260326150
+                assert rpc(b,"ActivitySandbagHit",36,activity_id=event,npc_id=10301,hit_count=10)[0].status==pb.StatusCode_OK
+                assert earned(claim(b,"Recall",ret,80509011,37))=={109:50000}
+                with host.lock:
+                    assert total(event) == total(f"{event}@1") == 10
+                    original, projected = (db.conn.execute(
+                        "SELECT group_concat(seq) FROM sandbag_boxes WHERE player=? AND event=?",
+                        (guest,key)).fetchone()[0] for key in (event,f"{event}@1"))
+                    assert original and projected and set(original.split(",")).isdisjoint(projected.split(","))
+                old_box, new_box = (int(items.split(",")[0]) for items in (original,projected))
+                def box_reward(box, packet):
+                    return rpc(b,"ActivitySandbagReward",packet,activity_id=event,
+                               reward_type=pb.RewardType_Box,seq_list=[box])[0]
+                assert box_reward(old_box,40).status==pb.StatusCode_BAD_REQ
+                received=box_reward(new_box,41)
+                assert received.status==pb.StatusCode_OK and box_reward(new_box,41)==received
+                assert box_reward(new_box,42).status==pb.StatusCode_REPEAT_GET_REWARD
     finally:
         host.stop()
     print("PASS two authored invitation editions, stable realm-issued codes, verified referrals, level and virtual receipt goals, 15-day return rules, offline restart, distinct days and atomic grants.")

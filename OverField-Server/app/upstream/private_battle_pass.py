@@ -8,6 +8,7 @@ from private_activity_rewards import _reward
 from private_gameplay_transaction import run
 import private_events
 import private_shop as shop
+from realm_event_cycles import scope
 from utils import db
 from utils.res_loader import res
 
@@ -25,31 +26,66 @@ def _write(player, ns, key, value):
     db.conn.execute("INSERT OR REPLACE INTO player_kv VALUES(?,?,?,?)", (player, ns, str(key), value))
 
 
-def _claim_keys(player, ns):
-    return {k for k, in db.conn.execute("SELECT key FROM claimed_rewards WHERE player_id=? AND system=?",
-                                        (player, ns))}
+def _claim_keys(player, ns, season=None):
+    query = "SELECT key FROM claimed_rewards WHERE player_id=? AND system=?"
+    params = (player, ns)
+    if season is not None:
+        # Adjacent delimiters bound the exact season's indexed keys, even for
+        # accounts with years of archived quest and level receipts.
+        query += " AND key>=? AND key<?"
+        params += (f"{season}:", f"{season};")
+    return {k for k, in db.conn.execute(query, params)}
 
 
 def _open(activity_id, kind, instant):
     rows = res.index("Activity", "activity")
     row = rows.get(activity_id)
-    if row is None and kind == 3:
+    overrides = private_events.settings(instant)
+    if (row is None or row.get("new_activity_type") != kind) and kind == 3:
         # Some retail dialogs send the template ID rather than the dated activity ID.
         matches = [r for r in rows.values() if r.get("activity_i_d") == activity_id and r.get("new_activity_type") == kind]
-        if len(matches) == 1:
-            row = matches[0]
-        elif matches:
-            overrides = private_events.settings()
-            active = [r for r in matches if private_events.current(r, instant, overrides)]
-            row = active[0] if len(active) == 1 else None
+        if not matches:
+            return None, pb.StatusCode_CFG_NOT_FOUND
+        active = [opened for candidate in matches if (opened := private_events.current(candidate, instant, overrides))]
+        return (active[0], pb.StatusCode_OK) if len(active) == 1 else (None, pb.StatusCode_Activity_Close)
     if not row or row.get("new_activity_type") != kind:
         return None, pb.StatusCode_CFG_NOT_FOUND
-    current = private_events.current(row, instant, private_events.settings())
+    current = private_events.current(row, instant, overrides)
     return current, pb.StatusCode_OK if current else pb.StatusCode_Activity_Close
 
 
 def _template(row):
     return res.index("BattlePass", "battle_pass").get(row.get("activity_i_d", row["i_d"]))
+
+
+def active_seasons(instant):
+    overrides = private_events.settings(instant)
+    return [current for row in res.index("Activity", "activity").values()
+            if row.get("new_activity_type") == 3 and _template(row)
+            and (current := private_events.current(row, instant, overrides))]
+
+
+def shop_season(shop_id, instant):
+    template = next((row for row in res.index("BattlePass", "battle_pass").values()
+                     if row.get("shop_i_d") == shop_id), None)
+    if not template:
+        return None, None
+    rows = [row for row in active_seasons(instant) if _template(row) == template]
+    return template, rows[0] if len(rows) == 1 else None
+
+
+def rotation_key(row):
+    return row["opening_time"].replace("-", "").replace(" ", "").replace(":", "") if row and row.get("_rotation") else ""
+
+
+def season_key(row, template_id=None):
+    ident = row["i_d"] if template_id is None else template_id
+    key = rotation_key(row)
+    return f"{ident}@{key}" if key else str(ident)
+
+
+def payment_key(row, template):
+    return season_key(row, template["i_d"]) if row else str(template["i_d"])
 
 
 def _open_pass(request, instant):
@@ -91,7 +127,7 @@ def _season_draws(player, row, instant, limit):
 
 
 def _progress(player, row, goal, period, instant, season_draws=None):
-    aid, key = row["i_d"], goal["achieve_i_d"]
+    aid, key = season_key(row), goal["achieve_i_d"]
     rule = res.index("Achieve", "achieve")[key]
     limit = rule["count_param"]
     condition = rule.get("new_achieve_condition")
@@ -130,15 +166,15 @@ def _max_total(template):
 
 
 def _pass_info(session, notice, row, template, instant):
-    player, aid = session.player_id, row["i_d"]
+    player, aid = session.player_id, season_key(row)
     info = notice.info.add()
     _stamps(info, row)
     info.total_exp = _read(player, "pass_xp", aid)
     info.level, info.current_exp = _level(template, info.total_exp)
     info.week_exp = _read(player, "pass_week_xp", f"{aid}:{_period(instant)[1]}")
-    prepaid = bool(_read(player, "private_pass", template["i_d"]))
+    prepaid = bool(_read(player, "private_pass", payment_key(row, template)))
     info.has_buy = prepaid or bool(_read(player, "pass_card", aid))
-    keys = _claim_keys(player, "pass_level")
+    keys = _claim_keys(player, "pass_level", aid)
     for tier in template["battle_pass_level_ups"]:
         level = tier["level"]
         if f"{aid}:{level}:free" in keys:
@@ -146,7 +182,7 @@ def _pass_info(session, notice, row, template, instant):
         # The existing private gift grants the entire premium track on purchase.
         if (prepaid and len(tier.get("battle_pass_reward", ())) > 1) or f"{aid}:{level}:paid" in keys:
             info.payment_lv_reward_lst.append(level)
-    claims = _claim_keys(player, "pass_goal")
+    claims = _claim_keys(player, "pass_goal", aid)
     goals = list(_goals(template, instant))
     rules = res.index("Achieve", "achieve")
     season_rules = (rules[goal["achieve_i_d"]] for goal, _, period in goals if period == "season")
@@ -166,7 +202,7 @@ def _wish_goal(row):
 
 
 def _wish_days(player, row, target, instant):
-    aid = row["i_d"]
+    aid = scope(row)
     day = (instant.astimezone(shop.CN) - timedelta(hours=4)).date().toordinal()
     db.conn.execute("INSERT OR IGNORE INTO private_login_days VALUES(?,?,?,?,?)",
                     (player, aid, day, 1, int(instant.timestamp()*1000)))
@@ -186,8 +222,9 @@ def _wish_info(session, row, instant):
     msg = pb.ActivityRegularDataNotice(status=pb.StatusCode_OK)
     entry = msg.info.add()
     _stamps(entry, row)
-    entry.param1 = bool(_read(session.player_id, "wish_txt", WISH))
-    entry.pool_achieve.add(achieve_id=key, is_reward=str(WISH) in _claim_keys(session.player_id, "wish_days"))
+    active_key = scope(row)
+    entry.param1 = bool(_read(session.player_id, "wish_txt", active_key))
+    entry.pool_achieve.add(achieve_id=key, is_reward=str(active_key) in _claim_keys(session.player_id, "wish_days"))
     session.send(MsgId.ActivityRegularDataNotice, msg, 0)
 
 
@@ -216,7 +253,7 @@ def _progress_token(player, rows, instant):
                                   (player, *goals)))
     dungeons = tuple(db.conn.execute("SELECT dungeon_id,dungeon_blob FROM dungeons WHERE player_id=? ORDER BY dungeon_id", (player,)))
     last_draw = db.conn.execute("SELECT max(id) FROM gacha_record WHERE player_id=?", (player,)).fetchone()[0]
-    premium = tuple((_read(player, "private_pass", _template(row)["i_d"]), _read(player, "pass_card", row["i_d"]))
+    premium = tuple((_read(player, "private_pass", payment_key(row, _template(row))), _read(player, "pass_card", season_key(row)))
                     for row in rows)
     return saved, dungeons, last_draw, premium
 
@@ -260,10 +297,10 @@ def level_reward(session, req, rsp):
     row, template, status = _open_pass(req, instant)
     if status != pb.StatusCode_OK:
         return status
-    player, aid = session.player_id, row["i_d"]
+    player, aid = session.player_id, season_key(row)
     level, _ = _level(template, _read(player, "pass_xp", aid))
     tiers = template["battle_pass_level_ups"]
-    prepaid = bool(_read(player, "private_pass", template["i_d"]))
+    prepaid = bool(_read(player, "private_pass", payment_key(row, template)))
     activated = not prepaid and bool(_read(player, "pass_card", aid))
     if req.level:
         tier = next((t for t in tiers if t["level"] == req.level), None)
@@ -280,7 +317,7 @@ def level_reward(session, req, rsp):
         key = f"{aid}:{req.level}:{'free' if track == 0 else 'paid'}"
         return _grant_levels(session, rsp, [(key, entries[track])])
 
-    keys = _claim_keys(player, "pass_level")
+    keys = _claim_keys(player, "pass_level", aid)
     earned = []
     # The retail one-click request sends level=0 and covers both eligible tracks.
     for tier in tiers:
@@ -305,7 +342,7 @@ def quest_reward(session, req, rsp):
     row, template, status = _open_pass(req, instant)
     if status != pb.StatusCode_OK:
         return status
-    player, aid = session.player_id, row["i_d"]
+    player, aid = session.player_id, season_key(row)
     matches = [(goal, period) for goal, _, period in _goals(template, instant)
                if not req.achieve_id or goal["achieve_i_d"] == req.achieve_id]
     if req.achieve_id and not matches:
@@ -315,7 +352,7 @@ def quest_reward(session, req, rsp):
     week = _read(player, "pass_week_xp", week_key)
     max_total = _max_total(template)
     max_week = template["max_exp"]
-    keys = _claim_keys(player, "pass_goal")
+    keys = _claim_keys(player, "pass_goal", aid)
     rules = res.index("Achieve", "achieve")
     draw_limit = max((rules[g["achieve_i_d"]]["count_param"] for g, p in matches
                       if p == "season" and rules[g["achieve_i_d"]].get("new_achieve_condition") == 38), default=0)
@@ -360,7 +397,7 @@ def buy_exp(session, req, rsp):
     row, template, status = _open_pass(req, shop.now())
     if status != pb.StatusCode_OK:
         return status
-    player, aid = session.player_id, row["i_d"]
+    player, aid = session.player_id, season_key(row)
     total = _read(player, "pass_xp", aid)
     maximum = _max_total(template)
     if total >= maximum:
@@ -391,7 +428,7 @@ def wish_text(session, req, rsp):
         return status
     if not req.txt.strip() or len(req.txt.encode("utf8")) > 1024 or any(ord(c) < 32 for c in req.txt):
         return pb.StatusCode_BAD_REQ
-    _write(session.player_id, "wish_txt", WISH, req.txt)
+    _write(session.player_id, "wish_txt", scope(row), req.txt)
     rsp.activity_id, rsp.txt = WISH, req.txt
     _wish_info(session, row, instant)
     return pb.StatusCode_OK
@@ -412,4 +449,4 @@ def wish_claim(session, req, rsp):
         return pb.StatusCode_FAIL
     rsp.param, rsp.pool_type = req.param, req.pool_type
     amounts = {r["item_i_d"]: r["item_num"] for r in goal["activity_regular_pool_reward_item"]}
-    return _reward(session, "wish_days", WISH, amounts, rsp)
+    return _reward(session, "wish_days", scope(row), amounts, rsp)
