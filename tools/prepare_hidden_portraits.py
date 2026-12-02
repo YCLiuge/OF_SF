@@ -29,13 +29,13 @@ ART = {
     102003: Framing("威", (772, 225), 660, 1.37, (2048, 1336), 790, .57),
     102004: Framing("潘恩", (1980, 1240), 930, 1.04, (2030, 1336), 1120, .55),
     103001: Framing("帕", (1019, 641), 545, 1.80, (2048, 1340), 610, .60),
-    202003: Framing("芥", (791, 350), 690, 1.19, (2052, 1322), 880, .57),
+    202003: Framing("芥", (2035, 1240), 1017, .80735, (2052, 1322), 1297, .57),
     302001: Framing("卡", (756, 285), 600, 1.35, (2035, 1310), 735, .55),
     402001: Framing("良", (1021, 620), 535, 1.86, (2076, 1318), 625, .56),
     403003: Framing("琪", (985, 649), 535, 1.82, (2050, 1338), 615, .59),
 }
 FORMATS = {"bar": (1036, 520), "vertical": (384, 1436), "face": (512, 512)}
-RESTORE = {102003, 202003, 302001}
+RESTORE = {102003, 302001}
 RESAMPLE = Image.Resampling.LANCZOS
 MODEL = "realesrgan-x4plus-anime"
 MODEL_DIGESTS = {
@@ -45,7 +45,7 @@ MODEL_DIGESTS = {
 
 
 def restore_print(image, executable, work):
-    # These three scans already contain enlarged print/compression artefacts.
+    # These scans already contain enlarged print/compression artefacts.
     # Work at the underlying scan scale before reconstructing the line work.
     # Preserve the original alpha, especially the fine tips of hair.
     matte = Image.new("RGB", image.size, "white")

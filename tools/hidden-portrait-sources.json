@@ -46,12 +46,14 @@
   },
   {
     "file": "芥立绘.png",
-    "url": "https://patchwiki.biligame.com/images/kfkjof/8/8c/fxelrp5wfz0d134stqop878nrclqkdj.png",
-    "source": "https://wiki.biligame.com/kfkjof/%E6%96%87%E4%BB%B6:%E8%8A%A5%E7%AB%8B%E7%BB%98.png",
-    "width": 1536,
-    "height": 2048,
-    "size": 2712912,
-    "sha256": "ccf74493664830669bb224b915fc07e5ebef09d1a79a65384f2fd91cd83169dc"
+    "source": "Retail PC 2025-04-01, Assets/Development/Arts/UI/Atlas/CN/ResBundle/Texture/Character/Character_02/UI_character_02_quanshen_01.png",
+    "bundle": "3fcb6f764e213f726305c98a22ff24ac",
+    "bundle_sha256": "40b056734f0141d29c97eb594f88aab6fc7dd270297371e604bf251b0235d723",
+    "export_note": "The March and April exports match. At most 24 rows in the transparent bottom margin were reconstructed. The last row containing artwork is 3616.",
+    "width": 4096,
+    "height": 4096,
+    "size": 6706975,
+    "sha256": "dc3e3d6e76402e8dda04cd43d48c59b24fec15882898f80419164b30b48270c5"
   },
   {
     "file": "潘恩立绘.png",

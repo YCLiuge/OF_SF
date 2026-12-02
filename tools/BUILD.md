@@ -45,7 +45,7 @@ py -3 tools/package_server.py --base "OverField-OnlineServer-1.1.12-Linux-x86_64
   ```powershell
   py -3 tools/export_reward_names.py String_Simplified.json --items OverField-Server/resources/data/Item.json
   ```
-- **隐藏角色立绘**。将 `tools/hidden-portrait-sources.json` 中的六张原画和从原版 PC 客户端导出的潘恩剧情透明图放入同一目录。构建工具会核对原图和模型指纹，为七人分别生成全身、编队、头像和竖卡。威、芥、卡的低清原画使用插画模型恢复线条。模型仅在制作素材时使用。[原作者发布的 Real-ESRGAN 工具和模型](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0)
+- **隐藏角色立绘**。按 `tools/hidden-portrait-sources.json` 的文件名准备七张源图。草芥使用 2025 年 PC 版的 4096 × 4096 角色原画，潘恩使用原版剧情透明图，另外五人使用清单所列的公开图片。工具会核对原图和模型指纹，为每人分别输出全身、编队、头像和竖卡。仅威和卡的公开图在制作时使用插画模型恢复线条。[制作工具及模型](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0)
   ```powershell
   py -3 tools/prepare_hidden_portraits.py "<原图目录>" "<原生卡图输出目录>" --restorer "<Real-ESRGAN 20220424 目录>/realesrgan-ncnn-vulkan.exe"
   py -3 tools/build_role_portraits.py "<Character_15 原版素材包>" "<原生卡图输出目录>" OverField-Server/resources/operator/role-portraits.bundle
