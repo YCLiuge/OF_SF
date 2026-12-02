@@ -17,10 +17,11 @@ def positive_item(blob):
     return item.item_id
 
 
-def remember_item(player, blob):
+def remember_item(player, blob, *, connection=None):
     item=positive_item(blob)
     if item:
-        db.conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,'got_ids',?)",
+        conn = db.conn if connection is None else connection
+        conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,'got_ids',?)",
                         (player,str(item)))
 
 

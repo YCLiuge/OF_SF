@@ -218,7 +218,8 @@ def _property_group(groups, level):
     return next(i for i, row in enumerate(groups, 1) if row["min_level"] <= level <= row["max_level"])
 
 
-def make_item(item_id, num=1, player_id=0, item_detail=None, is_all=False, *, equipment_level=None) -> list:
+def make_item(item_id, num=1, player_id=0, item_detail=None, is_all=False, *, equipment_level=None,
+              connection=None, minimum_instance_id=1) -> list:
     r = []
     if item_detail == None:
         item_detail = ItemDetail()
@@ -237,7 +238,7 @@ def make_item(item_id, num=1, player_id=0, item_detail=None, is_all=False, *, eq
                         tmp.item_tag = EBagItemTag.EBagItemTag_Weapon
                         weapon = tmp.weapon
                         weapon.weapon_id = weapon_i["item_i_d"]
-                        weapon.instance_id = db.get_instance_id(player_id)
+                        weapon.instance_id = db.get_instance_id(player_id, minimum=minimum_instance_id, connection=connection)
                         from private_weapon_stats import roll as roll_weapon
                         group_s = roll_weapon(weapon, weapon_i, equipment_level)
                         if not group_s.get("min_attack"):
@@ -257,7 +258,7 @@ def make_item(item_id, num=1, player_id=0, item_detail=None, is_all=False, *, eq
                             # tmp.is_new = False
                             armor = tmp.armor
                             armor.armor_id = armor_i["i_d"]
-                            armor.instance_id = db.get_instance_id(player_id)
+                            armor.instance_id = db.get_instance_id(player_id, minimum=minimum_instance_id, connection=connection)
                             for prop in res["Armor"]["armor_property"]["datas"]:
                                 if armor_i["armor_property_i_d"] == prop["i_d"]:
                                     armor.property_index = _property_group(prop["armor_property_group_info"], equipment_level)
@@ -344,7 +345,7 @@ def make_item(item_id, num=1, player_id=0, item_detail=None, is_all=False, *, eq
                     tmp.item_tag = i["new_bag_item_tag"]
                     poster = tmp.poster
                     poster.poster_id = i["i_d"]
-                    poster.instance_id = db.get_instance_id(player_id)
+                    poster.instance_id = db.get_instance_id(player_id, minimum=minimum_instance_id, connection=connection)
                     poster.star = 1
                     if is_all:
                         r.append(item_detail)

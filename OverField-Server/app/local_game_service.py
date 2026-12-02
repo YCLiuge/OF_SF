@@ -1537,6 +1537,15 @@ class LocalGameService:
             previous=s.scene_membership
             from private_vehicle_seats import depart as leave_vehicle
             leave_vehicle(s)
+            from private_channels import HOME, held_furniture, vacate_held
+            if previous and previous[0] == HOME:
+                try:
+                    held = held_furniture(s.player_id)
+                    if held:
+                        for callback, args in vacate_held(s, *held):
+                            callback(*args)
+                except sqlite3.Error:
+                    _log.exception("Could not read disconnected player's held furniture")
             self._index_scene(s,None)
             self.pending_publish.discard(s)
             if self.active.get(s.slot) is s:

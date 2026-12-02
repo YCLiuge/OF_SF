@@ -105,11 +105,15 @@ def sit(session, req, rsp):
     cfg = res["HomeChairSeats"]
     if session.scene_id != cfg["scene"] or session.dungeon[0]:
         return pb.StatusCode_OK  # Preserve the existing acknowledgement for other maps.
+    if getattr(session, "mp_room_team", 0):
+        return pb.StatusCode_BAD_REQ
+    peers = [peer for peer in occupants(session) if not getattr(peer, "mp_room_team", 0)]
     handle = req.chair_id
     count = cfg["seats"].get(str(handle))
     if count is None:
         from private_garden_residents import occupant
-        placed = resolve(session.scene_id, session.channel_id, handle)
+        placed = resolve(session.scene_id, session.channel_id, handle,
+                         held_by={peer.player_id for peer in peers})
         if not placed or not 0 <= req.seat_id < placed.count:
             return pb.StatusCode_BAD_REQ
         if (req.is_sit and session.channel_id == public_uid(placed.owner)
@@ -120,7 +124,6 @@ def sit(session, req, rsp):
         return pb.StatusCode_BAD_REQ
     seat = (handle, req.seat_id)
     rsp.chair_id = handle
-    peers = occupants(session)
     if req.is_sit:
         if session.home_seat is not None and session.home_seat != seat:
             return pb.StatusCode_PlayerSitOtherChair

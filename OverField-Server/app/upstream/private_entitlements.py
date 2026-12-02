@@ -10,9 +10,23 @@ INITIAL_BALANCE = 1_000_000
 VERSION = "national-1.1.12-v1"
 HEAD_VERSION = "national-1.1.12-heads-v1"
 PHONE_VERSION = "national-1.1.12-phone-v1"
+APPEARANCE_VERSION = "national-1.1.12-appearance-v1"
+TREE_VERSION = "national-1.1.12-tree-complete-v1"
 FURNITURE_UNLOCK = 100000040
 # These Item rows have no wallpaper image in either November PC manifest.
 MISSING_WALLPAPERS = {8055, 8058, 8200, 8305}
+# The pinned November PC resources have no icon for these accessory rows.
+MISSING_ACCESSORIES = {5180, *range(5439, 5471), 7136, 7137, *range(7253, 7261)}
+# These authored umbrellas and tools have no prefab in the pinned PC package.
+MISSING_UMBRELLAS = {
+    *range(4027, 4030), *range(4068, 4080), 4108, 4109, *range(4156, 4170),
+    *range(4205, 4220), *range(4276, 4280), *range(4325, 4330), *range(4360, 4380),
+    *range(4412, 4420), *range(4460, 4470),
+}
+MISSING_TOOLS = {
+    1001007, 1001008, *range(1002005, 1002010), *range(1003007, 1003010),
+    *range(1004007, 1004010), *range(1005007, 1005010),
+}
 # The TapTap and Steam PC packages have no sprite for these hidden Chat rows.
 # Only the two detective stickers have text in the original catalog.
 CHAT_EMOTES_WITHOUT_SPRITES = {
@@ -44,6 +58,8 @@ class Catalog:
     requirements: object
     head_stickers: object
     phone_items: object
+    appearance_items: object
+    appearance_tools: frozenset
     starter_teachable_actions: bool
 
 
@@ -106,7 +122,20 @@ def catalog(starter_teachable_actions=True):
                  if (row.get("new_bag_item_tag") == pb.EBagItemTag_WallPaper and key not in MISSING_WALLPAPERS)
                  or (row.get("new_bag_item_tag") == pb.EBagItemTag_PhoneCase and cases.get(key, {}).get("asset_path"))}
     phone_items = {}
-    for key,num in sorted((dict.fromkeys(head_ids | phone_ids,1) | amounts).items()):
+    accessory_tags = {pb.EBagItemTag_Badge, pb.EBagItemTag_Pendant, pb.EBagItemTag_AvatarFrame}
+    appearance_ids = {key for key, row in items.items() if row.get("new_bag_item_tag") in accessory_tags
+                      and row.get("icon_i_d") and key not in MISSING_ACCESSORIES}
+    appearance_ids.update(row["item_i_d"] for row in _rows("Umbrella", "umbrella")
+                          if row.get("asset_full_name") and row.get("item_i_d") not in MISSING_UMBRELLAS
+                          and items.get(row.get("item_i_d"), {}).get("new_bag_item_tag") == pb.EBagItemTag_Umbrella)
+    from private_character_appearance import TOOLS
+    appearance_tools = frozenset(row["i_d"] for row in _rows("Weapon", "weapon")
+                                 if row.get("new_weapon_system_type") == 6 and row.get("new_weapon_type") in TOOLS.values()
+                                 and row.get("item_i_d") == row["i_d"] and row.get("asset_full_name")
+                                 and row["i_d"] not in MISSING_TOOLS
+                                 and items.get(row["i_d"], {}).get("new_bag_item_tag") == pb.EBagItemTag_Weapon)
+    appearance_items = {}
+    for key,num in sorted((dict.fromkeys(head_ids | phone_ids | appearance_ids,1) | amounts).items()):
         row = items[key]
         detail = pb.ItemDetail(extra_quality=row.get("quality",0))
         info = detail.main_item
@@ -122,11 +151,14 @@ def catalog(starter_teachable_actions=True):
             head_stickers[key] = detail.SerializeToString()
         elif key in phone_ids:
             phone_items[key] = detail.SerializeToString()
+        elif key in appearance_ids:
+            appearance_items[key] = detail.SerializeToString()
         else:
             templates[key] = detail.SerializeToString()
     return Catalog(MappingProxyType(templates),frozenset(furniture),frozenset(animations),
                    frozenset(actions),frozenset(emoji),MappingProxyType(requirements),MappingProxyType(head_stickers),
-                   MappingProxyType(phone_items), starter_teachable_actions)
+                   MappingProxyType(phone_items), MappingProxyType(appearance_items), appearance_tools,
+                   starter_teachable_actions)
 
 
 def grant_collection(conn,player,version,templates):
@@ -164,10 +196,18 @@ def grant(conn, player, definitions):
     """The caller owns the SQLite transaction. The receipt and every grant commit together."""
     new_heads=grant_collection(conn,player,HEAD_VERSION,definitions.head_stickers)
     new_phone=grant_collection(conn,player,PHONE_VERSION,definitions.phone_items)
+    new_appearance = grant_collection(conn, player, APPEARANCE_VERSION, definitions.appearance_items)
+    if new_appearance:
+        grant_weapon_templates(conn, player, definitions.appearance_tools)
+    tree = conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,'private_entitlements',?)",
+                        (player, TREE_VERSION)).rowcount
+    if tree:
+        from private_badge_tree import unlock_all
+        unlock_all(conn, player)
     acquired=conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?, 'private_entitlements', ?)",
                           (player,VERSION))
     if not acquired.rowcount:
-        return new_heads or new_phone
+        return bool(new_heads or new_phone or new_appearance or tree)
     starter_key = "study-all-v1" if definitions.starter_teachable_actions else "study-manual-v1"
     conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,'private_entitlements',?)",(player,starter_key))
     placed = {pb.FurnitureDetailsInfo.FromString(raw).furniture_item_id for raw, in conn.execute(
@@ -221,8 +261,10 @@ def migrate(conn, definitions):
     players=conn.execute("""SELECT p.player_id FROM players p WHERE
             NOT EXISTS (SELECT 1 FROM claimed_rewards c WHERE c.player_id=p.player_id AND c.system='private_entitlements' AND c.key=?)
             OR NOT EXISTS (SELECT 1 FROM claimed_rewards c WHERE c.player_id=p.player_id AND c.system='private_entitlements' AND c.key=?)
+            OR NOT EXISTS (SELECT 1 FROM claimed_rewards c WHERE c.player_id=p.player_id AND c.system='private_entitlements' AND c.key=?)
+            OR NOT EXISTS (SELECT 1 FROM claimed_rewards c WHERE c.player_id=p.player_id AND c.system='private_entitlements' AND c.key=?)
             OR NOT EXISTS (SELECT 1 FROM claimed_rewards c WHERE c.player_id=p.player_id AND c.system='private_entitlements' AND c.key=?)""",
-            (VERSION,HEAD_VERSION,PHONE_VERSION)).fetchall()
+            (VERSION,HEAD_VERSION,PHONE_VERSION,APPEARANCE_VERSION,TREE_VERSION)).fetchall()
     for player, in players:
         with conn:
             grant(conn,player,definitions)
@@ -254,21 +296,33 @@ def grant_new_roster(player):
                 and row.get("default_weapon_i_d") and row.get("item_i_d") == key):
             characters.append(db.add_character(player, key))
     upgrade_tools(player, characters)
-    owned_weapons = set()
-    for raw, in db.conn.execute("SELECT item_detail_blob FROM items_s WHERE player_id=?", (player,)):
-        item = pb.ItemDetail.FromString(raw).main_item
-        if item.HasField("weapon"):
-            owned_weapons.add(item.weapon.weapon_id)
     items = res.index("Item", "item")
-    for weapon in _rows("Weapon", "weapon"):
-        key = weapon["i_d"]
-        if (key in owned_weapons or weapon.get("item_i_d") != key or not weapon.get("asset_full_name")
-                or items.get(key, {}).get("new_bag_item_tag") != pb.EBagItemTag_Weapon):
-            continue
-        item = make_item(key, 1, player)
-        db.set_item_detail(player, item.SerializeToString(), instance_id=item.main_item.weapon.instance_id)
+    grant_weapon_templates(db.conn, player, {row["i_d"] for row in _rows("Weapon", "weapon")
+                           if row.get("item_i_d") == row["i_d"] and row.get("asset_full_name")
+                           and row["i_d"] not in MISSING_TOOLS
+                           and items.get(row["i_d"], {}).get("new_bag_item_tag") == pb.EBagItemTag_Weapon})
     config = res.index("GlobalConfig", "config", "key")
     for key in ("UnLockHomeSet1_Item", "UnLockHomeSet2_Item", "UnLockHomeSet3_Item"):
         template = int(config[key]["values"][0])
         if not db.get_item_detail(player, template):
             db.set_item_detail(player, make_item(template, 1, player).SerializeToString(), template)
+
+
+def grant_weapon_templates(conn, player, templates):
+    from private_collection_queries import remember_item
+    from utils.pb_create import make_item
+
+    wanted = set(templates)
+    for raw, in conn.execute("SELECT item_detail_blob FROM items_s WHERE player_id=?", (player,)):
+        item = pb.ItemDetail.FromString(raw).main_item
+        if item.HasField("weapon"):
+            wanted.discard(item.weapon.weapon_id)
+    if not wanted:
+        return
+    largest, = conn.execute("SELECT COALESCE(MAX(instance_id),0) FROM items_s WHERE player_id=?", (player,)).fetchone()
+    for template in sorted(wanted):
+        detail = make_item(template, 1, player, connection=conn, minimum_instance_id=largest+1)
+        raw = detail.SerializeToString()
+        conn.execute("INSERT INTO items_s(player_id,instance_id,item_detail_blob) VALUES(?,?,?)",
+                     (player, detail.main_item.weapon.instance_id, raw))
+        remember_item(player, raw, connection=conn)

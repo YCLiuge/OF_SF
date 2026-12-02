@@ -11,7 +11,9 @@ from local_game_service import LocalGameService, MsgId, pb
 from local_game_wire import encode, receive
 from local_identity import LocalIdentity
 from migrate import backup, restore
-from private_entitlements import CURRENCY_IDS, INITIAL_BALANCE, PHONE_VERSION, VERSION, grant
+from private_entitlements import APPEARANCE_VERSION, CURRENCY_IDS, INITIAL_BALANCE, PHONE_VERSION, VERSION, grant
+from private_character_appearance import TOOLS
+from utils.res_loader import res
 from test_game_realm import login
 from test_observed_initialization import call
 
@@ -41,6 +43,12 @@ def run(directory,resources):
         assert not {1,10,11,115,116,6001,6002,6003,6004,6005,62101} & set(CURRENCY_IDS)
         assert len(definitions.furniture)==768 and len(definitions.emoji)==314
         assert len(definitions.phone_items)==167
+        tags = {tag: 0 for tag in (pb.EBagItemTag_Badge, pb.EBagItemTag_Umbrella, pb.EBagItemTag_Pendant, pb.EBagItemTag_AvatarFrame)}
+        for raw in definitions.appearance_items.values():
+            tags[pb.ItemDetail.FromString(raw).main_item.item_tag] += 1
+        assert list(tags.values()) == [220, 147, 36, 54]
+        assert len(definitions.appearance_tools) == 60
+        assert {res.index("Weapon", "weapon")[key]["new_weapon_type"] for key in definitions.appearance_tools} == set(TOOLS.values())
         assert {7000,7019,8000,8203,8320} <= set(definitions.phone_items)
         assert not {7020,8055,8058,8200,8305} & set(definitions.phone_items)
         no_sprite={612031,612032,612033,612034,622027,622028,641027,641028}
@@ -65,7 +73,7 @@ def run(directory,resources):
                         break
                 else:raise AssertionError("Missing native unlock notices")
                 assert unlocked==definitions.menu_actions and {1200,101200,10700}<=unlocked
-                assert set(definitions.items) | set(definitions.phone_items) <= bag
+                assert set(definitions.items) | set(definitions.phone_items) | set(definitions.appearance_items) | definitions.appearance_tools <= bag
                 assert call(sock,"SendAction",action_id=101200).status==pb.StatusCode_OK
                 assert call(sock,"PopEmoji",emoji_id=1000).status==pb.StatusCode_OK
                 for emoji in no_sprite:
@@ -90,10 +98,14 @@ def run(directory,resources):
             weapons = [pb.ItemDetail.FromString(blob).main_item.weapon for (blob,) in conn.execute(
                 "SELECT item_detail_blob FROM items_s WHERE player_id=?", (pid,))
                 if pb.ItemDetail.FromString(blob).main_item.HasField("weapon")]
-            assert len({w.weapon_id for w in weapons}) == 670 and len({w.instance_id for w in weapons}) == len(weapons)
+            templates = {w.weapon_id for w in weapons}
+            assert len(templates) == 654 and len({w.instance_id for w in weapons}) == len(weapons)
+            assert definitions.appearance_tools <= templates
             assert all(r.equipment_presets[0].weapon in {w.instance_id for w in weapons} for r in characters)
         set_amount(conn,a,101,7)
         conn.execute("DELETE FROM claimed_rewards WHERE player_id=? AND key=?", (a,PHONE_VERSION))
+        conn.execute("DELETE FROM claimed_rewards WHERE player_id=? AND key=?", (a,APPEARANCE_VERSION))
+        conn.execute("DELETE FROM items WHERE player_id=? AND item_id IN (5001,4000)", (a,))
         conn.execute("DELETE FROM items WHERE player_id=? AND item_id=7001", (a,))
         set_amount(conn,a,8001,0)
         set_amount(conn,a,8002,9)
@@ -116,6 +128,7 @@ def run(directory,resources):
         with closing(sqlite3.connect(database)) as conn:
             assert item(conn,a,101).main_item.base_item.num==7
             assert [item(conn,a,k).main_item.base_item.num for k in (7001,8001,8002)] == [1,1,9]
+            assert [item(conn,a,k).main_item.base_item.num for k in (5001,4000)] == [1,1]
             assert all(item(conn,b,k).main_item.base_item.num==INITIAL_BALANCE for k in CURRENCY_IDS)
             assert item(conn,b,10).main_item.base_item.num==43
             assert item(conn,b,clothing).SerializeToString()==raw_outfit

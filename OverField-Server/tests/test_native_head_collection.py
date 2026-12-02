@@ -105,8 +105,12 @@ def run(root,resources):
                 assert db.execute("SELECT head FROM players p JOIN private_slots s USING(player_id) WHERE s.slot=?",(second["slot"],)).fetchone()==(9404,)
             # Older receipts record no prior sticker. Undo must still keep the new baseline grant.
             with host.lock,game_db.conn:
-                assert game_db.conn.execute("UPDATE private_import_delta SET prior=NULL WHERE slot=? AND kind='items' AND k=41102",
-                                            (second["slot"],)).rowcount==1
+                owner=game_db.conn.execute("SELECT player_id FROM private_slots WHERE slot=?",(second["slot"],)).fetchone()[0]
+                assert item(game_db.conn,owner,41102).main_item.base_item.num==1
+                assert not game_db.conn.execute("SELECT 1 FROM private_import_delta WHERE slot=? AND kind='items' AND k=41102",
+                                               (second["slot"],)).fetchone()
+                game_db.conn.execute("INSERT INTO private_import_delta VALUES(?,'items',41102,NULL,?)",
+                                     (second["slot"],game_db.get_item_detail(owner,41102)))
             account("import-undo",{"import_ticket":second["import_ticket"]})
             with closing(sqlite3.connect(root/"game.sqlite")) as db:
                 owner,prior=db.execute("SELECT player_id,head FROM players JOIN private_slots USING(player_id) WHERE slot=?",

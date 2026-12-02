@@ -6,6 +6,7 @@ import zipfile
 
 SNAPSHOT_LIMIT=16*1024*1024
 ZIP_LIMIT=32*1024*1024
+HOME_LIMIT=5000
 DATA_FORMAT="of-sf-progress/1"
 ARRAY_LIMITS={"heroes":100,"quests":1800,"chapters":100,"achievements":14000,"stacks":12000,
               "outfits":3500,"gear":2200}
@@ -38,6 +39,14 @@ def integer(value,maximum=2147483647):
 
 def numbers(obj,keys):
     return [integer(obj.get(k)) for k in keys]
+
+
+def instance_id(value):
+    if isinstance(value, dict):
+        value = value.get("v")
+    if isinstance(value, str) and 0 < len(value) <= 19 and value.isascii() and value.isdecimal():
+        value = int(value)
+    return integer(value, (1 << 63) - 1)
 
 
 def source_vector(value):
@@ -285,6 +294,95 @@ def source_observed_at(snapshot):
     return max((stamp for stamp in stamps if stamp >= 1672531200), default=0)
 
 
+def source_home(snapshot, main):
+    """Read the most recent layout captured in the exporting role's own home."""
+    labels = {label for field in ("player_id", "player_label")
+              if (label := integer(main.get(field), 0xffffffff)) >= 1000001}
+    latest = None
+    for notice in documents(snapshot, "SceneDataNotice"):
+        data = notice.get("data")
+        if not isinstance(data, dict) or integer(data.get("scene_id")) != 9999:
+            continue
+        if integer(data.get("channel_id"), 0xffffffff) not in labels:
+            continue
+        garden = data.get("scene_garden_data")
+        if not isinstance(garden, dict):
+            continue
+        layout = garden.get("garden_furniture_info_map", {})
+        owners = garden.get("furniture_player_map", {})
+        visitors = garden.get("other_player_furniture_info_map", {})
+        if not all(isinstance(value, dict) for value in (layout, owners, visitors)):
+            continue
+        if len(layout) > HOME_LIMIT:
+            raise BackupFormatError("家园家具数量超出支持的上限。")
+        latest = []
+        seen = set()
+        for key, value in layout.items():
+            if not isinstance(value, dict) or key in visitors or (key in owners and integer(owners[key], 0xffffffff) not in labels):
+                continue
+            fid = instance_id(key)
+            if not fid or fid in seen or ("furniture_id" in value and instance_id(value["furniture_id"]) != fid):
+                continue
+            item = integer(value.get("furniture_item_id"), 0xffffffff)
+            pos = furniture_vector(value.get("pos", {}))
+            rot = furniture_vector(value.get("rotation", {}))
+            layer = value.get("layer_num", 0)
+            if item and pos is not None and rot is not None and type(layer) is int and 0 <= layer <= 0xffff:
+                seen.add(fid)
+                latest.append([len(latest) + 1, item, pos, rot, layer])
+    return latest
+
+
+def furniture_vector(value):
+    if not isinstance(value, dict):
+        return None
+    axes = [value.get(key, 0) for key in ("x", "y", "z")]
+    places = value.get("decimal_places", 0)
+    if all(type(axis) is int and -(1 << 31) <= axis < (1 << 31) for axis in axes) and type(places) is int and 0 <= places <= 9:
+        return [*axes, places]
+    return None
+
+
+APPEARANCE_TOOL_FIELDS = {
+    "insect_net_instance_id": 1004001, "logging_axe_instance_id": 1002001,
+    "water_bottle_instance_id": 1005001, "mining_hammer_instance_id": 1003001,
+    "collection_gloves_instance_id": 1001001, "fishing_rod_instance_id": 1006001,
+    "vehicle_instance_id": 0, "shovel_instance_id": 0,
+}
+
+
+def selections(value, keys):
+    if not isinstance(value, dict):
+        return {}
+    return {key: candidate for key in keys if type(candidate := value.get(key)) is int and 0 <= candidate <= 0xffffffff}
+
+
+def source_appearance(main, gear, references):
+    profile = selections(main.get("appearance"), ("avatar_frame", "pendant"))
+    profile.update(selections(main, ("phone_background", "phone_case")))
+    actors = []
+    for actor in main.get("characters", ()):
+        value = actor.get("character_appearance")
+        if not isinstance(value, dict):
+            continue
+        selected = selections(value, ("badge", "umbrella_id"))
+        tools = {}
+        for slot, starter in APPEARANCE_TOOL_FIELDS.items():
+            if slot not in value:
+                continue
+            iid = instance_id(value[slot])
+            equipment = gear.get(("weapon", iid))
+            if equipment:
+                tools[slot] = [equipment[1], references["weapon", iid]]
+            elif iid and iid == starter:
+                tools[slot] = [starter, 0]
+            elif type(value[slot]) is int and value[slot] == 0:
+                tools[slot] = [0, 0]
+        if selected or tools:
+            actors.append([integer(actor.get("character_id")), selected, tools])
+    return {"profile": profile, "actors": actors} if profile or actors else None
+
+
 def project(snapshot):
     if not isinstance(snapshot,dict) or snapshot.get("format")!="overfield-snapshot/1":
         raise BackupFormatError("请选择全进度工具导出的 snapshot.json 或完整 ZIP。")
@@ -327,6 +425,8 @@ def project(snapshot):
     if gathered:data["gather_totals"]=gathered
     field = source_field_progress(snapshot, main)
     if field:data["field_progress"] = field
+    home = source_home(snapshot, main)
+    if home:data["home"] = home
     for h in main.get("characters",[]):
         core=numbers(h,("character_id","level","max_level","exp","star"))
         skills=[numbers(s,("skill_id","skill_level")) for s in h.get("character_skill_list",[])]
@@ -368,6 +468,22 @@ def project(snapshot):
     # The source can include private equipment instance IDs. Only anonymous catalog data leaves the machine.
     gear={}
     durability={}
+    gear_fields = {"weapon": (1, "level", "star"), "armor": (2, "level", "strength_level"),
+                   "poster": (3, "star")}
+
+    def collect_equipment(kind, part, complete=False):
+        if not isinstance(part, dict):
+            return
+        equipment = integer(part.get(kind + "_id"))
+        iid = instance_id(part.get("instance_id"))
+        if not equipment or not iid:
+            return
+        if kind == "weapon" and ("durability" in part or complete):
+            # Complete protobuf equipment pages omit zero-valued scalar fields.
+            durability[iid] = integer(part.get("durability"), 0xffffffff)
+        kind_code, *stats = gear_fields[kind]
+        gear[kind, iid] = [kind_code, equipment, *numbers(part, stats)]
+
     for msg in ("PackNotice","GetAllCharacterEquipRsp","GetWeaponRsp","GetArmorRsp","GetPosterRsp","GetPetRsp"):
         for doc in documents(snapshot,msg):
             for obj in doc.get("items",[]):
@@ -375,25 +491,26 @@ def project(snapshot):
                 stack=item.get("base_item",{})
                 if template and integer(stack.get("item_id"))==template:
                     stacks[template]=max(stacks.get(template,0),integer(stack.get("num")))
-                for typ,keys in (("weapon",("level","star")),("armor",("level","strength_level")),("poster",("star",))):
-                    part=item.get(typ,{})
-                    equipment=integer(part.get(typ+"_id"))
-                    if equipment and type(part.get("instance_id")) is int:
-                        if typ=="weapon" and ("durability" in part or msg=="GetWeaponRsp"):
-                            # A complete proto3 weapon omits scalar durability when it is zero.
-                            durability[part["instance_id"]]=integer(part.get("durability"),0xffffffff)
-                        gear[(typ,part["instance_id"])]=[{"weapon":1,"armor":2,"poster":3}[typ],equipment,*numbers(part,keys)]
+                for kind in gear_fields:
+                    collect_equipment(kind, item.get(kind), msg == "GetWeaponRsp")
+            for kind in gear_fields:
+                if msg == "Get" + kind.title() + "Rsp":
+                    for part in doc.get(kind + "s", ()):
+                        collect_equipment(kind, part, True)
     data["stacks"]=[[k,v] for k,v in sorted(stacks.items()) if v]
     ordered=sorted(gear,key=lambda key:(gear[key],key))
     data["gear"]=[gear[key] for key in ordered]
     references={key:index+1 for index,key in enumerate(ordered)}
+    appearance = source_appearance(main, gear, references)
+    if appearance:
+        data["appearance"] = appearance
     data["team"]=numbers(main.get("team",{}),("char1","char2","char3"))
     data["loadouts"]=[]
     fishing_rods=[]
     for actor in main.get("characters",()):
         appearance=actor.get("character_appearance",{})
-        rod=appearance.get("fishing_rod_instance_id") if isinstance(appearance,dict) else None
-        if type(rod) is int:
+        rod=instance_id(appearance.get("fishing_rod_instance_id")) if isinstance(appearance,dict) else 0
+        if rod:
             ref=references.get(("weapon",rod))
             if ref and rod in durability:
                 fishing_rods.append([integer(actor.get("character_id")),ref,durability[rod]])
@@ -401,11 +518,11 @@ def project(snapshot):
         equipped=[]
         for plan in actor.get("equipment_presets",())[:3]:
             index=integer(plan.get("preset_index"),2)
-            slots=[references.get(("weapon",integer(plan.get("weapon"))),0)]+[0]*7
+            slots=[references.get(("weapon",instance_id(plan.get("weapon"))),0)]+[0]*7
             for kind,start,size,field in (("armor",1,4,"equip_type"),("poster",5,3,"poster_index")):
                 for part in plan.get(kind+"s",()):
                     pos=integer(part.get(field))
-                    ref=references.get((kind,integer(part.get(kind+"_id"))),0)
+                    ref=references.get((kind,instance_id(part.get(kind+"_id"))),0)
                     if pos<size and ref:slots[start+pos]=ref
             if any(slots):equipped.append([index,slots])
         if equipped:data["loadouts"].append([integer(actor.get("character_id")),active,equipped])

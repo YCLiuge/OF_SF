@@ -17,7 +17,7 @@ from private_entitlements import CHAT_EMOTES_WITHOUT_SPRITES
 from private_profiles import create_profile_server
 from save_import_data import project_file
 from test_private_profiles import request
-from test_game_realm import login
+from test_game_realm import login, next_msg
 from test_observed_initialization import call as native_call
 from utils import db
 
@@ -122,6 +122,27 @@ def run(root,resources):
     assert profile_signature("</color=x>")=="＜/color=x＞"
     def record(name,data):
         return {"name":name,"frames":[{"ok":True,"decoded":{"status":{"v":1},**data}}]}
+    chair, source_chair = 5042202, 230000000001
+    source_position = {"x":-123,"y":35,"z":456,"decimal_places":2}
+    source_rotation = {"x":-20,"y":160,"z":-40,"decimal_places":1}
+    furniture = {"furniture_id":str(source_chair),"furniture_item_id":chair,"pos":source_position,
+                 "rotation":source_rotation,"layer_num":2}
+    fixture["decoded"]["own_home"] = record("SceneDataNotice", {"data": {"scene_id":9999,"channel_id":4444444,
+        "scene_garden_data":{"garden_furniture_info_map":{str(source_chair): furniture,
+            str(source_chair+1):dict(furniture, furniture_id=source_chair+1),
+            str(source_chair+2):dict(furniture, furniture_id=source_chair+2),
+            str(source_chair+3):dict(furniture, furniture_id=source_chair+3)},
+            "furniture_player_map":{str(source_chair+2):7777777},
+            "other_player_furniture_info_map":{str(source_chair+3):{"player_id":7777777}}}}})
+    fixture["decoded"]["foreign_home"] = record("SceneDataNotice", {"data": {"scene_id":9999,"channel_id":4321987,
+        "players":[{"player_id":3129754}],"scene_garden_data":{"garden_furniture_info_map":{str(source_chair):furniture}}}})
+    assert project(fixture)["home"]==[[1,chair,[-123,35,456,2],[-20,160,-40,1],2],
+                                     [2,chair,[-123,35,456,2],[-20,160,-40,1],2]]
+    without_home=deepcopy(fixture);del without_home["decoded"]["own_home"]
+    assert "home" not in project(without_home)
+    for template,count in ((chair,4),(5001,25)):
+        fixture["decoded"]["pack"]["frames"][0]["decoded"]["items"].append({
+            "main_item":{"item_id":template,"base_item":{"item_id":template,"num":count}}})
     fixture["decoded"]["pet_capacity"]=record("PetWarehouseLimitNotice",{"warehouse_limit":100})
     assert "pets" not in project(fixture)
     pet={"item_id":200001009,"instance_id":986654322,"name":"雪团","level":1,"nature_id":132,
@@ -144,13 +165,19 @@ def run(root,resources):
     complete_data=project_file(full_zip)
     complete_data["identity"]["public_label"]=complete_data["identity"].pop("uid")
     assert len(complete_data["pets"]["entries"])==3 and sum(p["active"] for p in complete_data["pets"]["entries"])==1
-    rod_id=998123456
-    fixture["decoded"]["main"]["frames"][0]["decoded"]["characters"][0]["character_appearance"]={"fishing_rod_instance_id":rod_id}
+    rod_id, axe_id, weapon_id = 2998123456, 2998123450, 2986654321
+    base.update(phone_background=8203, phone_case=7019)
+    actor=base["characters"][0]
+    actor["equipment_presets"][0]["weapon"]={"v":str(weapon_id)}
+    fixture["decoded"]["pack"]["frames"][0]["decoded"]["items"][2]["main_item"]["weapon"]["instance_id"]=str(weapon_id)
+    actor["character_appearance"]={"fishing_rod_instance_id":str(rod_id),"logging_axe_instance_id":str(axe_id),
+                                    "badge":5001,"umbrella_id":4000}
     fixture["decoded"]["pack"]["frames"][0]["decoded"]["items"].append({"main_item":{"item_id":1006005,
         "weapon":{"weapon_id":1006005,"instance_id":rod_id,"level":25,"star":1,"durability":321}}})
-    fixture["decoded"]["rod_inventory"]=record("GetWeaponRsp",{"items":[
-        {"main_item":{"item_id":1006006,"weapon":{"weapon_id":1006006,"instance_id":rod_id+1,"level":16,"star":1,"durability":202}}},
-        {"main_item":{"item_id":1006010,"weapon":{"weapon_id":1006010,"instance_id":rod_id+2,"level":1,"star":1}}}]})
+    fixture["decoded"]["rod_inventory"]=record("GetWeaponRsp",{"weapons":[
+        {"weapon_id":1006006,"instance_id":rod_id+1,"level":16,"star":1,"durability":202},
+        {"weapon_id":1006010,"instance_id":rod_id+2,"level":1,"star":1},
+        {"weapon_id":1002002,"instance_id":axe_id,"level":1,"star":1}]})
     history_stamp = 1760976000
     fixture["decoded"]["book"] = record("GetAchieveOneGroupRsp", {"current_group_achieve_info": {
         "group_id": 60010000, "rewarded_achieve_id_lst": [60010012],
@@ -163,7 +190,7 @@ def run(root,resources):
     data=project_file(archive)
     assert all(project_file(p)==data for p in (folder,folder/"snapshot.json",folder/"private-server-import.json"))
     assert data["identity"] == {"uid":4444444,"nickname":"旧服角色甲"}
-    assert not any(secret in json.dumps(data) for secret in ("DO-NOT-COPY","986654321","986654322",str(rod_id)))
+    assert not any(secret in json.dumps(data) for secret in ("DO-NOT-COPY","986654322",str(weapon_id),str(rod_id),str(axe_id),str(source_chair)))
     with zipfile.ZipFile(root/"ambiguous.zip","w") as f:
         for name in ("a","b"):f.writestr(name+"/snapshot.json","{}")
     try:project_file(root/"ambiguous.zip");raise AssertionError("multiple snapshots accepted")
@@ -188,11 +215,18 @@ def run(root,resources):
         duplicate["heroes"][0][6][1][0]=2
         assert call("import-preview",{**auth,"data":duplicate})[0]==400
         assert call("import-preview",{**auth,"data":{**data,"stacks":[[1,True]]}})[0]==400
+        assert call("import-preview",{**auth,"data":{**data,"home":[data["home"][0]]*2}})[0]==400
+        bad_layout=deepcopy(data["home"])
+        bad_layout[0][3][3]=10
+        assert call("import-preview",{**auth,"data":{**data,"home":bad_layout}})[0]==400
+        old_layout=[[31,chair,-123,35,456,160,2]]
+        assert call("import-preview",{**auth,"data":{**data,"home":old_layout}})[1]["counts"]["家园家具"]==1
         assert call("import-preview",{**auth,"data":data,"slot":b["slot"]})[0]==400
         status,info=call("import-preview",{**auth,"data":data})
         assert status==200 and info["eligible"] and info["counts"]["探索员"]==1,info
         assert info["counts"]["可恢复宠物"]==1 and info["counts"]["缺少可用明细的宠物"]==2
         assert info["counts"]["成就获得日期"] == 1
+        assert info["counts"]["家园家具"]==2 and info["counts"]["外观选择"]==6
         assert any("共 3 只" in msg and "明细 1 只" in msg for msg in info["warnings"])
         assert db.conn.execute("SELECT COUNT(*) FROM private_slots").fetchone()[0]==0
         key={"preview_id":info["preview_id"]}
@@ -212,16 +246,36 @@ def run(root,resources):
         assert companion.name=="雪团" and companion.integrity[0].value==14 and companion.special_color
         assert (companion.catch_scene_id,companion.catch_time,companion.size,companion.weight)==(1,1770000000,243,162840)
         assert pid>=1000001 and pid!=4444444
+        layout=db.get_furniture(9999,4444444)
+        assert len(layout)==2 and {entry[2] for entry in layout}=={pid} and not db.get_furniture(9999,pid)
+        for _,_,_,fid,raw in layout:
+            item=pb.FurnitureDetailsInfo.FromString(raw)
+            assert item.furniture_id==fid and fid!=source_chair and item.furniture_item_id==chair and item.layer_num==2
+            assert (item.pos.x,item.pos.y,item.pos.z,item.pos.decimal_places)==(-123,35,456,2)
+            assert (item.rotation.x,item.rotation.y,item.rotation.z,item.rotation.decimal_places)==(-20,160,-40,1)
+        assert db.conn.execute("SELECT furniture_num FROM garden_info WHERE player_id=?",(pid,)).fetchone()==(2,)
+        assert pb.ItemDetail.FromString(db.get_item_detail(pid,chair)).main_item.base_item.num==2
+        assert pb.ItemDetail.FromString(db.get_item_detail(pid,5001)).main_item.base_item.num==1
+        assert db.get_players_info(pid,"phone_background,team_leader_badge")==[8203,5001]
+        from private_appearance import phone_case
+        assert phone_case(pid)==7019
         assert db.conn.execute("SELECT player_name,level,exp FROM players WHERE player_id=?",(pid,)).fetchone()==("旧服角色甲",20,322)
         assert pb.ItemDetail.FromString(db.get_item_detail(pid,5012011)).main_item.base_item.num==53
         assert pb.ItemDetail.FromString(db.get_item_detail(pid,101)).main_item.base_item.num==1000000
         hero=pb.Character.FromString(db.get_characters(pid,101001)[0])
+        assert (hero.character_appearance.badge,hero.character_appearance.umbrella_id)==(5001,4000)
+        axe=hero.character_appearance.logging_axe_instance_id
+        assert axe and axe!=axe_id
+        assert pb.ItemDetail.FromString(db.get_item_detail(pid,instance_id=axe)).main_item.weapon.weapon_id==1002002
+        assert sum(pb.ItemDetail.FromString(raw).main_item.weapon.weapon_id==1002002
+                   for raw in db.get_item_detail(pid,table="items_s"))==1
         imported_rod=hero.character_appearance.fishing_rod_instance_id
         assert imported_rod and imported_rod!=rod_id
         weapon=pb.ItemDetail.FromString(db.get_item_detail(pid,instance_id=imported_rod)).main_item.weapon
         assert (weapon.weapon_id,weapon.durability)==(1006005,321)
         unbound=[pb.ItemDetail.FromString(raw).main_item.weapon for raw in db.get_item_detail(pid,table="items_s")]
-        assert {(w.weapon_id,w.durability) for w in unbound if w.weapon_id in (1006006,1006010)}=={(1006006,202),(1006010,0)}
+        assert any(w.weapon_id==1006006 and (w.level,w.durability)==(16,202) for w in unbound)
+        assert any(w.weapon_id==1006010 and w.durability==0 for w in unbound)
         assert info["counts"]["探索员鱼竿"]==1 and info["counts"]["鱼竿耐久"]==3
         selected=hero.outfit_presets[hero.in_use_outfit_preset_index]
         assert (selected.preset_index,selected.pend_top,selected.pend_up_face)==(2,4200744,4011044),selected
@@ -232,7 +286,7 @@ def run(root,resources):
         assert hero.level==17 and db.get_players_info(pid,"team")[0]==(101001,0,0)
         equipped=hero.equipment_presets[0].weapon
         item=pb.ItemDetail.FromString(db.get_item_detail(pid,instance_id=equipped)).main_item.weapon
-        assert equipped!=986654321 and item.wearer_id==101001 and item.level==11 and item.star==2
+        assert equipped!=weapon_id and item.wearer_id==101001 and item.level==11 and item.star==2
         assert pb.Quest.FromString(db.get_quest(pid,100011)).status==3
         assert pb.Chapter.FromString(db.get_chapter(pid,10000)).rewarded_story_ids==[1000001]
         assert pb.ItemDetail.FromString(db.get_item_detail(pid,4011013)).main_item.outfit.dye_schemes[0].colors[0].green==60
@@ -245,11 +299,15 @@ def run(root,resources):
         # Roll back just signature visibility, not independently changed privacy flags.
         with db.conn:db.conn.execute("UPDATE players SET hide_value=hide_value|4 WHERE player_id=?",(pid,))
         assert call("import-undo",auth)[0]==200 and call("import-undo",auth)[0]==200
+        assert not db.get_furniture(9999,4444444)
+        assert db.conn.execute("SELECT furniture_num FROM garden_info WHERE player_id=?",(pid,)).fetchone()==(0,)
+        assert pb.ItemDetail.FromString(db.get_item_detail(pid,chair)).main_item.base_item.num==1
+        assert phone_case(pid)==7000
         assert db.conn.execute("SELECT sign,hide_value&6 FROM players WHERE player_id=?",(pid,)).fetchone()==("",4)
         assert not db.conn.execute("SELECT 1 FROM player_kv WHERE player_id=? AND ns='achieve_finish' AND k='60010012'", (pid,)).fetchone()
         assert not db.conn.execute("SELECT 1 FROM claimed_rewards WHERE player_id=? AND system='achieve_one' AND key='60010012'", (pid,)).fetchone()
-        assert not any(pb.ItemDetail.FromString(raw).main_item.weapon.weapon_id in (1006005,1006006,1006010)
-                       for raw in db.get_item_detail(pid,table="items_s"))
+        stock=[pb.ItemDetail.FromString(raw).main_item.weapon for raw in db.get_item_detail(pid,table="items_s")]
+        assert not any(w.weapon_id in (1006005,1006006,1006010) and (w.level>1 or w.durability==0) for w in stock)
         assert not list(owned_pets(pid)) and not db.get_players_info(pid,"pet_instance_id")[0] and capacity(pid)==100
         assert db.conn.execute("SELECT level FROM players WHERE player_id=?",(pid,)).fetchone()[0]==10
         assert pb.ItemDetail.FromString(db.get_item_detail(pid,5012011)).main_item.base_item.num==4
@@ -272,6 +330,10 @@ def run(root,resources):
             native_look=native_hero.outfit_presets[native_hero.in_use_outfit_preset_index]
             assert native_look.clothes_dye_scheme_index==1 and native_look.pend_top==4200744 and native_look.outfit_hide_info.hide_braid
             assert main.level==20 and main.scene_id==9999 and main.player_name=="旧服角色甲" and main.player_id==pid and main.player_label==4444444
+            assert main.phone_background==8203 and main.phone_case==7019
+            assert native_call(client,"ChangeSceneChannel",scene_id=9999,channel_label=4444444).status==pb.StatusCode_OK
+            home=next_msg(client,MsgId.SceneDataNotice,pb.SceneDataNotice).data.scene_garden_data
+            assert len(home.garden_furniture_info_map)==2
             assert not call("import-preview",{**auth,"data":data})[1]["eligible"]
             assert call("import-undo",auth)[0]==409
         b=call("login",other)[1]
@@ -315,7 +377,7 @@ def run(root,resources):
             assert pb.ItemDetail.FromString(db.get_item_detail(pid,5012011)).main_item.base_item.num==53
             assert group_dates(db.conn,pid,[60010012,60010013])=={60010012:history_stamp,60010013:history_stamp+86400}
         assert call("import-undo",auth)[0]==409
-    print("PASS v1.5/v1.9 ZIP/folder/file import, partial and full pet pages, account isolation, preview, rollback, retry, expiry, restart, undo and native progress.")
+    print("PASS v1.5/v1.9 archive import, native equipment and appearance, home isolation and rollback, achievements and pets.")
 
 
 def check_gateway(root,resources):
@@ -388,6 +450,7 @@ def check_gateway(root,resources):
 
 
 def check_badge_tree(root,resources):
+    from private_badge_config import NODE_REWARDS
     from save_import_data import project
     from test_game_realm import join
     fixture=synthetic()
@@ -419,7 +482,7 @@ def check_badge_tree(root,resources):
         assert preview(invalid)[0]==400
         def apply():
             status,v=preview(data)
-            assert status==200 and v["eligible"] and v["counts"]["星云树节点"]==2 and v["counts"]["星云树已领奖页面"]==1
+            assert status==200 and v["eligible"] and "星云树节点" not in v["counts"] and v["counts"]["星云树已领奖页面"]==1
             assert v["counts"]["星云树已领成就"]==1 and v["counts"]["星云树成就进度"]==2
             form={**auth,"preview_id":v["preview_id"]}
             assert action("import-apply",form)[0]==200 and action("import-apply",form)[0]==200
@@ -427,14 +490,13 @@ def check_badge_tree(root,resources):
         assert action("import-undo",auth)[0]==200
         with game.lock,db.conn:
             pid=db.conn.execute("SELECT player_id FROM private_slots WHERE slot=?",(a["slot"],)).fetchone()[0]
-            assert not db.get_ability_tree(pid,1)
+            assert set(db.get_ability_tree(pid,1))==set(NODE_REWARDS[1])
             assert not db.conn.execute("SELECT 1 FROM claimed_rewards WHERE player_id=? AND system IN ('badge_page','badge_achieve')",(pid,)).fetchone()
-            db.set_ability_tree(pid,1,[2])
             db.conn.execute("INSERT INTO claimed_rewards(player_id,system,key) VALUES(?,'badge_achieve','50101011')",(pid,))
         apply()
         assert action("import-undo",auth)[0]==200
         with game.lock:
-            assert db.get_ability_tree(pid,1)==[2]
+            assert set(db.get_ability_tree(pid,1))==set(NODE_REWARDS[1])
             assert db.conn.execute("SELECT key FROM claimed_rewards WHERE player_id=? AND system='badge_achieve'",(pid,)).fetchall()==[("50101011",)]
         apply()
         for account in (a,b):
@@ -442,15 +504,15 @@ def check_badge_tree(root,resources):
                 join(sock)
                 listed=native_call(sock,"AbilityBadgeList")
                 pages={p.page:p for p in listed.ability_badge_pages}
+                assert {key:set(value.active_box_ids) for key,value in pages.items()} == {key:set(awards) for key,awards in NODE_REWARDS.items()}
                 if account is a:
-                    assert list(pages[1].active_box_ids)==[2,31] and pages[1].is_reward
-                    assert list(pages[1001].active_box_ids)==[3] and not pages[1001].is_reward
+                    assert pages[1].is_reward and not pages[1001].is_reward
                     assert set(listed.ability_badge_reward_achieve_ids)=={50101010,50101011}
                     assert any(x.achieve_id==50101010 and x.count>=1 for x in listed.ability_badge_achieves)
                     assert native_call(sock,"AbilityBadgePageReward",page=1).status==pb.StatusCode_ABILITY_BADGE_PAGE_REWARDED
                     assert native_call(sock,"AbilityBadgeAchieveReward",achieve_ids=[50101010]).status==pb.StatusCode_ABILITY_BADGE_ACHIEVE_REWARDED
                 else:
-                    assert all(not p.active_box_ids and not p.is_reward for p in pages.values())
+                    assert all(not p.is_reward for p in pages.values())
                     assert not listed.ability_badge_reward_achieve_ids
     print("PASS star-tree import: per-page national IDs, earned flags, role isolation, repeat, preservation and undo.")
 

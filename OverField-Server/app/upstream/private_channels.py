@@ -26,8 +26,10 @@ def owner_for(channel):
     return pid if pid and db.conn.execute("SELECT 1 FROM players WHERE player_id=?",(pid,)).fetchone() else None
 
 
-def tally(pid):
-    db.conn.execute("UPDATE garden_info SET furniture_num=(SELECT count(*) FROM furnitures WHERE scene_id=? AND channel_id=? AND player_id=?) WHERE player_id=?",(HOME,public_uid(pid),pid,pid))
+def tally(pid, *, channel=None):
+    if channel is None:
+        channel = public_uid(pid)
+    db.conn.execute("UPDATE garden_info SET furniture_num=(SELECT count(*) FROM furnitures WHERE scene_id=? AND channel_id=? AND player_id=?) WHERE player_id=?",(HOME,channel,pid,pid))
 
 
 def setup(rules):
@@ -40,6 +42,7 @@ def setup(rules):
         if "channel" not in columns:db.conn.execute("ALTER TABLE private_locations ADD COLUMN channel INTEGER NOT NULL DEFAULT 1")
         db.conn.execute("CREATE TABLE IF NOT EXISTS realm_garden_migration (version INTEGER PRIMARY KEY)")
         db.conn.execute("CREATE TABLE IF NOT EXISTS realm_hand_furniture (player INTEGER PRIMARY KEY, fid INTEGER NOT NULL, item INTEGER NOT NULL)")
+        db.conn.execute("CREATE INDEX IF NOT EXISTS realm_hand_furniture_by_id ON realm_hand_furniture(fid)")
         db.conn.execute("CREATE TABLE IF NOT EXISTS realm_garden_schemes "
                         "(player INTEGER NOT NULL, slot INTEGER NOT NULL CHECK(slot BETWEEN 0 AND 2), "
                         "name TEXT NOT NULL DEFAULT '', layout BLOB, PRIMARY KEY(player,slot))")
@@ -160,10 +163,21 @@ def release_occupied(session, template, count):
     session.send(MsgId.FurnitureItemChangeNotice, notice, 0)
 
 
-def return_hand(player, session=None):
-    """A scene transition destroys the client's placement preview. Refund its reservation once."""
-    row = db.conn.execute("SELECT fid,item FROM realm_hand_furniture WHERE player=?", (player,)).fetchone()
-    if row is None:
+def held_furniture(player):
+    return db.conn.execute("SELECT fid,item FROM realm_hand_furniture WHERE player=?", (player,)).fetchone()
+
+
+def vacate_held(session, fid, item):
+    from private_furniture_chairs import vacate
+    from server.scene_data import room_members
+    peers = [peer for peer in room_members(session) if not getattr(peer, "mp_room_team", 0)]
+    return vacate(peers, fid, item)
+
+
+def return_hand(player, session=None, *, expected=None):
+    """Return the active placement preview to the bag exactly once."""
+    row = held_furniture(player)
+    if row is None or (expected is not None and row[0] != expected):
         return
     fid, item_id = row
     item = bag_adjust(player, item_id, 1)
@@ -171,9 +185,12 @@ def return_hand(player, session=None):
         raise ValueError("Invalid reserved furniture template")
     db.conn.execute("DELETE FROM realm_hand_furniture WHERE player=?", (player,))
     if session is not None:
-        from private_request import set_after_commit
-        set_after_commit(session, "returned_hand_id", fid)
+        session.commit_callbacks.extend(vacate_held(session, fid, item_id))
+        if expected is None:
+            from private_request import set_after_commit
+            set_after_commit(session, "returned_hand_id", fid)
         session.send(MsgId.PackNotice, pb.PackNotice(status=pb.StatusCode_OK, items=[item]), 0)
+    return fid
 
 
 def reclaim(pid,channel,player=None,*,notify_peers=False):

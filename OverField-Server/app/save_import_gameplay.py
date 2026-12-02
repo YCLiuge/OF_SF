@@ -53,11 +53,11 @@ def looks_for_actor(looks):
     return normalized
 
 
-def validate(data):
+def validate(data, *, entitlements=None):
     from private_entitlements import CURRENCY_IDS
     optional = {"team", "loadouts", "progress_location", "head", "gather_totals", "pets", "field_progress",
                 "fishing_rods", "profile_sign", "profile_birthday", "badge_tree", "character_achievements", "achievement_book",
-                "map_history", "achievements_observed_at"}
+                "map_history", "achievements_observed_at", "home", "appearance"}
     if type(data) is not dict or set(data)-optional!={"format","player",*ARRAY_LIMITS} or data["format"]!=DATA_FORMAT:
         raise ValueError("invalid data format")
     for key,limit in ARRAY_LIMITS.items():
@@ -89,10 +89,19 @@ def validate(data):
         if head in _table("Head","head","head_i_d"):
             out["head"]=head
     table=_table("Item","item")
+    automatic = () if entitlements is None else (entitlements.head_stickers, entitlements.phone_items, entitlements.appearance_items)
     for entry in data["stacks"]:
         key,count=numbers(entry,2)
-        if key not in CURRENCY_IDS and table.get(key,{}).get("new_bag_item_tag") in BAG_TAGS and count:
-            out["stacks"].append([key,min(count,99999)])
+        tag=table.get(key,{}).get("new_bag_item_tag")
+        if key in CURRENCY_IDS or any(key in collection for collection in automatic) or tag not in BAG_TAGS or not count:
+            continue
+        granted = entitlements.items.get(key) if entitlements else None
+        if granted and (tag == pb.EBagItemTag_Expression or pb.ItemDetail.FromString(granted).main_item.base_item.num >= count):
+            continue
+        out["stacks"].append([key,min(count,99999)])
+    if "home" in data:
+        from save_import_home import validate as validate_home
+        out["home"] = validate_home(data["home"])
     fashions=_table("Fashion","fashion_info")
     from private_outfit_dye import global_value
     max_schemes=int(global_value("Fashion_ColoringPlan_Count"))
@@ -109,6 +118,8 @@ def validate(data):
             if index<max_schemes:
                 clean[index]=[index,list(colors_by_pos.values())]
         if fashions.get(key,{}).get("asset_full_name"):
+            if entitlements and key in entitlements.items and not any(index or colors for index,colors in clean.values()):
+                continue
             out["outfits"].append([key,list(clean.values())])
     definitions=_table("Character","character")
     for entry in data["heroes"]:
@@ -188,6 +199,11 @@ def validate(data):
         stamp = number(data["achievements_observed_at"], 0x7fffffffffffffff)
         if is_date(stamp):
             out["achievements_observed_at"] = stamp
+    automatic_tools = entitlements.appearance_tools if entitlements else ()
+    rods_from_export = [numbers(entry,3) for entry in rows(data.get("fishing_rods", []), ARRAY_LIMITS["heroes"]+ARRAY_LIMITS["gear"])]
+    rod_wear = defaultdict(list)
+    for actor, index, remaining in rods_from_export:
+        rod_wear[index].append((actor, remaining))
     gear_index={}
     for original_index,entry in enumerate(data["gear"],1):
         if type(entry) is not list or not entry or type(entry[0]) is not int or entry[0] not in (1,2,3):
@@ -204,6 +220,10 @@ def validate(data):
             level=max(1,min(stats[0],100))
             if not any(r.get("min_level",0)<=level<=r.get("max_level",0) for r in ranges):continue
             stats=[level,min(stats[1],5 if kind==1 else 20)]
+            needs_wear = any(remaining < cfg.get("durability", 0) or (actor and "appearance" not in data)
+                             for actor, remaining in rod_wear.get(original_index, ()))
+            if kind == 1 and key in automatic_tools and stats[0] == 1 and stats[1] <= 1 and not needs_wear:
+                continue
         gear_index[original_index]=len(out["gear"])+1
         out["gear"].append([kind,key,*stats])
     for key in ARRAY_LIMITS:
@@ -212,8 +232,7 @@ def validate(data):
     if "fishing_rods" in data:
         rods={}
         wear={}
-        for entry in rows(data["fishing_rods"],ARRAY_LIMITS["heroes"]+ARRAY_LIMITS["gear"]):
-            actor,source_index,remaining=numbers(entry,3)
+        for actor,source_index,remaining in rods_from_export:
             index=gear_index.get(source_index)
             if (actor and actor not in actors) or not index:continue
             kind,template,*_=out["gear"][index-1]
@@ -226,6 +245,11 @@ def validate(data):
             wear[index]=remaining
         out["fishing_rods"]=[[actor,index,wear[index]] for actor,index in sorted(rods.items())]
         out["fishing_rods"].extend([0,index,wear[index]] for index in sorted(wear.keys()-set(rods.values())))
+    if "appearance" in data:
+        from save_import_appearance import validate as validate_appearance
+        appearance = validate_appearance(data["appearance"], actors, gear_index, data["gear"], entitlements)
+        if any(appearance.values()):
+            out["appearance"] = appearance
     team=numbers(data.get("team",[0,0,0]),3)
     members=[i for i in team if i]
     out["team"]=team if members and team[0] and set(members)<=actors and len(members)==len(set(members)) else []
@@ -291,7 +315,6 @@ def validate(data):
         if any(tree.values()):
             out["badge_tree"]=tree
             totals.update({label:count for label,count in (
-                ("星云树节点",sum(len(nodes) for _,nodes,_ in tree["pages"])),
                 ("星云树已领奖页面",sum(int(reward) for _,_,reward in tree["pages"])),
                 ("星云树成就进度",len(tree["achievements"])),("星云树已领成就",len(tree["claimed"]))) if count})
     if "map_history" in data:
@@ -320,9 +343,12 @@ def validate(data):
         totals["可恢复宠物"]=len(pets["entries"])
         totals["缺少可用明细的宠物"]=pets["total"]-len(pets["entries"])
     if out.get("gather_totals"):totals["场景采集记录"]=len(out["gather_totals"])
+    if out.get("home"):totals["家园家具"]=len(out["home"])
     skipped=sum(len(data[k])-len(out[k]) for k in LABELS)-len(out.get("additional_quests",()))-len(out.get(HISTORY,()))
     if "profile_birthday" in out: totals["个人生日"] = 1
     if "profile_sign" in out:totals["个人签名"]=1
+    if "appearance" in out:
+        totals["外观选择"] = len(out["appearance"]["profile"]) + sum(len(selected)+len(tools) for _,selected,tools in out["appearance"]["actors"])
     totals["穿搭预设"]=sum(len(h[6]) for h in out["heroes"])
     totals["已编队人数"]=sum(bool(i) for i in out["team"])
     totals["装备预设"]=sum(len(presets) for _,_,presets in out["loadouts"])
@@ -330,7 +356,7 @@ def validate(data):
     return out,totals
 
 
-def restore(pid,plan):
+def restore(pid,plan, *, home_channel=None):
     from private_appearance import valid_preset
     from save_import_fishing import apply_floor
     apply_floor(db.conn,pid,plan.get("fishing_level_floor",1))
@@ -359,6 +385,10 @@ def restore(pid,plan):
         item.item_tag=_table("Item","item")[key]["new_bag_item_tag"]
         item.base_item.num=max(count,item.base_item.num)
         db.set_item_detail(pid,value.SerializeToString(),key)
+    if plan.get("home"):
+        from realm_uids import public_uid
+        from save_import_home import restore as restore_home
+        restore_home(pid, home_channel if home_channel is not None else public_uid(pid), plan["home"])
     for key,schemes in plan["outfits"]:
         raw=db.get_item_detail(pid,key)
         value=pb.ItemDetail.FromString(raw) if raw else pb.ItemDetail()
@@ -427,6 +457,9 @@ def restore(pid,plan):
     if plan.get("team"):
         db.set_players_info(pid,"team",tuple(plan["team"]))
         db.set_players_info(pid,"character_id",plan["team"][0])
+    if plan.get("appearance"):
+        from save_import_appearance import restore as restore_appearance
+        restore_appearance(pid, plan["appearance"], instances)
     from private_equipment_presets import normalize_character,slots as equipment_slots,preset_at
     for actor,active,presets in plan.get("loadouts",()):
         c=pb.Character.FromString(db.get_characters(pid,actor)[0]);normalize_character(c)

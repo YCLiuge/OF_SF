@@ -52,8 +52,13 @@ def run(root,resources):
             with server.lock,db.conn:
                 db.add_character(pid,bench)
                 old=pb.Character.FromString(db.get_characters(pid,hero)[0]).character_appearance
-                assert all(getattr(old,k)==v for k,v in STARTER.items())
+                assert old.umbrella_id == STARTER["umbrella_id"]
+                for slot in TOOLS.keys() & STARTER.keys():
+                    raw = db.get_item_detail(pid, instance_id=getattr(old, slot))
+                    assert pb.ItemDetail.FromString(raw).main_item.weapon.weapon_id == STARTER[slot]
                 for template in (5001,4000):set_balance(pid,template,1)
+                # Force one unowned item to test rejection independently of the realm-wide grant.
+                set_balance(pid,4001,0)
                 set_balance(other,4001,1)
                 actual=dict(zip(TOOLS,(1004002,1002002,1005002,1003002,1001002,1006002,1009001,1007002)))
                 gear={slot:item(pid,tmp) for slot,tmp in actual.items()}

@@ -1115,8 +1115,9 @@ def del_mail(
 _STARTER_GATHER_INSTANCES = frozenset((1001001,1002001,1003001,1004001,1005001,1006001))
 
 
-def get_instance_id(player_id, no_change=False, *, minimum=1):
-    cur = db.execute(
+def get_instance_id(player_id, no_change=False, *, minimum=1, connection=None):
+    cursor = db if connection is None else connection
+    cur = cursor.execute(
         "SELECT instance_id FROM instance WHERE player_id=?",
         (player_id,),
     )
@@ -1130,7 +1131,7 @@ def get_instance_id(player_id, no_change=False, *, minimum=1):
         instance_id += 1
     if no_change:
         return instance_id
-    db.execute(
+    cursor.execute(
         f"INSERT OR REPLACE INTO instance (player_id, instance_id) VALUES (?, ?)",
         (player_id, instance_id),
     )
@@ -1186,8 +1187,9 @@ def get_ability_tree(player_id, scene_id=0):
         return trees
 
 
-def set_ability_tree(player_id, scene_id, tree_ids: list):
-    db.execute(
+def set_ability_tree(player_id, scene_id, tree_ids: list, *, connection=None):
+    cursor = db if connection is None else connection
+    cursor.execute(
         "INSERT OR REPLACE INTO ability_tree (player_id, scene_id, tree_blob) VALUES (?, ?, ?)",
         (player_id, scene_id, pickle.dumps(tree_ids)),
     )

@@ -1,6 +1,5 @@
 """National MoonStone node requirements, private inventories and per-player rewards."""
 from collections import Counter
-from hashlib import blake2s
 
 from network.msg_id import MsgId
 from network.packet_handler import PacketHandler, packet_handler
@@ -13,7 +12,6 @@ from utils import db
 
 TREE_UNLOCK = 100000008
 STARTER_QUEST = 100031
-_seal_funding = None
 
 
 def _area(page):
@@ -25,72 +23,28 @@ def _boxes(area):
     return {node["box_i_d"]: node for node in group["stone_unlock_data_group_info"] if node.get("item_count")}
 
 
-def fund_seals(player):
-    """Give each role the currency needed for the remaining authored tree nodes."""
-    global _seal_funding
-    areas = res.index("MoonStone", "stone_area_data", "scene_i_d")
-    if _seal_funding is None or _seal_funding[0] is not areas:
-        prices = tuple(sorted((page, box, node["item_i_d"], node["item_count"])
-                              for page, area in areas.items() for box, node in _boxes(area).items()
-                              if box in NODE_REWARDS.get(page, ())))
-        revision = blake2s(repr(prices).encode("ascii"), digest_size=16).hexdigest()
-        _seal_funding = areas, prices, revision
-    _, prices, revision = _seal_funding
-    if not _mark(player, "badge_seal_funding", revision):
-        return
-    unlocked = db.get_ability_tree(player)
-    active = {page: set(nodes) for page, nodes in unlocked.items() if isinstance(nodes, (tuple, list, set))}
-    costs = Counter()
-    for page, box, item, amount in prices:
-        if box not in active.get(page, ()):
-            costs[item] += amount
-    missing = {}
-    for item, amount in costs.items():
-        value = shop.balance(player, item)
-        before = value.main_item.base_item.num if value else 0
-        if before < amount:
-            missing[item] = amount - before
-    if missing:
-        shop.award(player, missing, pb.ShopBuyRsp(), pb.PackNotice())
+def unlock_all(conn, player):
+    """Apply the realm's completed default and its permanent gameplay unlocks."""
+    from private_entitlements import fill_collection
+    from utils.pb_create import make_item
+
+    items = res.index("Item", "item")
+    tags = {pb.EBagItemTag_UnlockItem, pb.EBagItemTag_AbilityItem, pb.EBagItemTag_UnlockAbilityItem}
+    unlocked = {TREE_UNLOCK}
+    for page, area in res.index("MoonStone", "stone_area_data", "scene_i_d").items():
+        awards = NODE_REWARDS.get(page, {})
+        nodes = sorted(_boxes(area).keys() & awards.keys())
+        db.set_ability_tree(player, page, nodes, connection=conn)
+        for node in nodes:
+            unlocked.update(item for item, _ in awards[node] if items[item]["new_bag_item_tag"] in tags)
+    fill_collection(conn, player, {item: make_item(item, 1, player).SerializeToString() for item in sorted(unlocked)})
+    conn.executemany("INSERT OR IGNORE INTO player_kv VALUES(?,'ability',?,0)",
+                     ((player, str(ABILITY_BY_ITEM[item])) for item in unlocked if item in ABILITY_BY_ITEM))
 
 
 def _owned(player, item):
     detail = shop.balance(player, item)
     return detail is not None and detail.main_item.WhichOneof("item") == "base_item" and detail.main_item.base_item.num > 0
-
-
-def earned_tree_access(player):
-    """Old realms marked every menu as unlocked, including before any tree page existed."""
-    if _owned(player, TREE_UNLOCK):
-        return True
-    raw = db.get_quest(player, STARTER_QUEST)
-    if raw:
-        quest = pb.Quest.FromString(raw)
-        completed = (pb.QuestStatus_Completed, pb.QuestStatus_Finish)
-        if quest.status in completed or any(c.condition_id == 11000311 and c.status in completed
-                                            for c in quest.conditions):
-            return True
-    if db.conn.execute("SELECT 1 FROM claimed_rewards WHERE player_id=? AND system='badge_starter' AND key=?",
-                       (player, str(STARTER_QUEST))).fetchone():
-        return True
-    return any(set(boxes).intersection(NODE_REWARDS[page]) for page, boxes in db.get_ability_tree(player).items()
-               if page in NODE_REWARDS and isinstance(boxes, (list, tuple, set)))
-
-
-def project_tree_marker(player, notices):
-    """Supply the native inventory marker for an earned unlock in a partial historical save."""
-    from utils.pb_create import make_item
-    marker = make_item(TREE_UNLOCK, 1, player)
-    tag = marker.main_item.item_tag
-    packet = notices.get(tag)
-    if packet is None:
-        packet = notices[tag] = pb.PackNotice(status=pb.StatusCode_OK)
-    for item in packet.items:
-        if item.main_item.item_id == marker.main_item.item_id:
-            if item.main_item.WhichOneof("item") == "base_item":
-                item.main_item.base_item.num = max(1, item.main_item.base_item.num)
-            return
-    packet.items.add().CopyFrom(marker)
 
 
 def _access(player, area):

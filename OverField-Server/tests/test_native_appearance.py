@@ -83,7 +83,7 @@ def run(root,resources):
     game.start()
     try:
         a,owner,initial=connect(0)
-        b,_,peer_initial=connect(1)
+        b,peer,peer_initial=connect(1)
         with a,b:
             original=next(c for c in initial.characters if c.character_id==101001)
             peer_original=next(c for c in peer_initial.characters if c.character_id==101001)
@@ -91,6 +91,7 @@ def run(root,resources):
                 for key in (5001,7101,7201):
                     item=make_item(key,1,owner)
                     db.set_item_detail(owner,item.SerializeToString(),key)
+                db.conn.execute("DELETE FROM items WHERE player_id=? AND item_id=?", (peer, 7201))
                 rod=make_item(1006002,1,owner)
                 rod_id=rod.main_item.weapon.instance_id
                 db.set_item_detail(owner,rod.SerializeToString(),instance_id=rod_id)

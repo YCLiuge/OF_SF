@@ -28,7 +28,7 @@ from server.scene_data import up_scene_action
 logger = logging.getLogger(__name__)
 
 
-def inventory_notices(player_id, unlocks=(), occupied=None):
+def inventory_notices(player_id, *, occupied=None):
     """Build the login packets in stored order, with one packet per first-seen bag tag."""
     rows = db.db.execute(
         "SELECT item_detail_blob FROM items WHERE player_id=? "
@@ -63,11 +63,6 @@ def inventory_notices(player_id, unlocks=(), occupied=None):
         from private_treasure_dig import repair
         for detail in treasures:
             repair(player_id, detail)
-    if 100000008 in unlocks:
-        # MoonStoneModel reads this item from the bag when opening the current map's tree.
-        # The realm also advertises the ability before its tutorial awards the physical marker.
-        from private_badge_tree import project_tree_marker
-        project_tree_marker(player_id, notices)
     if occupied:
         from proto import net_pb2 as pb
         from utils.pb_create import make_item
@@ -96,11 +91,6 @@ class Handler(PacketHandler):
         )
         configured = [row["i_d"] for row in res["PlayerUnlock"]["player_unlock"]["datas"]]
         unlocks = list(dict.fromkeys([*(infos[1] or ()), *configured]))
-        from private_badge_tree import TREE_UNLOCK, earned_tree_access, fund_seals
-        if not session.logged_in:
-            fund_seals(player_id)
-        if TREE_UNLOCK in unlocks and not earned_tree_access(player_id):
-            unlocks.remove(TREE_UNLOCK)
         if unlocks != infos[1]:
             db.set_players_info(player_id, "unlock_functions", unlocks)
         from private_entitlements import FURNITURE_UNLOCK
@@ -203,7 +193,7 @@ class Handler(PacketHandler):
 
         from private_bless_tree import login_notice as bless_tree_notice
         tree_progress = bless_tree_notice(player_id)
-        for packet in inventory_notices(player_id, unlocks, reserved):
+        for packet in inventory_notices(player_id, occupied=reserved):
             session.send(MsgId.PackNotice, packet, 0, inventory_snapshot=True)
 
         from private_inventory import slots, publish

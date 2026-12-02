@@ -1,4 +1,4 @@
-"""Translate a placed furniture instance into its retail HomeItem.RegisterChairs handles."""
+"""Translate scene furniture into its retail HomeItem.RegisterChairs handles."""
 from typing import NamedTuple
 
 from proto import net_pb2 as pb
@@ -19,12 +19,12 @@ def controllers(instance, template):
     if count:
         yield -instance, 0, count
         # 金色星星星 has three ChairControllers with two Seats each in the CN prefab.
-        if template == 5043910:
+        if template == 5043910 and instance <= ((1 << 63) - 3) // 100:
             for index in (1, 2):
                 yield instance * 100 + index, index * count, count
 
 
-def resolve(scene, channel, handle):
+def resolve(scene, channel, handle, *, held_by=()):
     if handle == 0 or handle == -(1 << 63):
         return None
     # Original clients send the negative instance for the first controller. Older
@@ -37,10 +37,19 @@ def resolve(scene, channel, handle):
             "WHERE scene_id=? AND channel_id=? AND furniture_id=?", (scene, channel, instance),
         ).fetchone()
         if row:
-            template = pb.FurnitureDetailsInfo.FromString(row[1]).furniture_item_id
-            for native, offset, count in controllers(instance, template):
-                if handle == native or (handle == instance and offset == 0):
-                    return PlacedChair(row[0], instance, native, offset, count)
+            owner, raw = row
+            template = pb.FurnitureDetailsInfo.FromString(raw).furniture_item_id
+        elif held_by:
+            held = next((record for record in db.conn.execute(
+                "SELECT player,item FROM realm_hand_furniture WHERE fid=?", (instance,)) if record[0] in held_by), None)
+            if held is None:
+                continue
+            owner, template = held
+        else:
+            continue
+        for native, offset, count in controllers(instance, template):
+            if handle == native or (handle == instance and offset == 0):
+                return PlacedChair(owner, instance, native, offset, count)
     return None
 
 

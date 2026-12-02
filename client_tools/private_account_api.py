@@ -96,7 +96,7 @@ def import_backup(action, inp, config):
             return {"ok":False,"code":"invalid_backup","message":"无法读取全进度备份。请选择结果 ZIP、snapshot.json 或结果目录。"}
         data=form["data"]
         optional = {"profile_birthday", "profile_sign", "pets", "field_progress", "fishing_rods", "badge_tree",
-                    "character_achievements", "achievement_book", "map_history", "achievements_observed_at"}
+                    "character_achievements", "achievement_book", "map_history", "achievements_observed_at", "home", "appearance"}
         if optional.intersection(data) or "uid" in data.get("identity", {}):
             status,region=request(config,"GET","/local/v1/region",max_bytes=32768)
             if status!=200 or region.get("realm")!=PRIVATE_REALM:
@@ -123,6 +123,15 @@ def import_backup(action, inp, config):
                 tree=data.pop("badge_tree")
                 omitted["旧服跳过的星云树记录"]=sum(len(nodes)+int(taken) for _,nodes,taken in tree["pages"])+len(tree["claimed"])+len(tree["achievements"])
                 compatibility.append("该区服版本无法继承备份中的星云树节点、页面领奖和成就记录。")
+            if "home" in data and "home_furniture" not in features:
+                home = data.pop("home", ())
+                if isinstance(home, list) and home:
+                    omitted["旧服跳过的家园家具"] = len(home)
+                compatibility.append("该区服版本不支持导入家园家具摆放。")
+            if "appearance" in data and "appearance_selection" not in features:
+                appearance=data.pop("appearance")
+                omitted["旧服跳过的外观选择"]=len(appearance["profile"])+sum(len(selected)+len(tools) for _,selected,tools in appearance["actors"])
+                compatibility.append("该区服版本会跳过已选择的头衔、伞、外观工具和主页装饰。")
             identity = data.get("identity", {})
             if "uid" in identity and "public_uid_label" in features:
                 data["identity"] = dict(identity)

@@ -7,7 +7,7 @@ from proto import net_pb2 as pb
 from server.scene_data import room_members
 from utils import db
 from private_dungeons import grant
-from private_channels import count_here, room_limit, tally, bag_adjust
+from private_channels import bag_adjust, count_here, held_furniture, return_hand, room_limit, tally, vacate_held
 from private_initial_queries import supply,table
 
 
@@ -38,7 +38,7 @@ def debit(s,item_id):
 def hand(session,req,rsp):
     if session.scene_id!=9999 or session.dungeon[0]:return pb.StatusCode_BAD_REQ
     pid=session.player_id
-    row=db.conn.execute("SELECT fid,item FROM realm_hand_furniture WHERE player=?",(pid,)).fetchone()
+    row=held_furniture(pid)
     if row:
         if row[1]!=req.item_id:return pb.StatusCode_CANT_HANDING_MORE
         rsp.furniture_id=row[0]
@@ -52,17 +52,12 @@ def hand(session,req,rsp):
 
 
 def put_away(session,req,rsp):
-    pid=session.player_id
-    row=db.conn.execute("SELECT fid,item FROM realm_hand_furniture WHERE player=? AND fid=?",(pid,req.furniture_id)).fetchone()
-    if not row:
-        if req.furniture_id and req.furniture_id == getattr(session, "returned_hand_id", None):
-            rsp.furniture_id = req.furniture_id
-            return pb.StatusCode_OK
-        return pb.StatusCode_FURNITURE_NOT_EXIST
-    db.conn.execute("DELETE FROM realm_hand_furniture WHERE player=?",(pid,))
-    grant(session,{row[1]:1},pb.PackNotice().items)
-    rsp.furniture_id=row[0]
-    return pb.StatusCode_OK
+    fid = req.furniture_id
+    if fid and (return_hand(session.player_id, session, expected=fid)
+                or fid == getattr(session, "returned_hand_id", None)):
+        rsp.furniture_id = fid
+        return pb.StatusCode_OK
+    return pb.StatusCode_FURNITURE_NOT_EXIST
 
 
 def place(session, req, rsp):
@@ -73,8 +68,10 @@ def place(session, req, rsp):
     from private_garden_ids import chair_ids
     if fid in chair_ids():
         return pb.StatusCode_FURNITURE_OCCUPY
-    held=db.conn.execute("SELECT fid,item FROM realm_hand_furniture WHERE player=?",(pid,)).fetchone()
+    held=held_furniture(pid)
     if not fid:fid=held[0] if held and held[1]==req.furniture_item_id else fresh_id(pid,session.scene_id,session.channel_id)
+    if db.conn.execute("SELECT 1 FROM realm_hand_furniture WHERE fid=? AND player<>?", (fid, pid)).fetchone():
+        return pb.StatusCode_FURNITURE_OCCUPY
     existing=db.conn.execute("SELECT player_id,furniture_detail_blob FROM furnitures WHERE scene_id=? AND channel_id=? AND furniture_id=?",
                              (session.scene_id,session.channel_id,fid)).fetchone()
     debited = None
@@ -90,6 +87,7 @@ def place(session, req, rsp):
         if held and held[0]==fid:
             if held[1]!=req.furniture_item_id:return pb.StatusCode_BAD_REQ
             db.conn.execute("DELETE FROM realm_hand_furniture WHERE player=?",(pid,))
+            session.commit_callbacks.extend(vacate_held(session, *held))
         else:
             debited = debit(session, req.furniture_item_id)
             if not debited:return pb.StatusCode_ITEM_NOT_ENOUGH

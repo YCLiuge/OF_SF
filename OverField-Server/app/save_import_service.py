@@ -74,6 +74,8 @@ def snapshot(conn,pid):
                       ("head","SELECT head FROM players WHERE player_id=?"),
                       ("profile_birthday","SELECT birthday,is_hide_birthday FROM players WHERE player_id=?"),
                       ("profile_sign","SELECT sign,coalesce(hide_value,0)&2 FROM players WHERE player_id=?"),
+                      ("profile_appearance","SELECT avatar_frame,pendant,phone_background,team_leader_badge FROM players WHERE player_id=?"),
+                      ("phone_case","SELECT v FROM player_kv WHERE player_id=? AND ns='player' AND k='phone_case'"),
                       ("pet_equipped","SELECT pet_instance_id FROM players WHERE player_id=?"),
                       ("pet_capacity","SELECT v FROM player_kv WHERE player_id=? AND ns='pet_bag' AND k='capacity'"),
                       ("location","SELECT scene,channel FROM private_locations WHERE player_id=?"),
@@ -86,6 +88,8 @@ def snapshot(conn,pid):
         result["pose",scene]=len(pos).to_bytes(4,"big")+pos+rot
     area=conn.execute("SELECT area_blob FROM areas WHERE player_id=? AND scene_id=100 AND area_id=101",(pid,)).fetchone()
     if area:result["bottle_device",101]=area[0]
+    for channel, fid, blob in conn.execute("SELECT channel_id,furniture_id,furniture_detail_blob FROM furnitures WHERE scene_id=9999 AND player_id=?", (pid,)):
+        result[f"furniture:{channel}", fid] = blob
     result["team",0]=conn.execute("SELECT team FROM players WHERE player_id=?",(pid,)).fetchone()[0]
     return result
 
@@ -116,6 +120,12 @@ def restore_prior(conn,pid,table,key,value):
         else:
             conn.execute("INSERT OR REPLACE INTO player_kv VALUES(?,'pet_bag','capacity',?)",(pid,*json.loads(value)))
         return
+    if table=="phone_case":
+        if value is None:
+            conn.execute("DELETE FROM player_kv WHERE player_id=? AND ns='player' AND k='phone_case'",(pid,))
+        else:
+            conn.execute("INSERT OR REPLACE INTO player_kv VALUES(?,'player','phone_case',?)",(pid,*json.loads(value)))
+        return
     if table=="gather_total":
         scene,kind=divmod(key,8)
         if value is None:
@@ -142,6 +152,13 @@ def restore_prior(conn,pid,table,key,value):
         else:
             conn.execute(f"INSERT OR REPLACE INTO {table}(player_id,{identifier},{col}) VALUES(?,?,?)",(pid,key,value))
         return
+    if table.startswith("furniture:"):
+        channel = int(table.partition(":")[2])
+        if value is None:
+            conn.execute("DELETE FROM furnitures WHERE scene_id=9999 AND channel_id=? AND player_id=? AND furniture_id=?",(channel,pid,key))
+        else:
+            conn.execute("INSERT OR REPLACE INTO furnitures VALUES(?,?,?,?,?)",(9999,channel,pid,key,value))
+        return
     if table=="team":
         conn.execute("UPDATE players SET team=? WHERE player_id=?",(value,pid))
         return
@@ -149,6 +166,7 @@ def restore_prior(conn,pid,table,key,value):
     if table=="level":conn.execute("UPDATE players SET level=?,exp=?,world_level=?,character_id=? WHERE player_id=?",(*values,pid))
     elif table=="profile_birthday":conn.execute("UPDATE players SET birthday=?,is_hide_birthday=? WHERE player_id=?",(*values,pid))
     elif table=="profile_sign":conn.execute("UPDATE players SET sign=?,hide_value=(coalesce(hide_value,0)&~2)|? WHERE player_id=?",(*values,pid))
+    elif table=="profile_appearance":conn.execute("UPDATE players SET avatar_frame=?,pendant=?,phone_background=?,team_leader_badge=? WHERE player_id=?",(*values,pid))
     elif table=="head":conn.execute("UPDATE players SET head=? WHERE player_id=?",(*values,pid))
     elif table=="pet_equipped":conn.execute("UPDATE players SET pet_instance_id=? WHERE player_id=?",(*values,pid))
     elif table=="location":conn.execute("UPDATE private_locations SET scene=?,channel=? WHERE player_id=?",(*values,pid))
@@ -228,7 +246,7 @@ class ImportService:
                 if type(body["data"]) is not dict:raise ValueError("invalid import data")
                 projected=dict(body["data"])
                 source=role_identity.source_from_client(projected.pop("identity",{}))
-                plan,counts=validate(projected)
+                plan,counts=validate(projected, entitlements=game.entitlements)
                 if source:plan["identity"]=source
             except (ValueError,TypeError,KeyError):error(400,"invalid_import_data")
         with game.lock:
@@ -294,7 +312,7 @@ class ImportService:
                     pid,_=game._prepare_role(slot,name,row)
                     before=snapshot(conn,pid)
                     final_identity=role_identity.apply(conn,slot,pid,plan.pop("identity",{}),selected)
-                    restore(pid,plan)
+                    restore(pid, plan, home_channel=final_identity["uid"])
                     after=snapshot(conn,pid)
                     changes=[(slot,kind,ident,before.get((kind,ident)),after.get((kind,ident)))
                              for kind,ident in before.keys()|after.keys() if before.get((kind,ident))!=after.get((kind,ident))]
@@ -310,15 +328,23 @@ class ImportService:
                 pid=receipt[0]
                 current=snapshot(conn,pid)
                 changes=conn.execute("SELECT kind,k,prior,applied FROM private_import_delta WHERE slot=?",(slot,)).fetchall()
+                # An earlier import journal can predate the permanent star-tree grant.
+                from private_entitlements import TREE_VERSION
+                if conn.execute("SELECT 1 FROM claimed_rewards WHERE player_id=? AND system='private_entitlements' AND key=?",
+                                (pid,TREE_VERSION)).fetchone():
+                    changes=[entry for entry in changes if entry[0]!="badge_nodes"]
                 if any(current.get((kind,key))!=applied for kind,key,_,applied in changes):error(409,"import_progress_changed")
                 for kind,key,prior,_ in changes:restore_prior(conn,pid,kind,key,prior)
                 # Historical imports can predate permanent collection grants.
                 from private_entitlements import fill_collection
                 restored_items={key for kind,key,_,_ in changes if kind=="items"}
-                for collection in (game.entitlements.head_stickers,game.entitlements.phone_items):
+                for collection in (game.entitlements.head_stickers, game.entitlements.phone_items, game.entitlements.appearance_items):
                     if not restored_items.isdisjoint(collection):
                         fill_collection(conn,pid,collection)
                 final_identity=role_identity.undo(conn,slot,pid)
+                if any(kind.startswith("furniture:") for kind, _, _, _ in changes):
+                    from private_channels import tally
+                    tally(pid, channel=final_identity["uid"])
                 conn.execute("UPDATE private_import_receipt SET state='undone' WHERE slot=?",(slot,))
                 conn.execute("DELETE FROM private_import_delta WHERE slot=?",(slot,))
                 return {"ok":True,"counts":json.loads(receipt[2]),"identity":final_identity}
