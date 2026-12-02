@@ -136,9 +136,27 @@ def run(root):
                     raw=doc.read().decode("utf-8")
                     assert doc.status==200 and doc.getheader("Content-Type").startswith(kind) and text in raw
                     assert "frame-ancestors 'none'" in doc.getheader("Content-Security-Policy")
-                    assert token not in raw
+                    assert token not in raw and doc.getheader("Cache-Control") == "no-store"
                 finally:
                     conn.close()
+            from realm_admin_console import LOGIN_COVER
+            conn = http.client.HTTPConnection("127.0.0.1", owner, timeout=3)
+            try:
+                conn.request("GET", LOGIN_COVER)
+                image = conn.getresponse()
+                data = image.read()
+                tag = image.getheader("ETag")
+                assert image.status == 200 and image.getheader("Content-Type") == "image/webp"
+                assert data[:4] == b"RIFF" and data[8:12] == b"WEBP" and "immutable" in image.getheader("Cache-Control")
+                conn.request("GET", LOGIN_COVER, headers={"If-None-Match": tag})
+                unchanged = conn.getresponse()
+                assert unchanged.status == 304 and unchanged.read() == b"" and unchanged.getheader("ETag") == tag
+                conn.request("GET", "/admin/v1/auth/session")
+                session = conn.getresponse()
+                assert session.status == 401 and session.getheader("Cache-Control") == "no-store"
+                session.read()
+            finally:
+                conn.close()
             assert request(owner,"POST","/admin/")[0]==405
             assert request(owner,"GET","/admin/v1/schema")[0]==401
             assert call("POST", "rules.set", {"world_max": 50})[1]["error"]["code"] == "state_busy"

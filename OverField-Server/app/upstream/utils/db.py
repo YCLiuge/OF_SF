@@ -1447,33 +1447,22 @@ def add_character(player_id, character_id, c=None):
             c.equipment_presets.add().preset_index = 1
             c.equipment_presets.add().preset_index = 2
 
-            for iter in range(0, 3):
-                o = c.outfit_presets.add()
-                item = ItemDetail()
-                item.main_item.item_tag = EBagItemTag.EBagItemTag_Fashion
-                item.main_item.outfit.dye_schemes.add().is_un_lock = True
-                o.hat = i.get("hat_i_d") or 0
-                if o.hat:
-                    item.main_item.item_id = o.hat
-                    item.main_item.outfit.outfit_id = o.hat
-                    db.execute("INSERT OR IGNORE INTO items VALUES(?,?,?)",(player_id,o.hat,item.SerializeToString()))
-                o.hair = i.get("hair_i_d") or 0
-                if o.hair:
-                    item.main_item.item_id = o.hair
-                    item.main_item.outfit.outfit_id = o.hair
-                    db.execute("INSERT OR IGNORE INTO items VALUES(?,?,?)",(player_id,o.hair,item.SerializeToString()))
-                o.clothes = i.get("cloth_i_d") or 0
-                if o.clothes:
-                    item.main_item.item_id = o.clothes
-                    item.main_item.outfit.outfit_id = o.clothes
-                    db.execute("INSERT OR IGNORE INTO items VALUES(?,?,?)",(player_id,o.clothes,item.SerializeToString()))
-                o.ornament = (i.get("orn_i_d") and i.get("orn_i_d")[0]) or 0
-                if o.ornament:
-                    item.main_item.item_id = o.ornament
-                    item.main_item.outfit.outfit_id = o.ornament
-                    db.execute("INSERT OR IGNORE INTO items VALUES(?,?,?)",(player_id,o.ornament,item.SerializeToString()))
-                o.preset_index = iter
-                o.outfit_hide_info.CopyFrom(OutfitHideInfo())
+            first_outfit = c.outfit_presets.add(
+                preset_index=0, hat=i.get("hat_i_d") or 0, hair=i.get("hair_i_d") or 0,
+                clothes=i.get("cloth_i_d") or 0, ornament=(i.get("orn_i_d") or [0])[0] or 0,
+            )
+            first_outfit.outfit_hide_info.CopyFrom(OutfitHideInfo())
+            item = ItemDetail()
+            item.main_item.item_tag = EBagItemTag.EBagItemTag_Fashion
+            item.main_item.outfit.dye_schemes.add().is_un_lock = True
+            for template in (first_outfit.hat, first_outfit.hair, first_outfit.clothes, first_outfit.ornament):
+                if template:
+                    item.main_item.item_id = item.main_item.outfit.outfit_id = template
+                    db.execute("INSERT OR IGNORE INTO items VALUES(?,?,?)", (player_id, template, item.SerializeToString()))
+            for index in (1, 2):
+                preset = c.outfit_presets.add()
+                preset.CopyFrom(first_outfit)
+                preset.preset_index = index
 
             c.character_appearance.badge = 5000
             c.character_appearance.umbrella_id = 4050

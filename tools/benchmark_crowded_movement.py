@@ -87,23 +87,31 @@ def serve(tree, assets, state, count, chat_size=0, admission_batch=0):
         host.stop()
 
 
-def prepare_movements(pids, rounds):
+def prepare_movements(pids, rounds, mixed_roster=False):
     from local_game_service import MsgId, pb
     from local_game_wire import encode
 
     packets = []
     positions = {}
     for step in range(rounds):
-        expected, requests = {}, []
+        expected, legacy_expected, requests = {}, {}, []
         for i, pid in enumerate(pids):
             move = pb.PlayerSceneRecordReq()
             positions[pid] = max(10000, rounds) * i + step + 1
             move.data.char_recorder_data_lst.add(char_id=101001).pos.x = positions[pid]
+            if mixed_roster and i % 2 == 0:
+                # The lead pose is saved on disconnect; the restored teammate has a retail donor.
+                move.data.char_recorder_data_lst.add(char_id=102003).pos.x = positions[pid]
             notice = pb.PlayerSceneSyncDataNotice(status=pb.StatusCode_OK)
             notice.data.add(player_id=pid).data.add().CopyFrom(move.data)
-            expected[notice.SerializeToString()] = i
+            modern_body = notice.SerializeToString()
+            expected[modern_body] = i
+            if mixed_roster:
+                if i % 2 == 0:
+                    notice.data[0].data[0].char_recorder_data_lst[1].char_id = 102001
+                legacy_expected[notice.SerializeToString()] = i
             requests.append(encode(MsgId.PlayerSceneRecordReq, move.SerializeToString(), step + 16))
-        packets.append((expected, requests))
+        packets.append((expected, legacy_expected or expected, requests))
     return packets, positions
 
 
@@ -153,13 +161,14 @@ async def play(peers, packets):
 
     await asyncio.gather(*(fence(*peer) for peer in peers))
     start = perf_counter_ns()
-    for step, (expected, requests) in enumerate(packets):
+    for step, (expected, legacy_expected, requests) in enumerate(packets):
         sent, latest = [0] * len(peers), [0] * len(peers)
         for turn in range(len(peers)):
             index = (turn + step) % len(peers)
             sent[index] = perf_counter_ns()
             peers[index][1].write(requests[index])
-        await asyncio.gather(*(collect(reader, expected, sent, latest) for reader, _ in peers))
+        await asyncio.gather(*(collect(reader, expected if i % 2 == 0 else legacy_expected, sent, latest)
+                               for i, (reader, _) in enumerate(peers)))
         last_deliveries.extend(latest)
     duration = (perf_counter_ns() - start) / 1e9
     await asyncio.gather(*(fence(*peer) for peer in peers))
@@ -173,14 +182,15 @@ async def play(peers, packets):
                 delivery_p95_ms=percentile(latencies, .95), fanout_p95_ms=percentile(last_deliveries, .95))
 
 
-async def clients(port, tickets, rounds, chat_size=0, profile_size=0, profile_rate=0):
+async def clients(port, tickets, rounds, chat_size=0, profile_size=0, profile_rate=0, mixed_roster=False):
     from test_game_realm import join_after_intro, login
 
     with ExitStack() as sockets:
         pids, peers = [], []
         try:
-            for ticket in tickets:
-                sock, _, pid = login(port, ticket)
+            for i, ticket in enumerate(tickets):
+                version = "" if mixed_roster and i % 2 else "5000-01-01-00-00-00"
+                sock, _, pid = login(port, ticket, resource_version=version)
                 sockets.enter_context(sock)
                 sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                 _, scene = join_after_intro(sock)
@@ -198,7 +208,7 @@ async def clients(port, tickets, rounds, chat_size=0, profile_size=0, profile_ra
             if profile_size:
                 from benchmark_profile_load import play_profiles
                 return await play_profiles(peers, pids, rounds, profile_size, *native_reader(), rate=profile_rate)
-            packets, positions = prepare_movements(pids, rounds)
+            packets, positions = prepare_movements(pids, rounds, mixed_roster)
             return await play(peers, packets), positions
         finally:
             for _, writer in peers:
@@ -273,7 +283,7 @@ async def admitted_profiles(port, count, rounds, size, rate, control, check_soci
 
 
 async def measure(server, assets, players, rounds, timeout, chat_size=0, profile_size=0, profile_rate=0,
-                  admission_batch=0, check_social=False, heartbeat_waves=1):
+                  admission_batch=0, check_social=False, heartbeat_waves=1, mixed_roster=False):
     from proto.net_pb2 import Vector3
 
     with TemporaryDirectory(prefix="of-crowded-realm-") as folder:
@@ -294,7 +304,7 @@ async def measure(server, assets, players, rounds, timeout, chat_size=0, profile
                 return json.loads(await child.stdout.readline())
 
             workload = (admitted_profiles(port, players, rounds, profile_size, profile_rate, control, check_social, heartbeat_waves) if admission_batch
-                        else clients(port, tickets, rounds, chat_size, profile_size, profile_rate))
+                        else clients(port, tickets, rounds, chat_size, profile_size, profile_rate, mixed_roster))
             result, expected = await asyncio.wait_for(workload, timeout)
         finally:
             child.stdin.close()
@@ -330,6 +340,8 @@ def main():
     parser.add_argument("--players", type=int, default=24)
     parser.add_argument("--rounds", type=int, default=45)
     workloads = parser.add_mutually_exclusive_group()
+    workloads.add_argument("--mixed-roster", action="store_true",
+                           help="alternate restored and retail clients and check both on-wire actor views")
     workloads.add_argument("--chat-channel-size", type=int, default=0,
                            help="enable mixed nearby/world/private chat and movement; players per channel")
     workloads.add_argument("--profile-channel-size", type=int, default=0,
@@ -346,6 +358,8 @@ def main():
     args = parser.parse_args()
     if min(args.players, args.rounds, args.runs, args.timeout) <= 0:
         parser.error("Specify positive players, rounds, runs and timeout")
+    if args.mixed_roster and args.players < 2:
+        parser.error("Mixed roster testing needs at least two players")
     if args.chat_channel_size and (args.players < 4 or args.rounds < 4 or not 1 <= args.chat_channel_size <= args.players):
         parser.error("Mixed chat requires at least four players and rounds and a valid channel size")
     if args.profile_channel_size and not 1 <= args.profile_channel_size <= args.players:
@@ -368,7 +382,7 @@ def main():
         for server in order:
             sample = asyncio.run(measure(server, assets, args.players, args.rounds, args.timeout,
                                          args.chat_channel_size, args.profile_channel_size, args.profile_rate,
-                                         args.admission_batch, args.verify_social, args.heartbeat_waves))
+                                         args.admission_batch, args.verify_social, args.heartbeat_waves, args.mixed_roster))
             print(json.dumps(dict(server=str(server), run=run + 1, **sample)), flush=True)
             if sample.get("uncaught_server_errors"):
                 raise RuntimeError(f"Native server reported {sample['uncaught_server_errors']} uncaught worker errors")

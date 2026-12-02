@@ -1,7 +1,7 @@
 .manager-login {
   display: grid;
-  grid-template-columns: minmax(210px, .85fr) minmax(310px, 1fr);
-  width: min(810px, 100%);
+  grid-template-columns: minmax(0, 1.22fr) minmax(300px, 1fr);
+  width: min(984px, 100%);
   border: 1px solid var(--border);
   border-radius: 19px;
   overflow: hidden;
@@ -10,14 +10,15 @@
 }
 .manager-cover {
   position: relative; isolation: isolate; overflow: hidden; min-height: 400px;
-  background: #19483e;
+  background: #31504b;
 }
-.manager-cover picture, .manager-cover img {
-  display: block; width: 100%; height: 100%; position: absolute; inset: 0; object-fit: cover;
+.manager-cover img {
+  display: block; position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: cover; object-position: 58% 40%;
 }
 .manager-cover::after {
   content: ""; position: absolute; inset: 0;
-  background: linear-gradient(0deg,#0b312bf2,transparent 58%);
+  background: linear-gradient(0deg, #102a29d9, #122c2a36 23%, transparent 43%);
 }
 .cover-name {
   position: absolute; bottom: 30px; left: 29px; z-index: 1; color: white;
@@ -40,7 +41,7 @@
 .granted-operation pre {white-space:pre-wrap; overflow-wrap:anywhere; max-height:60vh; overflow:auto;}
 @media(max-width:625px) {
   .manager-login {grid-template-columns:1fr;}
-  .manager-cover {min-height:110px;}
-  .manager-cover img {object-position:center 30%;}
+  .manager-cover {min-height: 0; height: clamp(144px, 43vw, 224px);}
+  .manager-cover img {object-position: 58% 24%;}
   .cover-name {bottom:16px; left:22px; font-size:25px;}
 }

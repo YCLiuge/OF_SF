@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "app"))
@@ -139,6 +140,16 @@ def run(root):
     with api.listener(config, state, lambda _:None):
         request("POST", "/auth/login", {"username":"root","password":INITIAL_PASSWORD}, expected=401)
         assert login("root", new_root_password)[1]["role"] == "root"
+    # The management account may take time to hash. Other sessions must still
+    # be able to acquire a write transaction before the new account is inserted.
+    from realm_admin_accounts import derive
+    def verify_writer_available(password, salt):
+        with closing(sqlite3.connect(store.path, timeout=0)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            other.rollback()
+        return derive(password, salt)
+    with patch("realm_admin_accounts.derive", side_effect=verify_writer_available):
+        assert store.create("concurrent", operator_password, "operator", [])["role"] == "operator"
     raw = store.path.read_bytes()
     assert all(secret.encode("ascii") not in raw for secret in (INITIAL_PASSWORD, new_root_password, operator_password, token))
 

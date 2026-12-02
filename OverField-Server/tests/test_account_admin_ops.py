@@ -23,7 +23,38 @@ from test_game_realm import join, login, next_msg
 from test_observed_initialization import call
 
 
+def check_instance_preview():
+    from realm_account_admin import _instance_preview
+    from utils import inventory_index
+
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.execute("""CREATE TABLE items_s(player_id INTEGER, instance_id INTEGER, item_detail_blob BLOB,
+                        PRIMARY KEY(player_id, instance_id))""")
+        inventory_index.setup(conn)
+        def put(key, kind):
+            detail = pb.ItemDetail()
+            getattr(detail.main_item, kind).instance_id = key
+            conn.execute("INSERT INTO items_s VALUES(1,?,?)", (key, detail.SerializeToString()))
+        for key in range(1, 309):
+            put(key, "weapon")
+        def preview(indexed):
+            counts = dict(weapon=0, armor=0, other=0)
+            rows = _instance_preview(conn, 1, counts, indexed)
+            return counts, [(key, kind) for key, info, kind in rows]
+        expected = {"weapon":308, "armor":0, "other":0}, [(k,"weapon") for k in range(308,8,-1)]
+        assert preview(False) == preview(True) == expected
+        inventory_index.page(conn, 1, "weapon", (), 0, 0)
+        assert preview(True) == expected
+        put(309, "armor")
+        conn.execute("INSERT INTO items_s VALUES(1,310,x'FF')")
+        conn.execute("UPDATE items_s SET item_detail_blob=x'FF' WHERE player_id=1 AND instance_id=1")
+        # Corrupt newest and oldest raw rows must be skipped without losing the 300th valid entry.
+        expected = {"weapon":307, "armor":1, "other":0}, [(309,"armor")] + [(k,"weapon") for k in range(308,9,-1)]
+        assert preview(True) == preview(False) == expected
+
+
 def main():
+    check_instance_preview()
     parser = argparse.ArgumentParser()
     parser.add_argument("--resources", type=Path, required=True)
     args = parser.parse_args()

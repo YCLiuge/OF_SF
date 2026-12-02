@@ -225,12 +225,20 @@ def known_poster(pid, template):
         db.conn.execute("""INSERT OR IGNORE INTO claimed_rewards(player_id,system,key)
             SELECT ?,'got_ids',CAST(item_id AS TEXT) FROM
                 (SELECT DISTINCT item_id FROM gacha_record WHERE player_id=?)""", (pid,pid))
-        rows = db.conn.execute("SELECT item_detail_blob FROM items_s WHERE player_id=?", (pid,))
-        for (raw,) in rows:
+        # Indexed instances already have a verified template. Directly imported rows
+        # still carry their original protobuf until the inventory page normalizes them.
+        db.conn.execute("""INSERT OR IGNORE INTO claimed_rewards(player_id,system,key)
+            SELECT DISTINCT player_id,'got_ids',CAST(template_id AS TEXT) FROM private_inventory_index
+            WHERE player_id=? AND kind='poster'""", (pid,))
+        pending = db.conn.execute("""SELECT i.item_detail_blob FROM private_inventory_index p
+            JOIN items_s i USING(player_id, instance_id) WHERE p.player_id=? AND p.kind IS NULL""", (pid,))
+        posters = set()
+        for (raw,) in pending:
             item = pb.ItemDetail.FromString(raw).main_item
-            if item.WhichOneof("item") == "poster":
-                db.conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,'got_ids',?)",
-                                (pid, str(item.item_id)))
+            if item.HasField("poster"):
+                posters.add(item.item_id)
+        db.conn.executemany("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,'got_ids',?)",
+                            ((pid, str(key)) for key in posters))
         return bool(db.conn.execute(lookup, (pid, str(template))).fetchone())
     return False
 

@@ -7,7 +7,8 @@ import json
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
-from threading import Thread
+from threading import Lock, Thread
+from concurrent.futures import ThreadPoolExecutor
 import unittest
 
 from game_dispatch import Assets, BUILD, PATCH, NOVEMBER_PATCH, EVENING_PATCH, PATCH_BUNDLES, VERSION, PREFIX, GameDispatch
@@ -58,6 +59,25 @@ class PublicDiscovery(unittest.TestCase):
             d=json.loads(body)
             self.assertEqual((code,d["gate_tcp_ip"],d["gate_tcp_port"],d["currentVersion"]),(200,"127.0.0.1",11033,VERSION))
             self.assertTrue(d["is_server_open"])
+
+    def test_published_files_and_cached_releases_during_another_build(self):
+        from realm_resource_versions import CODE_BUNDLES
+
+        assets = Assets.__new__(Assets)
+        assets.plaza_lock = Lock()
+        assets.plaza_version = "issued"
+        assets.plaza_versions = {"issued": {"portrait.bundle": b"art"}}
+        release = next(iter(CODE_BUNDLES))
+        self.dispatch.release_views[release] = assets
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            # Hold the same writer locks used by select_plaza and resource_view.
+            # Readers of already issued resources must finish before we release them.
+            with assets.plaza_lock, self.dispatch.release_lock:
+                file = pool.submit(assets.open, "portrait.bundle")
+                view = pool.submit(self.dispatch.resource_view, release)
+                self.assertIs(view.result(timeout=3), assets)
+                with file.result(timeout=3) as stream:
+                    self.assertEqual(stream.read(), b"art")
 
     def test_empty_mount_and_other_paths(self):
         with listening(self.dispatch) as port:

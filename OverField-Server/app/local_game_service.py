@@ -1516,17 +1516,25 @@ class LocalGameService:
         data=wire.SerializeToString()
         broadcast=broadcast_frames(msg_id,data) if len(recipients)>=4 else None
         legacy = None
+        legacy_frames = None
         if any(not getattr(peer, "restored_roster", False) for peer in recipients):
             from private_roster_view import legacy_scene
             projected = legacy_scene(wire, msg_id)
             if projected is not wire:
                 legacy = projected.SerializeToString()
-        if legacy is None and prepare_movement and exclude is None and broadcast is not None and not any(peer.responses for peer in recipients):
-            return [(peer, broadcast(peer.sequence)) for peer in recipients if peer.running]
+                if broadcast is not None:
+                    legacy_frames = broadcast_frames(msg_id, legacy)
+        if (prepare_movement and room_team is None and exclude is None and broadcast is not None
+                and (legacy is None or legacy_frames is not None) and not any(peer.responses for peer in recipients)):
+            if legacy is None:
+                return [(peer, broadcast(peer.sequence)) for peer in recipients if peer.running]
+            # Both roster views must validate before movement advances any sequence or publishes.
+            return [(peer, (broadcast if getattr(peer, "restored_roster", False) else legacy_frames)(peer.sequence))
+                    for peer in recipients if peer.running]
         for peer in recipients:
             if peer is not exclude and peer.running and (room_team is None or getattr(peer,"mp_room_team",0)==room_team):
                 if legacy is not None and not getattr(peer, "restored_roster", False):
-                    peer.send(msg_id,legacy,0,is_bin=True)
+                    peer.send(msg_id, legacy, 0, is_bin=True, broadcast=legacy_frames)
                 else:
                     peer.send(msg_id,data,0,is_bin=True,broadcast=broadcast)
 

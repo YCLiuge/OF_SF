@@ -98,7 +98,10 @@ class Operators:
     def create(self, username, password, role, permissions):
         username = username_key(username)
         allowed = validated_permissions(permissions, self.operations)
-        with self.db(write=True) as db:
+        # The first database change is the unique-name INSERT. A deferred
+        # transaction lets password hashing run without blocking session writers.
+        with self.db() as db:
+            db.execute("BEGIN")
             self._insert(db, username, password, role, allowed)
             return self._public(self._get(db, username))
 

@@ -188,6 +188,43 @@ def reset(state, data):
     return {"changed": True, "reauthenticate": True}
 
 
+def _instance_preview(conn, player, counts, indexed):
+    from google.protobuf.message import DecodeError
+    from proto.net_pb2 import ItemDetail
+
+    # The index is maintained by database triggers. Dirty rows from restores or
+    # direct writes must be decoded from the blob within the same read snapshot.
+    groups = conn.execute("""SELECT kind, COUNT(*) FROM private_inventory_index
+        WHERE player_id=? AND kind IS NOT NULL GROUP BY kind""", (player,)).fetchall() if indexed else []
+    if groups:
+        for kind, count in groups:
+            counts[kind if kind in counts else "other"] += count
+        rows = conn.execute("""SELECT i.item_detail_blob FROM private_inventory_index p
+            JOIN items_s i USING(player_id, instance_id) WHERE p.player_id=? AND p.kind IS NULL""", (player,))
+        for (blob,) in rows:
+            try:
+                kind = ItemDetail.FromString(blob).main_item.WhichOneof("item")
+            except (DecodeError, TypeError):
+                continue
+            counts[kind if kind in counts else "other"] += 1
+
+    recent = []
+    for instance, blob in conn.execute("""SELECT instance_id, item_detail_blob FROM items_s
+            WHERE player_id=? ORDER BY instance_id DESC""", (player,)):
+        try:
+            info = ItemDetail.FromString(blob).main_item
+        except (DecodeError, TypeError):
+            continue
+        kind = info.WhichOneof("item") or "other"
+        if not groups:
+            counts[kind if kind in counts else "other"] += 1
+        if len(recent) < 300:
+            recent.append((instance, info, kind))
+            if groups and len(recent) == 300:
+                break
+    return recent
+
+
 def detail(state, account_ref: str, *, live_game=None) -> dict:
     from realm_telemetry import latest_activity
 
@@ -251,6 +288,7 @@ def detail(state, account_ref: str, *, live_game=None) -> dict:
         from proto import net_pb2 as pb
 
         with closing(sqlite3.connect(game.as_uri() + "?mode=ro", uri=True, timeout=2)) as gdb:
+            gdb.execute("BEGIN")
             gtables = _table_set(gdb, "main")
             if "gm_grants" in gtables:
                 account_info["is_gm"] = bool(
@@ -334,36 +372,24 @@ def detail(state, account_ref: str, *, live_game=None) -> dict:
                         )
 
                 if account_info["has_character"] and "items_s" in gtables:
-                    for inst_id, blob in gdb.execute(
-                        "SELECT instance_id, item_detail_blob FROM items_s WHERE player_id=? ORDER BY instance_id DESC",
-                        (pid,),
-                    ).fetchall():
-                        try:
-                            parsed = pb.ItemDetail.FromString(blob)
-                            info = parsed.main_item
-                            kind = info.WhichOneof("item") or "other"
-                            iid = int(info.item_id)
-                        except Exception:
-                            continue
-                        bucket = kind if kind in instance_counts else "other"
-                        instance_counts[bucket] += 1
-                        if len(instance_items) < 300:
-                            sub = getattr(info, kind, None) if kind != "other" else None
-                            tag = item_tags.get(iid)
-                            instance_items.append(
-                                {
-                                    "instance_id": int(inst_id),
-                                    "item_id": iid,
-                                    "name": names.get(str(iid), f"实例模板 #{iid}"),
-                                    "group": GROUP_BY_TAG.get(tag, "其他"),
-                                    "kind": kind,
-                                    "level": int(getattr(sub, "level", 0) or 0) if sub else 0,
-                                    "strength_level": int(getattr(sub, "strength_level", 0) or 0) if sub else 0,
-                                    "star": int(getattr(sub, "star", 0) or 0) if sub else 0,
-                                    "wearer_id": int(getattr(sub, "wearer_id", 0) or 0) if sub else 0,
-                                    "is_lock": bool(getattr(sub, "is_lock", False)) if sub else False,
-                                }
-                            )
+                    for inst_id, info, kind in _instance_preview(gdb, pid, instance_counts, "private_inventory_index" in gtables):
+                        iid = int(info.item_id)
+                        sub = getattr(info, kind, None) if kind != "other" else None
+                        tag = item_tags.get(iid)
+                        instance_items.append(
+                            {
+                                "instance_id": int(inst_id),
+                                "item_id": iid,
+                                "name": names.get(str(iid), f"实例模板 #{iid}"),
+                                "group": GROUP_BY_TAG.get(tag, "其他"),
+                                "kind": kind,
+                                "level": int(getattr(sub, "level", 0) or 0) if sub else 0,
+                                "strength_level": int(getattr(sub, "strength_level", 0) or 0) if sub else 0,
+                                "star": int(getattr(sub, "star", 0) or 0) if sub else 0,
+                                "wearer_id": int(getattr(sub, "wearer_id", 0) or 0) if sub else 0,
+                                "is_lock": bool(getattr(sub, "is_lock", False)) if sub else False,
+                            }
+                        )
 
                 if account_info["has_character"] and "characters" in gtables:
                     for char_id, blob in gdb.execute(

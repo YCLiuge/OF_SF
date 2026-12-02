@@ -136,8 +136,50 @@ def check_fanout():
             peers[0].send(message_id, oversized, 0, is_bin=True, broadcast=broadcast_frames(message_id, oversized))
 
 
+
+def check_mixed_roster_fanout():
+    channel = (9999, 1)
+    message_id = MsgId.PlayerSceneSyncDataNotice
+    notice = pb.PlayerSceneSyncDataNotice(status=pb.StatusCode_OK)
+    actor = notice.data.add(player_id=99).data.add().char_recorder_data_lst.add(char_id=102003)
+    actor.pos.x = 7
+    modern = notice.SerializeToString()
+    actor.char_id = 102001
+    legacy = notice.SerializeToString()
+    actor.char_id = 102003
+    with ExitStack() as stack:
+        peers = [Session(stack.enter_context(socket.socket()), str(i), i + 1, str(i)) for i in range(8)]
+        host = SimpleNamespace(scene_members={channel: set(peers)}, pending_publish=set())
+        for i, peer in enumerate(peers):
+            peer.restored_roster = bool(i % 2)
+            peer.sequence = 0xffffffff
+            peer.pending_publish = host.pending_publish
+        peers[-1].running = False
+        def broadcast(**options):
+            return LocalGameService._broadcast_scene(host, channel, message_id, notice, wire_ready=True, **options)
+        prepared = dict(broadcast(prepare_movement=True))
+        assert set(prepared) == set(peers[:-1])
+        assert prepared[peers[0]] is prepared[peers[2]] and prepared[peers[1]] is prepared[peers[3]]
+        for peer, frame in prepared.items():
+            assert frame == encode(message_id, modern if peer.restored_roster else legacy, 0, peer.sequence)
+            assert not peer.responses and peer.sequence == 0xffffffff and peer.outbox.empty()
+        # A previously staged reply must keep FIFO and rollback for both client versions.
+        peers[0].send(MsgId.ChangeSignRsp, pb.ChangeSignRsp(), 7)
+        assert broadcast(prepare_movement=True) is None
+        assert len(peers[0].responses) == 2 and peers[0].responses[-1] == encode(message_id, legacy, 0, 1)
+        assert peers[2].responses[0] is peers[4].responses[0]
+        assert all(peer.responses[-1] == prepared[peer] for peer in peers[1:-1])
+        LocalGameService._discard_pending(host)
+        assert all(not peer.responses and peer.sequence == 0xffffffff for peer in peers)
+        peers[0].mp_room_team = peers[1].mp_room_team = 3
+        assert broadcast(prepare_movement=True, room_team=3, exclude=peers[0]) is None
+        assert host.pending_publish == {peers[1]}
+        assert peers[1].responses == [prepared[peers[1]]]
+
+
 def run(root, resources):
     check_fanout()
+    check_mixed_roster_fanout()
     identity = LocalIdentity(root / "identity.sqlite3")
     host = LocalGameService(identity, root, resources, port=0)
     # One explicit idle tick below exercises the normal accept-loop checkpoint.

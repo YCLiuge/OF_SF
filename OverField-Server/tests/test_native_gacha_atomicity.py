@@ -160,7 +160,9 @@ def run(root, resources):
                 writes = [q for q in sql if q.startswith("insert or replace into items (") and f"values ({pid}, {key}," in q]
                 assert len(writes) == 1, (key, writes)
             scan = f"select item_detail_blob from items_s where player_id={pid}"
-            assert sql.count(scan) == 1
+            assert scan not in sql
+            assert sum("select i.item_detail_blob from private_inventory_index p" in q
+                       and "p.kind is null" in q for q in sql) == 1
             with game.lock:
                 settled = snapshot(pid)
                 assert {key: balance(pid, key) for key in expected} == expected

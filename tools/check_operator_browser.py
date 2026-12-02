@@ -1,4 +1,5 @@
 """Exercise the consolidated self-hosted operator UI in a disposable Edge profile and realm."""
+import base64
 import json
 import os
 from pathlib import Path
@@ -109,7 +110,29 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             return data["result"].get("value")
 
         until(lambda: js("document.body?.dataset.ready==='1'"))
-        until(lambda: js("document.querySelector('.manager-cover img').naturalWidth>0"))
+        # Both the live login and the disconnected launcher use the same illustration.
+        live_url = f"http://127.0.0.1:{owner}/admin/"
+        selector_url = (server / "OF_SF_Manager/connect.html").resolve().as_uri()
+        preview_dir = os.environ.get("OF_MANAGER_PREVIEW_DIR")
+        for page, url, field in (("login", live_url, "admin-username"), ("connect", selector_url, "address")):
+            command("Page.navigate", {"url": url})
+            until(lambda: js(f"location.href === {json.dumps(url)} && !!document.getElementById('{field}')"))
+            until(lambda: js("document.querySelector('.manager-cover img')?.naturalWidth === 2048"))
+            for label, size in (("desktop", (1440, 900)), ("mobile", (390, 844))):
+                width, height = size
+                command("Emulation.setDeviceMetricsOverride", {
+                    "width": width, "height": height, "deviceScaleFactor": 1, "mobile": False})
+                assert js("document.documentElement.scrollWidth === innerWidth")
+                assert js("document.querySelector('form button[type=submit]').getBoundingClientRect().right <= innerWidth")
+                assert js("getComputedStyle(document.querySelector('.manager-cover img')).objectFit === 'cover'")
+                if preview_dir:
+                    pixels = command("Page.captureScreenshot", {"format": "png", "captureBeyondViewport": False})
+                    dest = Path(preview_dir)
+                    dest.mkdir(parents=True, exist_ok=True)
+                    (dest / f"{page}-{label}.png").write_bytes(base64.b64decode(pixels["data"]))
+        command("Emulation.clearDeviceMetricsOverride")
+        command("Page.navigate", {"url": live_url})
+        until(lambda: js("document.body?.dataset.ready === '1' && !!document.getElementById('login')"))
         assert js("document.getElementById('admin-password').type==='password' && document.getElementById('server-address').value===location.origin")
         js("document.getElementById('admin-username').value='root';"
            "document.getElementById('admin-password').value='OverField1314Nya';"

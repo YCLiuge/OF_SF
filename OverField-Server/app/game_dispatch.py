@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import stat
 import struct
 import time
 from urllib.parse import urlsplit
@@ -144,7 +145,8 @@ class Assets:
                 candidates.append(self.stock / (name + ".bundle"))
             for path in candidates:
                 try:
-                    found = path.stat().st_size == length and path.is_file()
+                    info = path.stat()
+                    found = info.st_size == length and stat.S_ISREG(info.st_mode)
                 except (FileNotFoundError, NotADirectoryError):
                     found = False
                 if found:
@@ -257,9 +259,13 @@ class Assets:
                     hash_name = manifest_name[:-6] + ".hash"
                     self._meta[hash_name] = (self.stock / hash_name, _hash(self.stock / hash_name,"sha256"))
                     self._bundles[bundle_name] = (self.stock / bundle_name, len(bundle), stock_bundle)
-                self.plaza_versions[version] = files
-                if len(self.plaza_versions) > 2:
-                    del self.plaza_versions[next(iter(self.plaza_versions))]
+                # Publish complete files together. Downloads can keep reading the previous
+                # snapshots while the next calendar and its bundles are being built.
+                versions = self.plaza_versions.copy()
+                versions[version] = files
+                if len(versions) > 2:
+                    del versions[next(iter(versions))]
+                self.plaza_versions = versions
             else:
                 version = self.patch
             self.plaza_version = version
@@ -269,10 +275,9 @@ class Assets:
     def open(self, leaf):
         if leaf == PREFIX + ".version":
             return io.BytesIO(self.plaza_version.encode())
-        with self.plaza_lock:
-            for files in self.plaza_versions.values():
-                if leaf in files:
-                    return io.BytesIO(files[leaf])
+        for files in self.plaza_versions.values():
+            if leaf in files:
+                return io.BytesIO(files[leaf])
         return self.open_stock(leaf)
 
     def open_stock(self, leaf):
@@ -347,6 +352,9 @@ class GameDispatch:
         from realm_resource_versions import CODE_BUNDLES, ReleaseView
         if release not in CODE_BUNDLES:
             raise ValueError("区服指定的热更新版本不适用于此客户端")
+        cached = self.release_views.get(release)
+        if cached is not None:
+            return cached
         with self.release_lock:
             if release not in self.release_views:
                 code = self.maintenance.resource_delta(PATCH) if release != PATCH else None

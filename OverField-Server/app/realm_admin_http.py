@@ -235,17 +235,29 @@ class Handler(BaseHTTPRequestHandler):
         if len(hosts) != 1 or hosts[0].lower() not in self.server.hosts:
             return self.fail(400, "invalid_host", "Use the loopback administration address.")
         if self.path.startswith("/admin/") and not self.path.startswith(PREFIX):
-            from realm_admin_console import asset_for
+            from realm_admin_console import LOGIN_COVER, asset_for
             asset = asset_for(self.path)
             if asset is not None:
                 if self.command != "GET":
                     return self.fail(405, "invalid_method", "Use GET.", [("Allow","GET")])
                 kind, raw = asset
+                cache = "no-store"
+                if self.path == LOGIN_COVER:
+                    cache = "public, max-age=31536000, immutable"
+                    tag = '"' + LOGIN_COVER.rsplit("/", 1)[1] + '"'
+                    if self.headers.get("If-None-Match") == tag:
+                        self.send_response(304)
+                        self.send_header("ETag", tag)
+                        self.send_header("Cache-Control", cache)
+                        self.end_headers()
+                        return
                 self.send_response(200)
+                if self.path == LOGIN_COVER:
+                    self.send_header("ETag", tag)
                 self.send_header("Content-Type", kind + "; charset=utf-8" if kind.startswith("text/") else kind)
                 self.send_header("Content-Length", str(len(raw)))
                 self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'none'; base-uri 'none'")
-                self.send_header("Cache-Control","no-store")
+                self.send_header("Cache-Control", cache)
                 self.send_header("X-Content-Type-Options","nosniff")
                 self.send_header("Referrer-Policy","no-referrer")
                 self.end_headers()
