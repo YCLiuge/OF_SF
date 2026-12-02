@@ -73,6 +73,12 @@ class ResourceSelection(unittest.TestCase):
                     base = f"/Resources{base}/{BUILD}/"
                     self.assertIn(release, base)
                     self.assertEqual(http(port, "GET", base + PREFIX + ".version")[2], pointer.encode())
+                    from phone_case_assets import BUNDLE_NAME, BUNDLE_SHA, preview_bundle
+                    manifest = http(port, "GET", base + PREFIX + "_" + pointer + ".bytes")[2]
+                    self.assertIn(BUNDLE_NAME, manifest)
+                    preview_name = hashlib.md5(preview_bundle()).hexdigest() + ".bundle"
+                    previews = http(port, "GET", base + preview_name)[2]
+                    self.assertEqual(hashlib.sha256(previews).hexdigest(), BUNDLE_SHA)
                     code, digest = versions.CODE_BUNDLES[PATCH]
                     self.assertEqual(hashlib.sha256(http(port, "GET", base + code)[2]).hexdigest(), digest)
                     original = versions.CODE_BUNDLES[release][0]

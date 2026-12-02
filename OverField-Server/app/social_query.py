@@ -5,6 +5,7 @@ import re
 from local_identity import _name
 
 NAME_KEY = re.compile(r"~ofn1-[a-f0-9]{64}\Z", re.ASCII)
+FRIEND_LIMIT = 500
 
 
 def name_digest(value):

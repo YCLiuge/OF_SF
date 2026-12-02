@@ -8,13 +8,41 @@ from private_dungeons import credit_player_experience
 from private_gameplay_transaction import run
 from private_shop import now
 from proto import net_pb2 as pb
-from realm_codes import ensure_schema, normalize
+from realm_codes import PERMANENT_CODES, ensure_schema, normalize
 from utils import db
 
 
 def setup():
     ensure_schema(db.conn, attached=True)
     db.conn.execute("CREATE TABLE IF NOT EXISTS pc_redeem_totals(code TEXT PRIMARY KEY, uses INTEGER NOT NULL) WITHOUT ROWID")
+
+
+def permanent(session, code, pending):
+    player = session.player_id
+    inserted = db.conn.execute(
+        "INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,'reward_code',?)", (player, code))
+    if not inserted.rowcount:
+        return pb.StatusCode_REDEMPTION_CODE_USED
+
+    if code == "OFALLITEMS":
+        from private_all_items import grant_all_items
+        grant_all_items(session, pending)
+        title = "全物品兑换完成"
+        body = "物品已发到当前角色。宠物仓空间不足时，剩余宠物会寄到邮箱。"
+    else:
+        from private_completion_profile import complete_profile
+        from private_completion_quests import complete_quests
+        from private_completion_world import complete_world
+        complete_quests(session, pending)
+        complete_profile(session, pending)
+        complete_world(session, pending)
+        title = "永久进度已解锁"
+        body = "永久任务、地图探索和成就已补全，对应奖励已标记为领取。重新登录即可刷新所有页面。"
+    from private_wishes import send_mail
+    mid = send_mail(player, title, body, [], now(), None, sender="区服公告")
+    mail = pb.MailBriefData.FromString(db.get_mail(player, mid))
+    pending.notices.append((MsgId.ReceiveMailNotice, pb.ReceiveMailNotice(status=pb.StatusCode_OK, mail=mail)))
+    return pb.StatusCode_OK
 
 
 def claim(session, req, rsp, pending, *, kind):
@@ -26,9 +54,9 @@ def claim(session, req, rsp, pending, *, kind):
                           (code,kind)).fetchone()
     if kind == "redemption" and not row:
         from private_offer_mail import CATEGORIES, issue
-        if code in CATEGORIES and not db.conn.execute(
+        if (code in CATEGORIES or code in PERMANENT_CODES) and not db.conn.execute(
                 "SELECT 1 FROM authority.realm_reward_codes WHERE code=?", (code,)).fetchone():
-            return issue(session, code, pending)
+            return permanent(session, code, pending) if code in PERMANENT_CODES else issue(session, code, pending)
     if not row or row[1] and row[1] < now().strftime("%Y-%m-%d %H:%M:%S"):
         return pb.StatusCode_REDEMPTION_CODE_NOT_EXIST
     pid = session.player_id

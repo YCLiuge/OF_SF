@@ -11,7 +11,7 @@ from local_game_service import LocalGameService, MsgId, pb
 from local_game_wire import encode, receive
 from local_identity import LocalIdentity
 from migrate import backup, restore
-from private_entitlements import APPEARANCE_VERSION, CURRENCY_IDS, INITIAL_BALANCE, PHONE_VERSION, VERSION, grant
+from private_entitlements import APPEARANCE_VERSION, CURRENCY_IDS, FURNITURE_COPIES, INITIAL_BALANCE, PHONE_VERSION, VERSION, grant
 from private_character_appearance import TOOLS
 from utils.res_loader import res
 from test_game_realm import login
@@ -119,7 +119,7 @@ def run(directory,resources):
         conn.execute("DELETE FROM claimed_rewards WHERE player_id=? AND system='private_entitlements'",(b,))
         set_amount(conn,b,102,2_500_000)
         set_amount(conn,b,10,43)
-        set_amount(conn,b,5040002,9)
+        set_amount(conn,b,5040002,16_543)
         conn.execute("DELETE FROM items WHERE player_id=? AND item_id=?",(b,furnished))
         obj=pb.FurnitureDetailsInfo(furniture_id=17,furniture_item_id=furnished)
         conn.execute("INSERT INTO furnitures VALUES(?,?,?,?,?)",(9999,b,b,17,obj.SerializeToString()))
@@ -141,7 +141,8 @@ def run(directory,resources):
             assert all(item(conn,b,k).main_item.base_item.num==INITIAL_BALANCE for k in CURRENCY_IDS)
             assert item(conn,b,10).main_item.base_item.num==43
             assert item(conn,b,clothing).SerializeToString()==raw_outfit
-            assert item(conn,b,furnished) is None and item(conn,b,5040002).main_item.base_item.num==9
+            assert item(conn,b,furnished).main_item.base_item.num==FURNITURE_COPIES-1
+            assert item(conn,b,5040002).main_item.base_item.num==16_543
             assert conn.execute("SELECT level,exp FROM players WHERE player_id=?",(b,)).fetchone()==(23,4711)
     finally:game.stop()
     with closing(sqlite3.connect(database)) as conn,conn:

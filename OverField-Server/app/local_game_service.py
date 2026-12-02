@@ -1493,16 +1493,16 @@ class LocalGameService:
                         pending.setdefault(player, pose)
             raise
 
-    def _broadcast_scene(self,key,msg_id,notice,*,room_team=None,prepare_movement=False,wire_ready=False):
+    def _broadcast_scene(self,key,msg_id,notice,*,room_team=None,prepare_movement=False,wire_ready=False,exclude=None):
         recipients=self.scene_members.get(key)
         if not recipients:
             return
         data=(notice if wire_ready else realm_uids.outgoing(notice)).SerializeToString()
         broadcast=broadcast_frames(msg_id,data) if len(recipients)>=4 else None
-        if prepare_movement and broadcast is not None and not any(peer.responses for peer in recipients):
+        if prepare_movement and exclude is None and broadcast is not None and not any(peer.responses for peer in recipients):
             return [(peer, broadcast(peer.sequence)) for peer in recipients if peer.running]
         for peer in recipients:
-            if peer.running and (room_team is None or getattr(peer,"mp_room_team",0)==room_team):
+            if peer is not exclude and peer.running and (room_team is None or getattr(peer,"mp_room_team",0)==room_team):
                 peer.send(msg_id,data,0,is_bin=True,broadcast=broadcast)
 
     def _drain_scene_events(self, *, prepare_movement=False):

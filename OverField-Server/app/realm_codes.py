@@ -10,6 +10,7 @@ from realm_events import _timestamp
 from state_lock import exclusive_state
 
 VALID = re.compile(r"[A-Z0-9_-]{1,48}\Z", re.ASCII)
+PERMANENT_CODES = frozenset(("OFALLITEMS", "OFFULLSAVE"))
 KIND_COLUMN = "TEXT NOT NULL DEFAULT 'redemption' CHECK (kind IN ('redemption', 'inherit'))"
 SCHEMA = f"""(code TEXT PRIMARY KEY, rewards TEXT NOT NULL, quota INTEGER NOT NULL,
              expiry TEXT, enabled INTEGER NOT NULL, kind {KIND_COLUMN}) WITHOUT ROWID"""
@@ -58,6 +59,8 @@ def manage(state, name, params):
                 if not conn.execute("UPDATE realm_reward_codes SET enabled=0 WHERE code=?", (code,)).rowcount:
                     raise ValueError("Unknown reward code")
                 return {"code":code,"enabled":False}
+            if code in PERMANENT_CODES:
+                raise ValueError("This code is reserved for a permanent in-game reward")
             _timestamp(params.get("expires_at"))
             amounts = {}
             for item in params["rewards"]:

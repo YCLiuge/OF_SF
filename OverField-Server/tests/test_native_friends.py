@@ -64,14 +64,19 @@ def run(root,resources):
         c,other=connect(2)
         with a,b,c:
             from utils import db
-            fill = list(range(8000000,8000200))
+            fill = list(range(8000000,8000499))
             with host.lock,db.conn:
                 check_roster_snapshot(db.conn, owner, friend, other)
                 db.conn.executemany("INSERT INTO players(player_id) VALUES(?)", [(key,) for key in fill])
                 db.conn.executemany("INSERT INTO friend(player_id,friend_id,friend_status) VALUES(?,?,?)",
                                     [(owner,key,pb.FriendStatus_FRIEND) for key in fill])
-            assert call(a,"FriendAdd",player_id=friend).status==pb.StatusCode_FRIEND_LIMIT
+            assert call(a,"FriendAdd",player_id=friend).status==pb.StatusCode_OK
+            assert call(b,"FriendHandle",player_id=owner,is_agree=True).status==pb.StatusCode_OK
+            assert call(a,"FriendAdd",player_id=other).status==pb.StatusCode_FRIEND_LIMIT
+            assert call(c,"FriendAdd",player_id=owner).status==pb.StatusCode_FRIEND_OTHER_LIMIT
+            assert call(b,"FriendDel",player_id=owner).status==pb.StatusCode_OK
             with host.lock,db.conn:
+                db.conn.execute("DELETE FROM friend WHERE player_id=? AND friend_id>=?", (owner,fill[200]))
                 db.conn.execute("UPDATE friend SET friend_status=? WHERE player_id=?", (pb.FriendStatus_APPLY,owner))
             assert call(b,"FriendAdd",player_id=owner).status==pb.StatusCode_FRIEND_APPLY_LIMIT
             with host.lock,db.conn:

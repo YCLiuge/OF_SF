@@ -4,7 +4,7 @@ import unicodedata
 
 from network.msg_id import MsgId
 from proto import net_pb2 as pb
-from private_crafts import payments, save_pack
+from private_crafts import payments
 from utils.res_loader import res
 from private_friends import peer_exists, state
 from private_shop import now
@@ -142,7 +142,7 @@ def gift_count(session, count):
     session.send(MsgId.IntimacyGiftDayCountNotice, pb.IntimacyGiftDayCountNotice(status=pb.StatusCode_OK, count=count), 0)
 
 
-def gift(session, req, rsp):
+def gift(session, req, rsp, spent):
     player, other = session.player_id, req.friend_id
     rsp.friend_id = other
     current = friend_points(player, other)
@@ -169,6 +169,5 @@ def gift(session, req, rsp):
         db.set_friend_info(owner, peer, "friend_intimacy", rsp.intimacy)
     db.conn.execute("INSERT OR REPLACE INTO player_kv(player_id,ns,k,v) VALUES(?,'friend_gifts','daily',?)",
                     (player, f"{day}/{used + 1}"))
-    save_pack(session, costs)
-    gift_count(session, used + 1)
+    spent.append((costs, used + 1))
     return pb.StatusCode_OK

@@ -78,18 +78,19 @@ def run(root, resources):
             assert set(listing(a))==visible and set(listing(a).values())=={pb.NotReward}
             assert claim(a,10020).status==pb.StatusCode_CFG_NOT_FOUND
             assert listing(b)=={} and claim(b,10010).status==pb.StatusCode_POSTER_ILLUSTRATION_NOT_ACTIVE
-            first={tid:amount(pid,tid) for tid in (111,112)}
+            first={tid:amount(pid,tid) for tid in (102,111,112)}
             total=Counter()
             for gid in sorted(visible):
                 reply=claim(a,gid)
                 assert reply.status==pb.StatusCode_OK and reply.poster_illustration.status==pb.Reward
                 quality=_table("Item","item")[gid]["quality"]
-                currency,units=(111,20) if quality==4 else (112,15)
+                currency,units=102,20 if quality==4 else 15
                 assert [(i.main_item.item_id,i.main_item.base_item.num) for i in reply.items]==[(currency,units)]
                 total[currency]+=units
             assert set(listing(a).values())=={pb.Reward}
             assert claim(a,10010).status==pb.StatusCode_POSTER_ILLUSTRATION_REWARDED
             assert all(amount(pid,tid)==first[tid]+units for tid,units in total.items())
+            assert all(amount(pid,tid)==first[tid] for tid in (111,112))
             assert up(b,20,target,two).status==pb.StatusCode_BAD_REQ
             assert up(a,21,target,target).status==pb.StatusCode_BAD_REQ
             assert up(a,22,target,two,two).status==pb.StatusCode_BAD_REQ
@@ -119,10 +120,10 @@ def run(root, resources):
                     importer.execute(sql, row)
             with host.lock:
                 session = host.active[accounts[1][0]]
-                before = [amount(peer,tid) for tid in (111,112)]
+                before = amount(peer,102)
                 seq = session.sequence
                 db.conn.execute(f"""CREATE TEMP TRIGGER fail_gallery BEFORE INSERT ON items
-                    WHEN NEW.player_id={peer} AND NEW.item_id IN (111,112)
+                    WHEN NEW.player_id={peer} AND NEW.item_id=102
                     BEGIN SELECT RAISE(ABORT, 'gallery test'); END""")
                 try:
                     body = pb.PosterIllustrationRewardReq(poster_illustration_id=10010).SerializeToString()
@@ -133,7 +134,7 @@ def run(root, resources):
                     else:
                         raise AssertionError("Expected reward write to fail")
                     assert not session.responses and session.sequence == seq
-                    assert [amount(peer,tid) for tid in (111,112)] == before
+                    assert amount(peer,102) == before
                     assert not db.conn.execute("SELECT 1 FROM claimed_rewards WHERE player_id=? "
                                                "AND system='poster_illustration'",(peer,)).fetchone()
                 finally:

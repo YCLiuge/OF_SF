@@ -96,10 +96,13 @@ def run(root,resources):
             resulting = pb.CharacterAppearance()
             resulting.CopyFrom(old)
             for field, key in (("umbrella_id",4000), *gear.items(), ("badge",5001)):
-                resulting.MergeFrom(pb.CharacterAppearance(**{field:key}))
-                response, frames = apply(owner,pb.CharacterAppearance(**{field:key}))
-                assert response.status==pb.StatusCode_OK and response.appearance==resulting
-                assert not private(frames)
+                selection = pb.CharacterAppearance(**{field:key})
+                resulting.MergeFrom(selection)
+                response, frames = apply(owner,selection)
+                assert response.status==pb.StatusCode_OK and response.appearance==selection
+                assert not private(frames) and not views(frames)
+                with server.lock:
+                    assert pb.Character.FromString(db.get_characters(pid,hero)[0]).character_appearance == resulting
             assert resulting==expected
             ask(peer,"GetWeapon")
             assert apply(owner,pb.CharacterAppearance(badge=5001),bench)[0].status==pb.StatusCode_OK
@@ -112,6 +115,20 @@ def run(root,resources):
             assert apply(owner,expected)[0].status==pb.StatusCode_OK
             with server.lock:
                 assert pb.Character.FromString(db.get_characters(other,hero)[0]).character_appearance==old
+            # Earlier imports can contain reserved or unknown badge IDs and
+            # empty case definitions. Preserve the source inventory on repair.
+            with server.lock,db.conn:
+                for unusable,tag in ((5180,pb.EBagItemTag_Badge),(5439,pb.EBagItemTag_Badge),
+                                     (5999,pb.EBagItemTag_Badge),(7029,pb.EBagItemTag_PhoneCase)):
+                    entry=pb.ItemDetail()
+                    entry.main_item.item_id=entry.main_item.base_item.item_id=unusable
+                    entry.main_item.item_tag,entry.main_item.base_item.num=tag,1
+                    db.set_item_detail(other,entry.SerializeToString(),item_id=unusable)
+                legacy=pb.Character.FromString(db.get_characters(other,hero)[0])
+                legacy.character_appearance.badge=5180
+                db.set_character(other,hero,legacy.SerializeToString())
+                db.set_players_info(other,"team_leader_badge",5180)
+            assert apply(peer,pb.CharacterAppearance(badge=5180))[0].status==pb.StatusCode_BAD_REQ
     finally:
         server.stop()
     server.start()
@@ -125,6 +142,16 @@ def run(root,resources):
             assert next(c for c in main.characters if c.character_id==bench).character_appearance.umbrella_id==STARTER["umbrella_id"]
             assert ask(s,"UpdateTeam",char1=bench)[0].status==pb.StatusCode_OK
             with server.lock: assert db.get_players_info(pid,"team_leader_badge")[0]==5001
+        s,_,other=login(server.port,roles.issue_ticket(*profiles[1]))
+        with s:
+            main,_=join_after_intro(s)
+            assert next(c for c in main.characters if c.character_id==hero).character_appearance.badge==5000
+            with server.lock:
+                from handlers.PlayerMainData import inventory_notices
+                keys={row.main_item.item_id for notice in inventory_notices(other) for row in notice.items}
+                assert {5001,5438,7000,7019} <= keys
+                assert not keys.intersection({5180,5439,5999,7029})
+                assert db.get_item_detail(other,5180) and db.get_players_info(other,"team_leader_badge")[0]==5000
     finally:
         server.stop()
     print("PASS 10 native appearance slots, eight owned tool instances, one owner response, identity-scoped peers, starter migration, empty slots and restart.")

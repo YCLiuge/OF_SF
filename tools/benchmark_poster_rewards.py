@@ -129,7 +129,7 @@ def measure(server, assets, players, instances, rounds):
                                          "AND system='poster_illustration' ORDER BY key",(pid,)).fetchall()
                 assert len(claims)==len(catalog)
                 proof.update(json.dumps(claims).encode())
-                for currency in (111,112):
+                for currency in (102,111,112):
                     proof.update(db.get_item_detail(pid,currency) or b"")
     return {"players":players,"extra_instances":instances,"claims":len(timings),"replays":len(timings),
             "instance_rows_decoded_per_sample_claim":sum(scans),"ms":round(elapsed/1e6,2),

@@ -13,7 +13,7 @@ import zipfile
 from local_identity import LocalIdentity
 from local_game_service import LocalGameService,MsgId,pb
 from local_game_wire import encode,receive
-from private_entitlements import CHAT_EMOTES_WITHOUT_SPRITES
+from private_entitlements import CHAT_EMOTES_WITHOUT_SPRITES, FURNITURE_COPIES
 from private_profiles import create_profile_server
 from save_import_data import project_file
 from test_private_profiles import request
@@ -141,7 +141,7 @@ def run(root,resources):
                                      [2,chair,[-123,35,456,2],[-20,160,-40,1],2]]
     without_home=deepcopy(fixture);del without_home["decoded"]["own_home"]
     assert "home" not in project(without_home)
-    for template,count in ((chair,4),(5001,25)):
+    for template,count in ((chair,FURNITURE_COPIES+4),(5001,25)):
         fixture["decoded"]["pack"]["frames"][0]["decoded"]["items"].append({
             "main_item":{"item_id":template,"base_item":{"item_id":template,"num":count}}})
     fixture["decoded"]["pet_capacity"]=record("PetWarehouseLimitNotice",{"warehouse_limit":100})
@@ -262,7 +262,7 @@ def run(root,resources):
             assert (item.pos.x,item.pos.y,item.pos.z,item.pos.decimal_places)==(-123,35,456,2)
             assert (item.rotation.x,item.rotation.y,item.rotation.z,item.rotation.decimal_places)==(-20,160,-40,1)
         assert db.conn.execute("SELECT furniture_num FROM garden_info WHERE player_id=?",(pid,)).fetchone()==(2,)
-        assert pb.ItemDetail.FromString(db.get_item_detail(pid,chair)).main_item.base_item.num==2
+        assert pb.ItemDetail.FromString(db.get_item_detail(pid,chair)).main_item.base_item.num==FURNITURE_COPIES+2
         assert pb.ItemDetail.FromString(db.get_item_detail(pid,5001)).main_item.base_item.num==1
         assert db.get_players_info(pid,"phone_background,team_leader_badge")==[8203,5001]
         from private_appearance import phone_case
@@ -318,7 +318,7 @@ def run(root,resources):
         assert world_levels(pid)[1:] == (0, 0)
         assert not db.get_furniture(9999,4444444)
         assert db.conn.execute("SELECT furniture_num FROM garden_info WHERE player_id=?",(pid,)).fetchone()==(0,)
-        assert pb.ItemDetail.FromString(db.get_item_detail(pid,chair)).main_item.base_item.num==1
+        assert pb.ItemDetail.FromString(db.get_item_detail(pid,chair)).main_item.base_item.num==FURNITURE_COPIES
         assert phone_case(pid)==7000
         assert db.conn.execute("SELECT sign,hide_value&6 FROM players WHERE player_id=?",(pid,)).fetchone()==("",4)
         assert not db.conn.execute("SELECT 1 FROM player_kv WHERE player_id=? AND ns='achieve_finish' AND k='60010012'", (pid,)).fetchone()

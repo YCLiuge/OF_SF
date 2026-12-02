@@ -289,7 +289,7 @@ def prepare_text(session, body):
     if (req.expression or req.type not in (NEAR, WORLD, DM) or
             req.text.lstrip().startswith("/") or chat_command(req.text)):
         return None
-    return PreparedText(req.type, req.player_id, message_text(req.text, getattr(session, "chat_guard", None)))
+    return PreparedText(req.type, req.player_id, message_text(req.text, getattr(session, "chat_guard", None), single_line=True))
 
 
 def _rejected(code):
@@ -375,7 +375,7 @@ def stage_text(session, packet_id, result):
 def send(session, req, rsp):
     if req.type not in (NEAR, WORLD, DM):
         return pb.StatusCode_BAD_REQ
-    text = message_text(req.text, getattr(session, "chat_guard", None))
+    text = message_text(req.text, getattr(session, "chat_guard", None), single_line=True)
     result = _append(session, req.type, req.player_id, text, req.expression)
     _stage_notice(result)
     rsp.CopyFrom(result.response)

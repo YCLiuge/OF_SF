@@ -323,7 +323,10 @@ class MountedClient(unittest.TestCase):
         end = start + size
         abyss_sheets = ABYSS_SHEETS.get(digest, ())
         untouched = 0
-        for offset, length in sorted(((start,size), *abyss_sheets)):
+        limit_row = b"\x08\x0b\x12\x13Player_Friend_Count\x1a\x03"
+        limit_at = original.index(limit_row) + len(limit_row)
+        self.assertEqual((original[limit_at:limit_at+3],updated[limit_at:limit_at+3]),(b"200",b"500"))
+        for offset, length in sorted(((start,size), (limit_at,3), *abyss_sheets)):
             self.assertEqual(original[untouched:offset],updated[untouched:offset])
             untouched = offset + length
         self.assertEqual(original[untouched:],updated[untouched:])
@@ -352,14 +355,24 @@ class MountedClient(unittest.TestCase):
                                                        if field == 2)
                     for field, a, b in _fields(data, left, right) if field == 1}
 
-        with assets.open_stock(f"{PREFIX}_{assets.patch}.bytes") as file:
-            manifest = file.read().lower()
+        manifest = files[f"{PREFIX}_{version}.bytes"]
+        from phone_case_assets import ART_ROOT, BUNDLE_NAME, CASE_IDS, icon_path, preview_bundle
+        import struct
+        art = preview_bundle()
+        self.assertEqual(files[hashlib.md5(art).hexdigest()+".bundle"],art)
+        self.assertEqual(manifest.count(BUNDLE_NAME),1)
+        self.assertEqual(len(CASE_IDS),18)
         art_root = b"assets/development/arts/ui/atlas/cn/resbundle/"
+        for case_id in CASE_IDS:
+            path = ART_ROOT + icon_path(case_id) + b".png"
+            record = bytes(2) + struct.pack("<H", len(path)) + path + bytes(4)
+            self.assertIn(record + struct.pack("<I", self.series.patches[assets.patch].bundle_count), manifest)
+        folded_paths = manifest.lower()
         expected = rows(original)
         for item, (before, after) in item_icon_replacements(digest).items():
             self.assertEqual(expected[item], before)
             for path in (set(after) - set(before)) - {b""}:
-                self.assertIn(art_root + path.lower() + b".png", manifest)
+                self.assertIn(art_root + path.lower() + b".png", folded_paths)
             expected[item] = after
         self.assertEqual(rows(updated), expected)
         self.assertEqual(assets.select_plaza({}, instant=before_replay), version)

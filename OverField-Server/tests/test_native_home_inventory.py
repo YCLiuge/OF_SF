@@ -1,13 +1,13 @@
 """Reproduce the CN furniture picker after a channel change and the house owner's storage training."""
 import argparse
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 from local_game_service import LocalGameService, MsgId, pb
 from local_game_wire import encode, receive
 from local_identity import LocalIdentity
+from private_entitlements import FURNITURE_COPIES
 from realm_rules import configure
-from test_game_realm import login
+from test_game_realm import login, temporary_realm
 from utils import db
 from utils.pb_create import make_item
 
@@ -69,7 +69,16 @@ def run(state, resources):
         a, uid, totals, occupied = connect(owner)
         b, other, _, _ = connect(visitor)
         with a, b:
+            assert totals == [FURNITURE_COPIES] and ARCADE not in occupied
             switch(a, 1)
+            held, totals, _ = request(a, "HandingFurniture", item_id=ARCADE)
+            assert held.status == ok and totals == [FURNITURE_COPIES]
+            assert place(a, held.furniture_id)[0].status == ok
+            with game.lock:
+                assert pb.ItemDetail.FromString(db.get_item_detail(uid, ARCADE)).main_item.base_item.num == FURNITURE_COPIES-1
+            recovered, totals, releases = request(a, "TakeOutFurniture", furniture_id=held.furniture_id,
+                                                   is_put_in_package=True)
+            assert recovered.status == ok and totals == [FURNITURE_COPIES] and releases == [1]
             with game.lock, db.conn:
                 db.set_item_detail(uid, make_item(ARCADE, 1, uid).SerializeToString(), ARCADE)
             held, totals, releases = request(a, "HandingFurniture", item_id=ARCADE)
@@ -134,9 +143,9 @@ def run(state, resources):
             assert capacity(b) == 220000  # owner is offline and training is due
         a, again, totals, occupied = connect(owner)
         with a:
-            assert again == uid and totals == [1] and occupied[ARCADE] == 1
+            assert again == uid and totals == [FURNITURE_COPIES] and occupied[ARCADE] == 1
             reply, totals, release = request(a, "TakeOutFurniture", furniture_id=fid, is_put_in_package=True)
-            assert reply.status == ok and totals == [1] and release == [1]
+            assert reply.status == ok and totals == [FURNITURE_COPIES] and release == [1]
             retry, _, release = request(a, "TakeOutFurniture", furniture_id=fid, is_put_in_package=True)
             assert retry.status != ok and not release
     finally:
@@ -149,5 +158,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--resources", type=Path, required=True)
     args = parser.parse_args()
-    with TemporaryDirectory() as temp:
-        run(Path(temp), args.resources)
+    with temporary_realm() as state:
+        run(state, args.resources)

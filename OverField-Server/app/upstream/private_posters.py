@@ -1,5 +1,4 @@
 """Native poster collection claims and consuming owned instances for star upgrades."""
-from collections import Counter
 import time
 
 from network.msg_id import MsgId
@@ -66,17 +65,14 @@ def reward(session, req, rsp):
     if not template:
         return pb.StatusCode_POSTER_ILLUSTRATION_NOT_ACTIVE
     quality = _table("Item","item")[template]["quality"]
-    # Community award mapping: pay the configured quality award on this claim separately from a duplicate draw.
-    rule = _table("GlobalConfig","config","key").get(f"Gacha_Poster_Quality{quality}_Reward",{})
-    amounts = Counter()
-    for pair in rule.get("values", ()):
-        item, n = map(int,pair.split(":"))
-        amounts[item] += n
-    if not amounts:
+    # The illustration table has no award column. Keep the realm's gallery
+    # quantities while paying Star Stones independently of duplicate-draw awards.
+    units = {3: 15, 4: 20}.get(quality)
+    if units is None:
         return pb.StatusCode_CFG_NOT_FOUND
     db.conn.execute("INSERT INTO claimed_rewards(player_id,system,key,claim_time) VALUES(?,'poster_illustration',?,?)",
                     (pid,str(key),int(time.time())))
-    grant(session,amounts,rsp.items)
+    grant(session,{102: units},rsp.items)
     rsp.poster_illustration.poster_illustration_id=key
     rsp.poster_illustration.status=pb.Reward
     record(session,161)

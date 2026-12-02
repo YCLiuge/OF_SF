@@ -2,18 +2,29 @@
 from network.msg_id import MsgId
 from private_request import handler
 from private_chat_text import profile_signature
+from private_entitlements import MISSING_ACCESSORIES
 from utils.res_loader import res
 from proto import net_pb2 as pb
 from utils import db
 
 
+def available_accessory(item,tag):
+    if tag == pb.EBagItemTag_PhoneCase:
+        return bool(res.index("Phone","phone").get(item,{}).get("asset_path"))
+    if tag == pb.EBagItemTag_Badge:
+        row = res.index("Item","item").get(item,{})
+        return row.get("new_bag_item_tag") == tag and bool(row.get("icon_i_d")) and item not in MISSING_ACCESSORIES
+    return item not in MISSING_ACCESSORIES
+
+
 def phone_case(player_id):
     row=db.conn.execute("SELECT v FROM player_kv WHERE player_id=? AND ns='player' AND k='phone_case'",(player_id,)).fetchone()
-    return int(row[0]) if row and int(row[0]) else 7000
+    case = int(row[0]) if row else 0
+    return case if case and available_accessory(case,pb.EBagItemTag_PhoneCase) else 7000
 
 
 def owned(player,item,tag):
-    if not item or res.index("Item","item").get(item,{}).get("new_bag_item_tag")!=tag:
+    if not item or res.index("Item","item").get(item,{}).get("new_bag_item_tag")!=tag or not available_accessory(item,tag):
         return False
     raw=db.get_item_detail(player,item)
     if not raw:
@@ -84,7 +95,9 @@ def publish(session,change):
     broadcast(session, change)
 
 
-def broadcast(session, change, outfits=None):
+def broadcast(session, change, outfits=None, *, exclude_owner=False):
+    if session.dungeon[0] and exclude_owner:
+        return
     notice=pb.ServerSceneSyncDataNotice(status=pb.StatusCode_OK)
     record=notice.data.add(player_id=session.player_id).server_data.add(action_type=change)
     record.player.CopyFrom(session.scene_player)
@@ -111,7 +124,8 @@ def broadcast(session, change, outfits=None):
         session.send(MsgId.ServerSceneSyncDataNotice,notice,0)
     else:
         session.broadcast_scene((session.scene_id,session.channel_id),MsgId.ServerSceneSyncDataNotice,
-                                notice,room_team=getattr(session,"mp_room_team",0))
+                                notice,room_team=getattr(session,"mp_room_team",0),
+                                exclude=session if exclude_owner else None)
 
 
 WEAR_SLOTS=("hat","hair","clothes","ornament","pend_top","pend_chest","pend_pelvis","pend_up_face","pend_down_face",

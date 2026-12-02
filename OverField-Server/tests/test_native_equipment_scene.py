@@ -13,6 +13,7 @@ from private_equipment import load, property_group
 from private_inventory import compact, replace_slots
 from test_game_realm import join_after_intro, login, next_msg
 from test_native_equipment_presets import make
+from test_native_events import NOTICES, rpc
 from test_native_gacha import call
 from utils import db
 from utils.pb_create import make_item
@@ -114,7 +115,13 @@ def run(root, resources):
             assert seen.team.char1.gather_weapon == 1001000
             act(owner,"CharacterGatherWeaponUpdate",character_id=cid,weapon_id=0)
             assert changed().char1.gather_weapon == 0
-            act(owner,"CharacterEquipUpdate",char_id=second,equipment_preset=pb.EquipmentPreset(weapon=spare))
+            NOTICES[MsgId.ServerSceneSyncDataNotice] = pb.ServerSceneSyncDataNotice
+            reply, frames = rpc(owner,"CharacterEquipUpdate",next(seq),char_id=second,
+                                equipment_preset=pb.EquipmentPreset(weapon=spare))
+            assert reply.status == pb.StatusCode_OK
+            assert not any(action.action_type == pb.SceneActionType_UPDATE_EQUIP for notice in frames
+                           if isinstance(notice,pb.ServerSceneSyncDataNotice) for record in notice.data
+                           for action in record.server_data)
             changed()
             act(owner,"CharacterEquipUpdate",char_id=cid,equipment_preset=pb.EquipmentPreset(posters=[pb.PosterInfo(poster_id=poster)]))
             assert changed().char1.posters[0].poster_star==1

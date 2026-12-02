@@ -55,6 +55,27 @@ def game_inventory(sock):
     raise AssertionError("Missing scene after login inventory")
 
 
+def ready_inventory(sock, pid):
+    sock.sendall(encode(MsgId.GetCollectItemIdsReq, b"", pid)
+                 + encode(MsgId.PlayerPingReq, b"", pid + 1) + encode(MsgId.PlayerPingReq, b"", pid + 2))
+    replied, unlocked, items = False, False, []
+    for _ in range(512):
+        head, raw = receive(sock)
+        if head.msg_id == MsgId.GetCollectItemIdsRsp and head.packet_id == pid:
+            assert pb.GetCollectItemIdsRsp.FromString(raw).status == pb.StatusCode_OK
+            replied = True
+        elif replied and head.msg_id == MsgId.PlayerUnlockFunctionNotice:
+            unlocked = 100000040 in pb.PlayerUnlockFunctionNotice.FromString(raw).unlock_functions
+        elif replied and head.msg_id == MsgId.PackNotice:
+            group = pb.PackNotice.FromString(raw)
+            assert 0 < len(group.items) <= 128
+            items.extend(item.SerializeToString() for item in group.items)
+        elif head.msg_id == MsgId.PlayerPingRsp and head.packet_id == pid + 2:
+            assert replied
+            return unlocked, items
+    raise AssertionError("Missing response after collection query")
+
+
 def add_instances(player):
     # Synthetic records using national item IDs, with interleaved types like a progressed save.
     tags = {pb.EBagItemTag_Weapon: "weapon", pb.EBagItemTag_Armor: "armor", pb.EBagItemTag_Poster: "poster"}
@@ -121,6 +142,15 @@ def run(root, resources, iterations):
         first, _, _ = login(service.port, identity.issue_ticket(*profile))
         with first:
             game_inventory(first)
+            # Drain the HUD unlock first here, then exercise the observed retail
+            # collection-before-ping order on the next login.
+            first.sendall(encode(MsgId.PlayerPingReq, b"", 90) + encode(MsgId.PlayerPingReq, b"", 91))
+            while True:
+                head, _ = receive(first)
+                if head.msg_id == MsgId.PlayerPingRsp and head.packet_id == 91:
+                    break
+            unlock, stock = ready_inventory(first, 92)
+            assert not unlock and stock
         with service.slot_available:
             assert service.slot_available.wait_for(lambda: not service.active, timeout=3)
         sock, _, player = login(service.port, identity.issue_ticket(*profile))
@@ -151,7 +181,12 @@ def run(root, resources, iterations):
             assert len(queries) == 1 and "UNION ALL" in queries[0], queries
             # A real login also sends temp storage; the regular bag is a consecutive packet sequence.
             frames = game_inventory(sock)
-            assert any(frames[i:i + len(expected)] == expected for i in range(len(frames)))
+            reset = next(i for i, frame in enumerate(frames) if pb.PackNotice.FromString(frame).is_clear_temp_pack)
+            assert frames[-len(expected):] == expected and reset < len(frames) - len(expected)
+            unlocked, ready = ready_inventory(sock, 170)
+            assert unlocked and ready == [detail.SerializeToString() for raw in expected
+                                          for detail in pb.PackNotice.FromString(raw).items]
+            assert ready_inventory(sock, 172) == (False, [])
             if iterations:
                 print("Inventory with 93 alternating equipment instances and one restored treasure")
                 performance(player, iterations)

@@ -2,7 +2,7 @@
 from network.msg_id import MsgId
 from proto import net_pb2 as pb
 from server.scene_data import online_session
-from social_query import NAME_KEY, name_key, search_key
+from social_query import FRIEND_LIMIT, NAME_KEY, name_key, search_key
 import player_name_index
 from utils import db
 from utils.pb_create import make_PlayerBriefInfo
@@ -35,8 +35,9 @@ def set_state(player,other,new_state):
 
 
 def at_limit(player,status):
-    key="Player_Friend_Count" if status==pb.FriendStatus_FRIEND else "Player_Friend_Apply_Count"
-    cap=int(res.index("GlobalConfig", "config", "key")[key]["values"][0])
+    cap=FRIEND_LIMIT
+    if status==pb.FriendStatus_APPLY:
+        cap=int(res.index("GlobalConfig", "config", "key")["Player_Friend_Apply_Count"]["values"][0])
     used=db.conn.execute("SELECT COUNT(*) FROM friend WHERE player_id=? AND friend_status=?",(player,status)).fetchone()[0]
     return used>=cap
 

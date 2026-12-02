@@ -1,4 +1,5 @@
 """Once-per-player private-realm balances and native inventory/collection unlocks."""
+from collections import Counter
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -13,6 +14,9 @@ PHONE_VERSION = "national-1.1.12-phone-v1"
 APPEARANCE_VERSION = "national-1.1.12-appearance-v1"
 WARDROBE_VERSION = "national-1.1.12-wardrobe-v1"
 TREE_VERSION = "national-1.1.12-tree-complete-v1"
+INVENTORY_VERSION = "national-1.1.12-inventory-recovery-v1"
+FURNITURE_VERSION = "national-1.1.12-furniture-10000-v1"
+FURNITURE_COPIES = 10_000
 FURNITURE_UNLOCK = 100000040
 # These Item rows have no wallpaper image in either November PC manifest.
 MISSING_WALLPAPERS = {8055, 8058, 8200, 8305}
@@ -73,7 +77,7 @@ def catalog(starter_teachable_actions=True):
                  if row.get("path") and items.get(row.get("item_i_d"),{}).get("new_bag_item_tag")==pb.EBagItemTag_Furniture}
     fashion = {row["item_i_d"] for row in _rows("Fashion","fashion_info")
                if row.get("asset_full_name") and items.get(row.get("item_i_d"),{}).get("new_bag_item_tag")==pb.EBagItemTag_Fashion}
-    amounts = {item:1 for item in furniture | fashion}
+    amounts = dict.fromkeys(furniture, FURNITURE_COPIES) | dict.fromkeys(fashion, 1)
     actions = set()
     emoji = set()
     requirements = {}
@@ -224,6 +228,74 @@ def grant_wardrobe(conn, player, definitions):
     return True
 
 
+def _furniture_stock(conn, player, definitions):
+    upgrade = conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) "
+                           "VALUES(?,'private_entitlements',?)", (player, FURNITURE_VERSION)).rowcount
+    furniture = definitions.furniture
+    # After migration only absent rows need recovery. A recorded zero is a valid balance.
+    stored = dict(conn.execute("SELECT item_id,CASE WHEN ? THEN item_detail_blob END FROM items "
+                               "WHERE player_id=? AND item_id BETWEEN ? AND ?",
+                               (upgrade, player, min(furniture), max(furniture))))
+    wanted = furniture if upgrade else furniture - stored.keys()
+    if not wanted:
+        return {}
+    occupied = Counter(pb.FurnitureDetailsInfo.FromString(raw).furniture_item_id for raw, in conn.execute(
+        "SELECT furniture_detail_blob FROM furnitures WHERE player_id=? AND scene_id=9999", (player,)))
+    occupied.update(row[0] for row in conn.execute("SELECT item FROM realm_hand_furniture WHERE player=?", (player,)))
+    rows = {}
+    for key in wanted:
+        target = max(0, FURNITURE_COPIES - occupied[key])
+        raw = stored.get(key)
+        if raw is None and target == FURNITURE_COPIES:
+            rows[key] = definitions.items[key]
+            continue
+        detail = pb.ItemDetail.FromString(raw if raw is not None else definitions.items[key])
+        info = detail.main_item
+        balance = info.base_item.num
+        valid = (info.item_id == info.base_item.item_id == key and info.item_tag == pb.EBagItemTag_Furniture)
+        if not valid:
+            detail.ParseFromString(definitions.items[key])
+        elif raw is not None and balance >= target:
+            continue
+        detail.main_item.base_item.num = max(target, balance) if raw is not None else target
+        rows[key] = detail.SerializeToString()
+    return rows
+
+
+def repair_inventory(conn, player, definitions):
+    """Recover missing starter rows without resetting spent stocks or duplicating reserved furniture."""
+    first = conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) "
+                         "VALUES(?,'private_entitlements',?)", (player, INVENTORY_VERSION)).rowcount
+    rows = _furniture_stock(conn, player, definitions)
+    if first:
+        owned = {row[0] for row in conn.execute("SELECT item_id FROM items WHERE player_id=?", (player,))}
+        items = res.index("Item", "item")
+        for key in CURRENCY_IDS:
+            if key not in owned:
+                rows[key] = definitions.items[key]
+        # A claimed welcome letter is a durable receipt for its consumables. Keep a
+        # stored zero, dye choice or higher balance, and never claim unread mail here.
+        for raw, in conn.execute("SELECT mail_blob FROM mail WHERE player_id=?", (player,)):
+            letter = pb.MailBriefData.FromString(raw)
+            if (letter.mail_state != pb.MailState_CLAIMED or letter.sender != "区服公告"
+                    or letter.title != "公益公告"):
+                continue
+            for item in letter.items:
+                cfg = items.get(item.item_id, {})
+                if item.item_id in owned or item.item_id in rows or not item.num or cfg.get("new_u_i_tag") != 1:
+                    continue
+                detail = pb.ItemDetail(extra_quality=cfg.get("quality", 0))
+                info = detail.main_item
+                info.item_id = info.base_item.item_id = item.item_id
+                info.item_tag = cfg["new_bag_item_tag"]
+                info.base_item.num = item.num
+                rows[item.item_id] = detail.SerializeToString()
+    conn.executemany("INSERT INTO items(player_id,item_id,item_detail_blob) VALUES(?,?,?) "
+                     "ON CONFLICT(player_id,item_id) DO UPDATE SET item_detail_blob=excluded.item_detail_blob",
+                     ((player, key, value) for key, value in rows.items()))
+    return bool(rows)
+
+
 def grant(conn, player, definitions):
     """The caller owns the SQLite transaction. The receipt and every grant commit together."""
     new_heads=grant_collection(conn,player,HEAD_VERSION,definitions.head_stickers)
@@ -240,20 +312,16 @@ def grant(conn, player, definitions):
     acquired=conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?, 'private_entitlements', ?)",
                           (player,VERSION))
     if not acquired.rowcount:
-        return bool(new_heads or wardrobe or new_phone or new_appearance or tree)
+        repaired = repair_inventory(conn, player, definitions)
+        return bool(new_heads or wardrobe or new_phone or new_appearance or tree or repaired)
     starter_key = "study-all-v1" if definitions.starter_teachable_actions else "study-manual-v1"
     conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,'private_entitlements',?)",(player,starter_key))
-    placed = {pb.FurnitureDetailsInfo.FromString(raw).furniture_item_id for raw, in conn.execute(
-        "SELECT furniture_detail_blob FROM furnitures WHERE player_id=?",(player,))}
-    placed.update(row[0] for row in conn.execute("SELECT item FROM realm_hand_furniture WHERE player=?",(player,)))
     existing = dict(conn.execute("SELECT item_id,item_detail_blob FROM items WHERE player_id=?",(player,)))
     changes = []
     for key,template in definitions.items.items():
-        if key in definitions.fashion:
-            continue  # The wardrobe has its own additive repair.
+        if key in definitions.fashion or key in definitions.furniture:
+            continue  # These collections have their own stock and ownership rules.
         prior = existing.get(key)
-        if key in placed:
-            continue
         if prior is None:
             changes.append((player,key,template))
             continue
@@ -289,21 +357,28 @@ def grant(conn, player, definitions):
             changes.append((player,condition,entry.SerializeToString()))
     conn.executemany("INSERT INTO achieve(player_id,achieve_id,achieve_blob) VALUES(?,?,?) "
                      "ON CONFLICT(player_id,achieve_id) DO UPDATE SET achieve_blob=excluded.achieve_blob",changes)
+    repair_inventory(conn, player, definitions)
     return True
 
 
 def migrate(conn, definitions):
-    players=conn.execute("""SELECT p.player_id FROM players p WHERE
-            NOT EXISTS (SELECT 1 FROM claimed_rewards c WHERE c.player_id=p.player_id AND c.system='private_entitlements' AND c.key=?)
-            OR NOT EXISTS (SELECT 1 FROM claimed_rewards c WHERE c.player_id=p.player_id AND c.system='private_entitlements' AND c.key=?)
-            OR NOT EXISTS (SELECT 1 FROM claimed_rewards c WHERE c.player_id=p.player_id AND c.system='private_entitlements' AND c.key=?)
-            OR NOT EXISTS (SELECT 1 FROM claimed_rewards c WHERE c.player_id=p.player_id AND c.system='private_entitlements' AND c.key=?)
-            OR NOT EXISTS (SELECT 1 FROM claimed_rewards c WHERE c.player_id=p.player_id AND c.system='private_entitlements' AND c.key=?)
-            OR NOT EXISTS (SELECT 1 FROM claimed_rewards c WHERE c.player_id=p.player_id AND c.system='private_entitlements' AND c.key=?)""",
-            (VERSION,HEAD_VERSION,PHONE_VERSION,APPEARANCE_VERSION,TREE_VERSION,WARDROBE_VERSION)).fetchall()
+    versions = (VERSION, HEAD_VERSION, PHONE_VERSION, APPEARANCE_VERSION, TREE_VERSION, WARDROBE_VERSION,
+                INVENTORY_VERSION, FURNITURE_VERSION)
+    marks = ",".join("?" for _ in versions)
+    players = conn.execute(f"""SELECT p.player_id FROM players AS p WHERE
+        (SELECT count(*) FROM claimed_rewards AS c WHERE c.player_id=p.player_id
+         AND c.system='private_entitlements' AND c.key IN ({marks})) < ?""", (*versions, len(versions))).fetchall()
     for player, in players:
         with conn:
             grant(conn,player,definitions)
+
+
+def publish_furniture_unlock(session):
+    if getattr(session, "furniture_unlock_pending", False):
+        from private_request import set_after_commit
+        session.send(MsgId.PlayerUnlockFunctionNotice, pb.PlayerUnlockFunctionNotice(
+            status=pb.StatusCode_OK, unlock_functions=[FURNITURE_UNLOCK]), 0)
+        set_after_commit(session, "furniture_unlock_pending", False)
 
 
 def notify(session):
@@ -317,6 +392,19 @@ def notify(session):
     session.send(MsgId.ChatUnLockExpressionNotice,emoji,0)
 
 
+def playable_characters():
+    return {key for key, row in res.index("Character", "character").items()
+            if row.get("item_i_d") == key and row.get("asset_full_name")
+            and row.get("spell_i_ds") and row.get("default_weapon_i_d")}
+
+
+def equipable_weapons():
+    items = res.index("Item", "item")
+    return {key for key, row in res.index("Weapon", "weapon").items()
+            if row.get("item_i_d") == key and row.get("asset_full_name") and key not in MISSING_TOOLS
+            and items.get(key, {}).get("new_bag_item_tag") == pb.EBagItemTag_Weapon}
+
+
 def grant_new_roster(player):
     """Grant a new private role its playable national roster and equipable weapon templates."""
     from utils import db
@@ -325,18 +413,9 @@ def grant_new_roster(player):
 
     owned_characters = {row[0] for row in db.conn.execute(
         "SELECT character_id FROM characters WHERE player_id=?", (player,))}
-    characters = []
-    for row in _rows("Character", "character"):
-        key = row["i_d"]
-        if (key not in owned_characters and row.get("asset_full_name") and row.get("spell_i_ds")
-                and row.get("default_weapon_i_d") and row.get("item_i_d") == key):
-            characters.append(db.add_character(player, key))
+    characters = [db.add_character(player, key) for key in sorted(playable_characters() - owned_characters)]
     upgrade_tools(player, characters)
-    items = res.index("Item", "item")
-    grant_weapon_templates(db.conn, player, {row["i_d"] for row in _rows("Weapon", "weapon")
-                           if row.get("item_i_d") == row["i_d"] and row.get("asset_full_name")
-                           and row["i_d"] not in MISSING_TOOLS
-                           and items.get(row["i_d"], {}).get("new_bag_item_tag") == pb.EBagItemTag_Weapon})
+    grant_weapon_templates(db.conn, player, equipable_weapons())
     config = res.index("GlobalConfig", "config", "key")
     for key in ("UnLockHomeSet1_Item", "UnLockHomeSet2_Item", "UnLockHomeSet3_Item"):
         template = int(config[key]["values"][0])

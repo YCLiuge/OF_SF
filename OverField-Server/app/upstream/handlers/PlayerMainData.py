@@ -6,7 +6,6 @@ from proto.net_pb2 import (
     PlayerMainDataRsp,
     Character,
     StatusCode,
-    PackNotice,
     SceneDataNotice,
     ChatMsgRecordInitNotice,
     ChangeChatChannelRsp,
@@ -19,60 +18,13 @@ from proto.net_pb2 import (
 )
 import utils.db as db
 from utils.res_loader import res
+from private_warehouse import inventory_notices
 from utils.pb_create import make_SceneDataNotice, make_ScenePlayer
 # Local-host branch: no cross-server forwarding.
 import server.notice_sync as notice_sync
 from server.scene_data import up_scene_action
 
 logger = logging.getLogger(__name__)
-
-
-def inventory_notices(player_id, *, occupied=None):
-    """Build the login packets in stored order, with one packet per first-seen bag tag."""
-    rows = db.db.execute(
-        "SELECT item_detail_blob FROM items WHERE player_id=? "
-        "UNION ALL SELECT item_detail_blob FROM items_s WHERE player_id=?",
-        (player_id, player_id),
-    )
-    notices = {}
-    treasures = []
-    last_tag = None
-    packet = PackNotice(status=StatusCode.StatusCode_OK)
-    for blob, in rows:
-        # Most consecutive stored items have the same tag. Decode directly into their packet.
-        detail = packet.items.add()
-        detail.ParseFromString(blob)
-        tag = detail.main_item.item_tag
-        if tag != last_tag:
-            if last_tag is not None:
-                target = notices.get(tag)
-                if target is None:
-                    target = PackNotice(status=StatusCode.StatusCode_OK)
-                target.items.append(detail)
-                del packet.items[-1]
-                packet = target
-                detail = packet.items[-1]
-            notices[tag] = packet
-            last_tag = tag
-        if detail.main_item.HasField("treasure"):
-            treasures.append(detail)
-
-    # Legacy repairs write items_s. Exhaust the read cursor before changing that table.
-    if treasures:
-        from private_treasure_dig import repair
-        for detail in treasures:
-            repair(player_id, detail)
-    if occupied:
-        from proto import net_pb2 as pb
-        from utils.pb_create import make_item
-        packet = notices.setdefault(pb.EBagItemTag_Furniture, PackNotice(status=StatusCode.StatusCode_OK))
-        missing = dict(occupied)
-        for detail in packet.items:
-            info = detail.main_item
-            info.base_item.num += missing.pop(info.item_id, 0)
-        for template, count in missing.items():
-            packet.items.add().CopyFrom(make_item(template, count, player_id))
-    return notices.values()
 
 
 @packet_handler(MsgId.PlayerMainDataReq)
@@ -130,6 +82,8 @@ class Handler(PacketHandler):
         from private_consumables import login as load_consumables
         load_consumables(session, rsp)
         characters = [Character.FromString(blob) for blob in db.get_characters(player_id)]
+        from private_character_appearance import repair_badges
+        repair_badges(player_id,characters)
         upgrade_tools(player_id, characters)
         from private_achievement_lists import fill_character_receipts
         fill_character_receipts(player_id, characters)
@@ -195,11 +149,13 @@ class Handler(PacketHandler):
 
         from private_bless_tree import login_notice as bless_tree_notice
         tree_progress = bless_tree_notice(player_id)
-        for packet in inventory_notices(player_id, occupied=reserved):
-            session.send(MsgId.PackNotice, packet, 0, inventory_snapshot=True)
-
+        # Pack initialization/reset precedes replaying warehouse balances and furniture.
+        # This also leaves the final inventory packets safe to replay after reconnection.
         from private_inventory import restore_pack
         restore_pack(session)
+        for packet in inventory_notices(player_id, occupied=reserved):
+            session.send(MsgId.PackNotice, packet, 0, inventory_snapshot=True)
+        set_after_commit(session, "warehouse_sync_phase", "awaiting_collection")
 
         from private_activity_rewards import login as activity_sign_in
         activity_sign_in(session)

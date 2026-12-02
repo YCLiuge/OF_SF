@@ -1,6 +1,6 @@
 """Run the private realm through real TCP frames, a persistent SQLite backend and issued realm tickets."""
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 import os
 from pathlib import Path
 import socket
@@ -14,6 +14,26 @@ from local_game_service import LocalGameService, MsgId, pb
 from local_game_wire import encode, receive, decode_snappy, MAX_BODY
 import struct
 from local_identity import LocalIdentity
+
+
+@contextmanager
+def temporary_realm():
+    directory = TemporaryDirectory()
+    try:
+        yield Path(directory.name)
+    finally:
+        # Windows can briefly retain the database file after the native workers exit.
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                directory.cleanup()
+                break
+            except PermissionError as error:
+                if (getattr(error, "winerror", None) != 32 or not error.filename
+                        or Path(error.filename).name not in {"game.sqlite", "game.sqlite-shm", "game.sqlite-wal"}
+                        or time.monotonic() >= deadline):
+                    raise
+                time.sleep(0.05)
 
 
 def login(port,ticket,*,resource_version="",sdk_uid=""):

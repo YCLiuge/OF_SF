@@ -11,6 +11,10 @@ def positive_item(blob):
         item=pb.ItemDetail.FromString(blob).main_item
     except DecodeError:
         return 0
+    return owned_template(item)
+
+
+def owned_template(item):
     group=item.WhichOneof("item")
     if not group or (group=="base_item" and item.base_item.num<=0):
         return 0
@@ -25,12 +29,13 @@ def remember_item(player, blob, *, connection=None):
                         (player,str(item)))
 
 
-def owned_ids(session,req,rsp):
+def owned_ids(session,req,rsp, *, warehouse=None):
     player=session.player_id
     known={int(k) for k, in db.conn.execute("SELECT key FROM claimed_rewards WHERE player_id=? AND system='got_ids'",
                                             (player,)) if str(k).isdecimal() and 0<int(k)<=0xffffffff}
     # Migrate positive current inventory and the roster even if they predate the history ledger.
-    actual={positive_item(b) for b in db.get_item_detail(player)}
+    actual=({positive_item(b) for b in db.get_item_detail(player)} if warehouse is None else
+            {owned_template(detail.main_item) for pack in warehouse for detail in pack.items})
     actual.update(pb.Character.FromString(b).character_id for b in db.get_characters(player))
     actual.discard(0)
     db.conn.executemany("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,'got_ids',?)",

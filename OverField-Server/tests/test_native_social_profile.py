@@ -5,7 +5,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from local_game_service import LocalGameService, pb
+from local_game_service import LocalGameService, MsgId, pb
+from local_game_wire import encode, receive
 from local_identity import LocalIdentity
 from private_social_profile import daily, now
 from test_game_realm import login, join
@@ -79,7 +80,20 @@ def run(root, resources):
             assert fields(a,peer,212,alias,tag).status == pb.StatusCode_FRIEND_INTIMACY_NOT_ENOUGH
             assert not info(a,peer).alias
             assert gift(a,peer,213,101).status == pb.StatusCode_BAD_REQ
-            assert gift(a,peer,214).intimacy == gift(a,peer,214).intimacy == 20
+            first_gift = pb.UseItemFriendIntimacyReq(friend_id=peer, item_id=1503)
+            a.sendall(encode(MsgId.UseItemFriendIntimacyReq,first_gift.SerializeToString(),214))
+            expected = [MsgId.UseItemFriendIntimacyRsp,MsgId.PackNotice,MsgId.IntimacyGiftDayCountNotice]
+            frames = []
+            while len(frames) < len(expected):
+                head, body = receive(a)
+                if head.msg_id in expected:
+                    frames.append((head.msg_id,body))
+            assert [msg_id for msg_id,_ in frames] == expected
+            receipt = pb.UseItemFriendIntimacyRsp.FromString(frames[0][1])
+            assert receipt.friend_id == peer and receipt.intimacy == 20
+            assert pb.PackNotice.FromString(frames[1][1]).items[0].main_item.base_item.num == 9
+            assert pb.IntimacyGiftDayCountNotice.FromString(frames[2][1]).count == 1
+            assert gift(a,peer,214) == receipt and remaining(owner) == 9
             for n in range(4):
                 assert gift(a,peer,215+n).intimacy == (n+2)*20
             assert fields(a,peer,220,alias,tag,background).status == pb.StatusCode_OK

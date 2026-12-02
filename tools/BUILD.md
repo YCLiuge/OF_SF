@@ -37,6 +37,10 @@ py -3 tools/package_server.py --base "OverField-OnlineServer-1.1.12-Linux-x86_64
   ```powershell
   py -3 tools/export_gacha_cards.py --help
   ```
+- **手机壳预览图**。从 11 月 7 日原版 PC 客户端渲染 18 款缺图手机壳。构建使用 UnityPy、NumPy 和 Pillow，两张原有缩略图继续由客户端提供。
+  ```powershell
+  py -3 tools/build_phone_case_previews.py "<原版客户端目录>" OverField-Server/resources/operator/phone-case-previews.bundle
+  ```
 - **奖励模板简中名称索引**：
   ```powershell
   py -3 tools/export_reward_names.py String_Simplified.json --items OverField-Server/resources/data/Item.json

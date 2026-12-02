@@ -6,6 +6,31 @@ from utils import db
 MAX_KEYS = 1024
 MAX_KEY_BYTES = 256
 MAX_VALUE_BYTES = 32768
+# Guide.bytes, November 7 PC release, AllGuideDatas.guide.datas[*].i_d.
+NATIVE_GUIDES = ("1001", "1002", "1003")
+
+
+def guide_ids(value):
+    return dict.fromkeys(str(int(x)) for x in value.split(",")
+                         if len(x) <= 10 and x.isascii() and x.isdecimal() and 0 < int(x) <= 2147483647)
+
+
+def _completed_guides(player, key, reader=None):
+    if key not in ("BeginnerGuideKey", "BlessingTreeTutotal"):
+        return False
+    conn = reader if reader is not None else db.conn
+    return bool(conn.execute("SELECT 1 FROM player_kv WHERE player_id=? AND ns='profile' AND k='guides_completed'",
+                             (player,)).fetchone())
+
+
+def _finished_value(*values):
+    done = {}
+    for value in values:
+        finished, _, pending = (value or "").partition(";")
+        done.update(guide_ids(finished))
+        done.update(guide_ids(pending))
+    done.update(dict.fromkeys(NATIVE_GUIDES))
+    return ",".join(done) + ";"
 
 
 def chapter_guide(player_id, value, reader):
@@ -26,9 +51,7 @@ def chapter_guide(player_id, value, reader):
     # Native BeginnerGuideKey is the completed ID list, a semicolon, then
     # the pending ID list. Chapter entry is authored as guide 1003.
     finished, _, pending = value.partition(";")
-    done, opened = (dict.fromkeys(str(int(x)) for x in part.split(",")
-                                  if len(x) <= 10 and x.isascii() and x.isdecimal() and 0 < int(x) <= 2147483647)
-                    for part in (finished, pending))
+    done, opened = guide_ids(finished), guide_ids(pending)
     done["1003"] = None
     opened.pop("1003", None)
     return ",".join(done) + ";" + ",".join(opened)
@@ -79,6 +102,8 @@ def get_value(player_id, key, reader=None):
                 value = None
         if not isinstance(value, str) or len(value.encode("utf-8")) > MAX_VALUE_BYTES:
             value = None
+    if _completed_guides(player_id, key, reader):
+        return "1" if key == "BlessingTreeTutotal" else _finished_value(value)
     if key == "BeginnerGuideKey":
         return chapter_guide(player_id, value or "", reader)
     return value if value is not None else ("1" if key == "BlessingTreeTutotal" else "")
@@ -87,6 +112,11 @@ def get_value(player_id, key, reader=None):
 def set_value(player_id, key, value):
     if len(key.encode("utf-8")) > MAX_KEY_BYTES or len(value.encode("utf-8")) > MAX_VALUE_BYTES:
         raise ValueError("Archive key or value too long")
+    # A still-open client can save its old prompt queue after redeeming full progress.
+    if _completed_guides(player_id, key):
+        value = "1" if key == "BlessingTreeTutotal" else _finished_value(get_value(player_id, key), value)
+        if len(value) > MAX_VALUE_BYTES:
+            raise ValueError("Archive value too long")
     changed = _execute(
         "UPDATE private_archive SET value = ? WHERE player_id = ? AND key = ?", (value, player_id, key)
     ).rowcount

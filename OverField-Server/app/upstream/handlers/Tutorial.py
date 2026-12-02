@@ -32,6 +32,17 @@ def record_star(session, phase):
     return pb.StatusCode_OK
 
 
+def completed_phases(pid):
+    seen = {int(key) for (key,) in db.conn.execute(
+        "SELECT k FROM player_kv WHERE player_id=? AND ns='tutorial' AND k!='ids' AND CAST(v AS INTEGER)>0",
+        (pid,)) if len(key) <= 10 and key.isascii() and key.isdecimal()}
+    row = db.conn.execute("SELECT v FROM player_kv WHERE player_id=? AND ns='tutorial' AND k='ids'",(pid,)).fetchone()
+    aggregate = row[0] if row else b""
+    text = aggregate.decode("ascii", errors="replace") if isinstance(aggregate,bytes) else str(aggregate)
+    ids = {int(k) for k in text.split(",") if len(k) <= 10 and k.isascii() and k.isdecimal()}
+    return seen | ids
+
+
 def record(session, req):
     phase = req.tutorial_id
     if phase in STAR_EVENTS:
@@ -39,14 +50,7 @@ def record(session, req):
     if phase not in EVENTS or (req.tutorial_name and req.tutorial_name != EVENTS[phase]):
         return pb.StatusCode_BAD_REQ
     pid = session.player_id
-    seen = {int(key) for (key,) in db.conn.execute(
-        "SELECT k FROM player_kv WHERE player_id=? AND ns='tutorial' AND k!='ids' AND CAST(v AS INTEGER)>0",
-        (pid,)) if key.isascii() and key.isdecimal()}
-    row = db.conn.execute("SELECT v FROM player_kv WHERE player_id=? AND ns='tutorial' AND k='ids'",(pid,)).fetchone()
-    aggregate = row[0] if row else b""
-    text = aggregate.decode("ascii", errors="replace") if isinstance(aggregate,bytes) else str(aggregate)
-    ids = {int(k) for k in text.split(",") if len(k) <= 10 and k.isascii() and k.isdecimal()}
-    seen.update(ids)
+    seen = completed_phases(pid)
     if phase in seen:
         return pb.StatusCode_OK
     if session.dungeon[0]:

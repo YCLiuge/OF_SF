@@ -18,9 +18,14 @@ def chat_text(value):
     return value.replace("<","＜").replace(">","＞")
 
 
-def message_text(value,guard=None):
+def message_text(value,guard=None,*,single_line=False):
     """Remove the zero-width caret placeholders left by the Unity input field."""
-    if not isinstance(value,str) or len(value)>180 or SECRET.search(value):
+    if not isinstance(value,str) or len(value)>(182 if single_line else 180) or SECRET.search(value):
+        return None
+    if single_line and ("\r" in value or "\n" in value):
+        # The PC text field can insert the submit newline at the current caret.
+        value=re.sub(r"\r\n|[\r\n]","",value,count=1)
+    if len(value)>180:
         return None
     visible=value.replace("\u200b","").replace("\ufeff","")
     if guard is not None and (not guard.allows(visible) or (value!=visible and not guard.allows(value))):

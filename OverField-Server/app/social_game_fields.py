@@ -36,7 +36,7 @@ class SocialGameFields:
             return True
         if isinstance(msg,pb.SendChatMsgReq):
             from private_chat_text import message_text
-            text=message_text(msg.text,guard)
+            text=message_text(msg.text,guard,single_line=True)
             if text is None:
                 return False
             clean(msg)

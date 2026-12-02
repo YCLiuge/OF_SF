@@ -1,6 +1,6 @@
 """Apply native appearance selections and validate owned equipment."""
 from network.msg_id import MsgId
-from private_appearance import owned
+from private_appearance import available_accessory, owned
 from utils.res_loader import res
 from private_equipment import load
 from proto import net_pb2 as pb
@@ -15,6 +15,17 @@ STARTER = {"umbrella_id":4050, "insect_net_instance_id":1004001, "logging_axe_in
 TOOLS = {"insect_net_instance_id":7, "logging_axe_instance_id":5, "water_bottle_instance_id":8,
          "mining_hammer_instance_id":6, "collection_gloves_instance_id":4, "fishing_rod_instance_id":18,
          "vehicle_instance_id":21, "shovel_instance_id":22}
+
+
+def repair_badges(player, characters):
+    for char in characters:
+        badge = char.character_appearance.badge
+        if badge and not available_accessory(badge,pb.EBagItemTag_Badge):
+            char.character_appearance.badge = 5000  # Original "empty" badge.
+            db.set_character(player,char.character_id,char.SerializeToString())
+    leader_badge, = db.get_players_info(player,"team_leader_badge")
+    if leader_badge and not available_accessory(leader_badge,pb.EBagItemTag_Badge):
+        db.set_players_info(player,"team_leader_badge",5000)
 
 
 def valid_tool(player,instance,kind):
@@ -55,14 +66,13 @@ def update(session,req,rsp):
         if not valid_tool(player,key,kind):
             return pb.StatusCode_BAD_REQ
     rsp.char_id=req.char_id
-    # The retail fashion panel sends only the selected slot. Complete snapshots
-    # (including an explicit empty appearance) remain valid for existing callers.
+    # The stock TeamEntity emits the fashion completion event once per nonzero
+    # response field. Return the authored slots and persist the merged wardrobe.
+    rsp.appearance.CopyFrom(value)
     if len(value.ListFields()) == 1:
-        rsp.appearance.CopyFrom(current)
-        rsp.appearance.MergeFrom(value)
-    else:
-        rsp.appearance.CopyFrom(value)
-    value = rsp.appearance
+        value = pb.CharacterAppearance()
+        value.CopyFrom(current)
+        value.MergeFrom(req.appearance)
     if value==current:
         return pb.StatusCode_OK
     db.conn.executemany("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,'appearance_starter',?)",

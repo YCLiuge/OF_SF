@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from local_game_service import LocalGameService, pb
 from local_identity import LocalIdentity
+from private_entitlements import FURNITURE_COPIES
 from test_game_realm import login, join_after_intro
 from test_observed_initialization import call
 
@@ -44,7 +45,7 @@ def run(root, resources):
             assert call(a,"GenericSceneB",generic_msg_id=987).status==pb.StatusCode_BAD_REQ
             assert call(a,"ChangeMusicalItem").status==pb.StatusCode_OK
             template=cfg["instruments"][0]
-            assert balance(pid,template)==1
+            assert balance(pid,template)==FURNITURE_COPIES
             assert call(a,"ChangeMusicalItem",musical_item_instance_id=template).musical_item_id==template
             assert call(a,"PlayMusicNote",music_note_id=cfg["notes"][0]).status==pb.StatusCode_OK
             assert call(a,"PlayMusicNote").status==pb.StatusCode_OK
@@ -52,7 +53,7 @@ def run(root, resources):
             assert call(a,"ChangeMusicalItem").status==pb.StatusCode_OK
             assert call(a,"PlayMusicNote",music_note_id=cfg["notes"][0]).status!=pb.StatusCode_OK
             place = call(a,"PlaceFurniture",furniture_item_id=template,furniture_id=12000,pos={"x":12})
-            assert place.status==pb.StatusCode_OK and place.furniture_details_info.pos.x==12 and balance(pid,template)==0
+            assert place.status==pb.StatusCode_OK and place.furniture_details_info.pos.x==12 and balance(pid,template)==FURNITURE_COPIES-1
             moved = call(a,"PlaceFurniture",furniture_item_id=template,furniture_id=12000,pos={"x":30})
             assert moved.status==pb.StatusCode_OK and moved.furniture_details_info.pos.x==30
             assert call(a,"GetGardenInfo").garden_info.furniture_num==1
@@ -60,7 +61,7 @@ def run(root, resources):
             assert call(b,"TakeOutFurniture",furniture_id=12000,is_put_in_package=True).status!=pb.StatusCode_OK
             assert call(b,"ChangeMusicalItem",source=1,musical_item_instance_id=12000).musical_item_id==template
             assert call(a,"TakeOutFurniture",furniture_id=12000,is_put_in_package=True).status==pb.StatusCode_OK
-            assert balance(pid,template)==1 and call(a,"GetGardenInfo").garden_info.furniture_num==0
+            assert balance(pid,template)==FURNITURE_COPIES and call(a,"GetGardenInfo").garden_info.furniture_num==0
             assert call(a,"TakeOutFurniture",furniture_id=12000,is_put_in_package=True).status!=pb.StatusCode_OK
             assert call(a,"SupplyBoxReward").status!=pb.StatusCode_OK
             with closing(sqlite3.connect(root/"game.sqlite")) as conn:
@@ -91,7 +92,7 @@ def run(root, resources):
         with a:
             from private_entitlements import FURNITURE_UNLOCK
             assert set(main.unlock_functions)=={915,*[row["i_d"] for row in unlocks if row["i_d"] != FURNITURE_UNLOCK]}
-            assert balance(pid,template)==1
+            assert balance(pid,template)==FURNITURE_COPIES
             single=call(a,"TreasureBoxPickup",box_type=1,box_index=box.index,pick_index=1)
             assert single.status==pb.StatusCode_OK and len(single.items)==1 and balance(pid,101)==initial+10
             rest=call(a,"TreasureBoxPickup",box_type=1,box_index=box.index,pick_index=-1)

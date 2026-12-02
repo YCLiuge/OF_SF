@@ -578,6 +578,12 @@
       "source": "TapTap PC 1.1.12",
       "detail": "Recruit names, editions and reduced character/poster previews; tools/export_gacha_cards.py"
     },
+    "resources/operator/phone-case-previews.bundle": {
+      "sha256": "9508ac9fbe1ff05185bc44112b7da48a2ef537a911033e6f62d6913e039bbe88",
+      "bytes": 321250,
+      "source": "TapTap PC 1.1.12 (2026-11-07-22-39-35)",
+      "detail": "18 case previews rendered from native Phone prefabs and materials; tools/build_phone_case_previews.py"
+    },
     "resources/data/NormalMonsterNodes.json": {
       "sha256": "b499db592de9823100d9a0d7955c6583eb7175bba9b1790241d7978ae78306c1",
       "bytes": 7694,

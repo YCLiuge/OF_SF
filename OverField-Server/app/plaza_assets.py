@@ -5,6 +5,8 @@ import struct
 import zlib
 
 from realm_plaza import KOI, koi_deadline, controlled_activities, photo_deadline, photo_editions
+import phone_case_assets
+from social_query import FRIEND_LIMIT
 
 STOCK_BUNDLE = "e49d461782ed9bf3309d2c35662e132a"
 NOVEMBER_BUNDLE = "4479579c8fb33fb720ec2dadebe34778"
@@ -65,14 +67,13 @@ GIFT_ICON_FIXES = {
     1503: ((_ITEM, _ITEM, _ITEM), (_ITEM + b"item_tangguo_01", _ITEM + b"item_tangguo_01", b"")),
 }
 
-# Both PC channels have twenty original phone models and two case thumbnails.
-# Keep each model and use the native phone menu icon for missing previews.
+# The two published sprites retain their original paths. The remaining cases
+# have previews rendered from the corresponding native mesh and base material.
 _CASES = b"Texture/Item/shoujike/"
-_PHONE_ICON = b"Texture/Icon/icon_shouji_01"
 PHONE_ICON_FIXES = {
-    7000 + index: ((_CASES + f"shoujike_{index}".encode(), _CASES + f"shoujike_{index}_128".encode(), _CASES),
-                   (_PHONE_ICON, _PHONE_ICON, _CASES))
-    for index in range(20) if index not in (6, 12)
+    key: ((_CASES + f"shoujike_{key-7000}".encode(), _CASES + f"shoujike_{key-7000}_128".encode(), _CASES),
+          (phone_case_assets.icon_path(key), phone_case_assets.icon_path(key), _CASES))
+    for key in phone_case_assets.CASE_IDS
 }
 _WALL = b"Texture/MobileWallpaper/"
 PHONE_ICON_FIXES[8203] = ((_WALL + b"icon_wallpaper_203", _WALL + b"wallpaper_poster_203", _WALL),
@@ -374,6 +375,13 @@ def updated_bundle(blob, config):
     if cursor != len(blob):
         raise ValueError("Invalid UnityFS data end")
     original = bytes(node)
+    # The same GlobalConfig row is present once in each digest-pinned PC bundle.
+    stock_row = b"\x08\x0b\x12\x13Player_Friend_Count\x1a\x03200"
+    field = node.index(stock_row) + len(stock_row) - 3
+    encoded_limit = str(FRIEND_LIMIT).encode("ascii")
+    if len(encoded_limit) != 3:
+        raise ValueError("Friend limit would change the serialized GlobalConfig row width")
+    node[field:field+3] = encoded_limit
     if digest in ABYSS_SHEETS:
         _open_rotating_abyss(node, *ABYSS_SHEETS[digest])
     if digest in ITEM_ICON_SHEETS:
@@ -404,6 +412,7 @@ def updated_bundle(blob, config):
 
 def build(manifest, blob, config, patch, prefix):
     bundle, unity_crc = updated_bundle(blob, config)
+    manifest, preview_name, previews = phone_case_assets.add_to_manifest(manifest, patch)
     digest = hashlib.md5(bundle).hexdigest()
     # The release client uses date-shaped package versions. Keep the native format.
     revision = hashlib.sha256(bundle)
@@ -425,4 +434,4 @@ def build(manifest, blob, config, patch, prefix):
     changed[p+34:p+42] = struct.pack("<I",zlib.crc32(bundle)).hex().encode()
     struct.pack_into("<Q",changed,p+42,len(bundle))
     return version, {name+".bytes":bytes(changed),name+".hash":hashlib.md5(changed).hexdigest().encode(),
-                     digest+".bundle":bundle}
+                     digest+".bundle":bundle, preview_name:previews}

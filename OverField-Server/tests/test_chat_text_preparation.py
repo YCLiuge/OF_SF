@@ -37,6 +37,22 @@ class ChatTextPreparation(unittest.TestCase):
         self.assertIsNone(self.prepare(pb.ChatChannel_System, text="test"))
         self.assertIsNone(chat.prepare_text(self.sender, b"\x80"))
 
+    def test_submit_at_caret(self):
+        from private_chat_text import message_text
+        from social_game_fields import SocialGameFields
+        gateway = SocialGameFields()
+        for submit in ("\r","\n","\r\n"):
+            for source in ("测"+submit+"试", "测\u200b"+submit+"试"):
+                request = pb.SendChatMsgReq(type=chat.NEAR,text=source)
+                self.assertIsNot(gateway.outgoing(request, lambda msg: msg.ClearField("text"),
+                                                  self.sender.chat_guard), False)
+                self.assertEqual(request.text, "测试")
+                self.assertEqual(self.prepare(text=source).text, "测试")
+        self.assertEqual(self.prepare(text="a"*90+"\r\n"+"b"*90).text, "a"*90+"b"*90)
+        for source in ("private-\ntest-ticket","登\t录","a"*90+"\n"+"b"*91):
+            self.assertIsNone(self.prepare(text=source).text)
+        self.assertIsNone(message_text("测\n试"))  # Captions use their existing validation.
+
     def test_append_rollback_and_publication(self):
         receiver = SimpleNamespace(send=Mock())
         cfg = {"Chat": {"chat": {"datas": [{"new_channel_type": chat.DM}]}}}

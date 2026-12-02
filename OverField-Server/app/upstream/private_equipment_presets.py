@@ -93,7 +93,7 @@ def remove_instances(character, keys):
                 part.poster_id = 0
 
 
-def sync_scene_equipment(session, *, characters=None, instances=()):
+def sync_scene_equipment(session, *, characters=None, instances=(), exclude_owner=False):
     """Refresh only equipped fields on visible team members affected by a committed mutation."""
     from utils.pb_create import fill_scene_equipment
     characters = characters or {}
@@ -120,7 +120,7 @@ def sync_scene_equipment(session, *, characters=None, instances=()):
         fill_scene_equipment(session.player_id, character, member)
         changed |= member.SerializeToString() != before
     if changed:
-        broadcast(session, pb.SceneActionType_UPDATE_EQUIP)
+        broadcast(session, pb.SceneActionType_UPDATE_EQUIP, exclude_owner=exclude_owner)
 
 
 def mutate(session, req, rsp, switch=False):
@@ -212,7 +212,9 @@ def mutate(session, req, rsp, switch=False):
     else:
         rsp.character.extend(changed_characters.values())
         rsp.items.extend(changed_items.values())
-    sync_scene_equipment(session, characters=changed_characters)
+    # The solicited response already updates the owner's character model and
+    # rendered team. Other players need the identified scene notification.
+    sync_scene_equipment(session, characters=changed_characters, exclude_owner=True)
     if acquired_kinds:
         from private_posters import record
         for kind in sorted(acquired_kinds):

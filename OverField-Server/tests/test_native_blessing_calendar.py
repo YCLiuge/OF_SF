@@ -211,6 +211,8 @@ def client_resource(client):
                        stock_bundle + ".bundle")
     with assets.open(base_bundle) as src:
         base=inspect_bundle(src.read())
+    assert base.count(b"Player_Friend_Count\x1a\x03500") == 1
+    assert base.count(b"Player_Friend_Apply_Count\x1a\x03200") == 1
     version=assets.select_plaza({"blessings":TREES["trees"]})
     assert version!=assets.patch
     name=next(f for f in assets.plaza_versions[version] if f.endswith(".bundle"))
