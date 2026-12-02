@@ -180,6 +180,8 @@ def run(root,resources):
         proxy=RemotePassword(local,Channels(),hport,gport)
         game=LocalGameService(local,front,resources,port=0)
         class Seat:
+            def requires_channel_verification(self):
+                return True
             def claim(self,sock):
                 assert self.grant is not None
                 grant=self.grant;self.grant=None
