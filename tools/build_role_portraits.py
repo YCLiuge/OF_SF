@@ -1,7 +1,9 @@
 """Pack the restored illustrations at the dimensions used by the retail PC character interface."""
 import argparse
+import hashlib
 from pathlib import Path
 import sys
+import zlib
 
 from PIL import Image
 import UnityPy
@@ -80,6 +82,8 @@ def verify(data, reference, art, card_alpha):
                     raise ValueError(f"Invalid full-figure compression: {path}")
             elif tex.image.convert("RGBA").tobytes() != expected_image.tobytes():
                 raise ValueError(f"Unexpected picture pixels or retail card alpha: {path}")
+    node, = package.file.files.values()
+    return zlib.crc32(node.reader.bytes)
 
 
 def build(template_bundle, art, output):
@@ -98,8 +102,9 @@ def build(template_bundle, art, output):
                        illustration(art, actor, slot, card_alpha))
 
     packed = make_bundle(native, PORTRAIT_BUNDLE.decode(), sprites(), bc3_templates={PREFIX + SLOTS["full"][0]})
-    verify(packed, source_trees, art, card_alpha)
+    crc = verify(packed, source_trees, art, card_alpha)
     output.write_bytes(packed)
+    print(f"Role portraits: {len(packed)} bytes, SHA256 {hashlib.sha256(packed).hexdigest()}, Unity CRC 0x{crc:08x}")
 
 
 if __name__ == "__main__":

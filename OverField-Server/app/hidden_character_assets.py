@@ -7,8 +7,8 @@ from pathlib import Path
 from hidden_characters import CONFIG_FIELDS, PORTRAITS, PORTRAIT_SLOTS, ROLES, artwork, overrides
 
 PORTRAIT_BUNDLE = b"of_role_portraits.bundle"
-PORTRAIT_SHA = "3da81284786d11f4fdef6cf55b215bafa8dd11f1b7de32b6af73ead1282b422c"
-PORTRAIT_CRC = 0xb0a7f3a1
+PORTRAIT_SHA = "1c7e1bcbee23c8ccaa5d692f105a396919ebbbbdc1d5ad2510e466259d862670"
+PORTRAIT_CRC = 0xb82a2212
 
 
 @lru_cache(maxsize=1)
