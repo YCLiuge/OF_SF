@@ -1,0 +1,64 @@
+[
+  {
+    "file": "卡立绘.png",
+    "url": "https://patchwiki.biligame.com/images/kfkjof/c/c7/aefuzyx0g21cq92x2l1krzdrf31jfj3.png",
+    "source": "https://wiki.biligame.com/kfkjof/%E6%96%87%E4%BB%B6:%E5%8D%A1%E7%AB%8B%E7%BB%98.png",
+    "width": 1536,
+    "height": 2048,
+    "size": 2704830,
+    "sha256": "9c181f5b5514c72c70bd5f44956d83852a2cd75e67edc7a7e32e3cb5e85ec44a"
+  },
+  {
+    "file": "威立绘.png",
+    "url": "https://patchwiki.biligame.com/images/kfkjof/9/94/4qsravoriw24euqfzesrxsins6l27u4.png",
+    "source": "https://wiki.biligame.com/kfkjof/%E6%96%87%E4%BB%B6:%E5%A8%81%E7%AB%8B%E7%BB%98.png",
+    "width": 1536,
+    "height": 2048,
+    "size": 1574774,
+    "sha256": "1d1f428bdc5bd2674c92707381d63aa20c6e2618a922b16bd9811cc7984e9148"
+  },
+  {
+    "file": "帕立绘.png",
+    "url": "https://patchwiki.biligame.com/images/kfkjof/7/77/1xa96rdrq4s9iqvez7o5o4y5dffo6qu.png",
+    "source": "https://wiki.biligame.com/kfkjof/%E6%96%87%E4%BB%B6:%E5%B8%95%E7%AB%8B%E7%BB%98.png",
+    "width": 2048,
+    "height": 2048,
+    "size": 1763274,
+    "sha256": "59c1c1678fbce0fb214744595e0a52e3f7f550300d3f6d7f3d649a3b878e7860"
+  },
+  {
+    "file": "琪立绘.png",
+    "url": "https://patchwiki.biligame.com/images/kfkjof/2/21/ayf5entcxi1pz6jfltqn55l1igrj105.png",
+    "source": "https://wiki.biligame.com/kfkjof/%E6%96%87%E4%BB%B6:%E7%90%AA%E7%AB%8B%E7%BB%98.png",
+    "width": 2048,
+    "height": 2048,
+    "size": 1056635,
+    "sha256": "0833edfb3a052922efed354336ed9e0caac4d95c673e422c3d23e0a8ff90da4f"
+  },
+  {
+    "file": "良立绘.png",
+    "url": "https://patchwiki.biligame.com/images/kfkjof/2/23/m3a18xbfypxrldcykaw5g7ka5qbx5bd.png",
+    "source": "https://wiki.biligame.com/kfkjof/%E6%96%87%E4%BB%B6:%E8%89%AF%E7%AB%8B%E7%BB%98.png",
+    "width": 2048,
+    "height": 2048,
+    "size": 1597038,
+    "sha256": "4b96fc19558162d6354d9b75ab54414ce6f9e5c6f5d244c579e203b93d560a8e"
+  },
+  {
+    "file": "芥立绘.png",
+    "url": "https://patchwiki.biligame.com/images/kfkjof/8/8c/fxelrp5wfz0d134stqop878nrclqkdj.png",
+    "source": "https://wiki.biligame.com/kfkjof/%E6%96%87%E4%BB%B6:%E8%8A%A5%E7%AB%8B%E7%BB%98.png",
+    "width": 1536,
+    "height": 2048,
+    "size": 2712912,
+    "sha256": "ccf74493664830669bb224b915fc07e5ebef09d1a79a65384f2fd91cd83169dc"
+  },
+  {
+    "file": "潘恩立绘.png",
+    "source": "Retail PC Texture/Bustshot/panen",
+    "bundle": "00fcf5fc86bf921d267ea121be2a2813",
+    "width": 4096,
+    "height": 4096,
+    "sha256": "c0575d87fdb734a9df24ad6f26820a6bdd0d1b3af3eaab72fff3f5ddf8400b7c"
+  }
+]

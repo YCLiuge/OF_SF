@@ -292,6 +292,7 @@ class Session:
         self.logout_requested=False
         self.running=True
         self.logged_in=self.remote=False
+        self.restored_roster = False
         self.last_activity_at=0
         self.responses=[]
         self.commit_callbacks=[]
@@ -335,6 +336,10 @@ class Session:
     def send(self,msg_id,message,packet_id,is_bin=False,*,inventory_snapshot=False,broadcast=None):
         if msg_id == MsgId.SceneDataNotice:
             self.world_view = None  # The client rebuilds its scene, including on same-room refresh.
+        if (not is_bin and not self.restored_roster and msg_id in
+                (MsgId.SceneDataNotice, MsgId.ServerSceneSyncDataNotice, MsgId.PlayerSceneSyncDataNotice)):
+            from private_roster_view import legacy_scene
+            message = legacy_scene(message, msg_id)
         if not is_bin and msg_id == MsgId.PackNotice and not inventory_snapshot:
             from private_channels import owned_pack
             message = owned_pack(self.player_id, message)
@@ -522,10 +527,18 @@ class _Connection(socketserver.BaseRequestHandler):
             if head.msg_id != MsgId.PlayerLoginReq:
                 close_reason = 'protocol'
                 return
-            resource_build = pb.PlayerLoginReq.FromString(body).resource_version
+            login_request = pb.PlayerLoginReq.FromString(body)
+            resource_build = login_request.resource_version
+            from client_build_catalog import source_edition
+            source_build = source_edition(resource_build)
+            from realm_steam_recruit import edition as steam_edition
+            session.steam_recruit = steam_edition(source_build, login_request.client_version)
+            from hidden_characters import supports_roster
+            session.restored_roster = supports_roster(resource_build)
+            session.recruit_resource_build = source_build
             # Release r9 omits this field. The retail model matches the server's
             # list against local card IDs, so an unversioned client can receive all editions.
-            session.expanded_recruit = resource_build not in ("2026-10-21-14-05-50", "2026-11-07-22-39-35")
+            session.expanded_recruit = source_build not in ("2026-10-21-14-05-50", "2026-11-07-22-39-35")
             with host.storage_lock:
                 info = db.get_players_info(session.player_id, "register_time,server_time_zone")
             login = pb.PlayerLoginRsp(status=pb.StatusCode_OK, server_time_ms=int(time.time()*1000),
@@ -989,6 +1002,8 @@ class LocalGameService:
                     if receipt.rowcount:
                         from private_entitlements import grant_new_roster
                         grant_new_roster(pid)
+                from private_entitlements import restore_unfinished_roster
+                restore_unfinished_roster(pid)
                 from save_import_service import seal_native_entry
                 seal_native_entry(db.conn,slot)
                 from save_import_fishing import apply_floor, sealed_floor
@@ -1497,13 +1512,23 @@ class LocalGameService:
         recipients=self.scene_members.get(key)
         if not recipients:
             return
-        data=(notice if wire_ready else realm_uids.outgoing(notice)).SerializeToString()
+        wire = notice if wire_ready else realm_uids.outgoing(notice)
+        data=wire.SerializeToString()
         broadcast=broadcast_frames(msg_id,data) if len(recipients)>=4 else None
-        if prepare_movement and exclude is None and broadcast is not None and not any(peer.responses for peer in recipients):
+        legacy = None
+        if any(not getattr(peer, "restored_roster", False) for peer in recipients):
+            from private_roster_view import legacy_scene
+            projected = legacy_scene(wire, msg_id)
+            if projected is not wire:
+                legacy = projected.SerializeToString()
+        if legacy is None and prepare_movement and exclude is None and broadcast is not None and not any(peer.responses for peer in recipients):
             return [(peer, broadcast(peer.sequence)) for peer in recipients if peer.running]
         for peer in recipients:
             if peer is not exclude and peer.running and (room_team is None or getattr(peer,"mp_room_team",0)==room_team):
-                peer.send(msg_id,data,0,is_bin=True,broadcast=broadcast)
+                if legacy is not None and not getattr(peer, "restored_roster", False):
+                    peer.send(msg_id,legacy,0,is_bin=True)
+                else:
+                    peer.send(msg_id,data,0,is_bin=True,broadcast=broadcast)
 
     def _drain_scene_events(self, *, prepare_movement=False):
         for sid,channels in scene_data._scene_action.items():

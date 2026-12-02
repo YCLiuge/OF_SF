@@ -120,7 +120,9 @@ def upgrade_tools(player, chars, new_items=None):
         return
     owned = {key:key for key,item in reserved.items() if item.HasField("weapon") and item.weapon.weapon_id==key}
     high_water = db.get_instance_id(player,no_change=True)-1
-    for blob in db.get_item_detail(player,table="items_s"):
+    from utils.inventory_index import page
+    _, candidates = page(db.conn, player, "weapon", tuple(sorted({key for _,_,key in missing})), 0, 0)
+    for blob, in candidates:
         item = pb.ItemDetail.FromString(blob).main_item
         if item.HasField("weapon") and item.weapon.weapon_id in starters.values():
             owned.setdefault(item.weapon.weapon_id,item.weapon.instance_id)
@@ -239,6 +241,9 @@ def gather(session, req, rsp):
     record_book(session, entries)
     from private_activity_fragments import gathered
     gathered(session, kind)
+    if 0 <= kind < 4:
+        from private_regular_activity import record as activity_record
+        activity_record(session, 61 + kind)
     if kind == 5 and info["new_weapon_type"] == 15:
         from private_bless_tasks import record
         record(session,76)

@@ -19,6 +19,8 @@ def setup():
     db.conn.execute("CREATE TABLE IF NOT EXISTS authority.private_event_config " + SCHEMA)
     import private_turntable
     private_turntable.setup()
+    import private_regular_activity
+    private_regular_activity.setup()
     import private_koi
     private_koi.setup()
     import private_sandbag
@@ -40,7 +42,7 @@ def raw_settings():
 
 
 @lru_cache(maxsize=4)
-def _overrides(raw, in_plaza):
+def _overrides(raw, in_plaza, permanent_day=None, preferred=(), arcade=0, steam=False):
     data = _decoded(raw)
     result = {row["id"]: row for row in data["events"]}
     if in_plaza:
@@ -48,13 +50,40 @@ def _overrides(raw, in_plaza):
         for aid in realm_plaza.controlled_activities(plaza["activities"]):
             result[aid] = {"enabled": aid in plaza["activities"], "opens_at": plaza["opens_at"],
                            "closes_at": plaza["closes_at"]}
+    if permanent_day is not None:
+        from realm_permanent_events import entrances, STEAM_SHARED, WINDOW
+        from realm_event_cycles import date, stock_activities
+        selected = tuple(data["plaza"]["activities"]) if in_plaza else ()
+        since = date(data["permanent_since"]) if data.get("permanent_since") else None
+        activities = res.index("Activity", "activity")
+        for aid, interval in entrances(permanent_day, selected + preferred, arcade).items():
+            if steam and aid not in STEAM_SHARED:
+                continue
+            previous = result.get(aid, {})
+            result[aid] = {**previous, "enabled": interval == WINDOW,
+                           "opens_at": interval[0], "closes_at": interval[1]}
+            base = activities.get(aid)
+            series = stock_activities().get(activity_family(base)) if base and since else None
+            if series and aid in series.rows and not any(previous.get(k) for k in ("opens_at","closes_at")):
+                cycle = series.cycle(since)
+                if cycle:
+                    result[aid]["_rotation"] = cycle
+                    result[aid]["_rotation_start"] = series.rows_for(cycle)[aid]["opening_time"]
     return result
 
 
-def settings(instant=None, *, raw=UNREAD_SETTINGS):
+def settings(instant=None, *, raw=UNREAD_SETTINGS, session=None):
     if raw is UNREAD_SETTINGS:
         raw = raw_settings()
-    return _overrides(raw, realm_plaza.active(_decoded(raw).get("plaza"), instant or shop.now()))
+    instant = instant or shop.now()
+    data = _decoded(raw)
+    in_plaza = realm_plaza.active(data.get("plaza"), instant)
+    if data.get("mode") == "permanent":
+        from realm_permanent_events import current_arcade, selected_events
+        arcade = data["plaza"]["arcade"] if in_plaza else current_arcade(instant)
+        return _overrides(raw, in_plaza, instant.astimezone(shop.CN).date(), selected_events(data, instant), arcade,
+                          bool(getattr(session,"steam_recruit",None)))
+    return _overrides(raw, in_plaza)
 
 
 def active_arcade():
@@ -71,7 +100,8 @@ def effective(activity, instant, overrides):
         if not override["enabled"]:
             return None
         if override["opens_at"] is not None or override["closes_at"] is not None:
-            return {**activity, **{column:override[field] for field, column in (
+            return {**activity, **{k:override[k] for k in ("_rotation","_rotation_start") if k in override},
+                    **{column:override[field] for field, column in (
                 ("opens_at", "opening_time"), ("closes_at", "closing_time")) if override[field] is not None}}
     group = activity_family(activity)
     if group is None or not all(activity.get(key) for key in ("opening_time", "closing_time")):
@@ -148,7 +178,8 @@ def _calendar(instant, overrides, returning):
     for activity in activities.values():
         aid = activity["i_d"]
         if (aid in (DAILY, NEWCOMER, WISH) or aid in SAKURA or activity.get("new_activity_type") in (1, 2, 3, 6, 12, 13)
-                or activity.get("new_activity_type") in (8,9,10,11) or activity_dialogue(activity) or (aid in overrides and aid in realm_plaza.PAGES)):
+                or activity.get("new_activity_type") in (8,9,10,11) or activity_dialogue(activity)
+                or (aid in overrides and (aid in realm_plaza.PAGES or activity.get("new_activity_type") == 4))):
             row = effective(activity, instant, overrides)
             if row is None:
                 continue
@@ -173,7 +204,7 @@ def refresh(session, force=False, *, raw=UNREAD_SETTINGS):
     import private_newcomer
     import private_referrals
     instant = shop.now()
-    overrides = settings(instant, raw=raw)
+    overrides = settings(instant, raw=raw, session=session)
     if (not force and getattr(session, "event_overrides", None) is overrides
             and getattr(session, "event_checked", instant) <= instant < getattr(session, "next_event_check", instant)):
         private_referrals.heartbeat(session,instant)
@@ -209,6 +240,9 @@ def refresh(session, force=False, *, raw=UNREAD_SETTINGS):
     private_referrals.refresh(session,rows.values(),instant)
     if DAILY in rows:
         _notice_daily(session, _day(instant), rows[DAILY])
+    import private_regular_activity
+    session.regular_event_rows = tuple(r for r in rows.values() if private_regular_activity.eligible(r))
+    private_regular_activity.send(session, session.regular_event_rows, instant)
     send(session, instant, rows.values())
     if NEWCOMER in rows:
         private_newcomer.update(session, instant, rows[NEWCOMER], force=True)
@@ -222,7 +256,8 @@ def claim(session, req, rsp):
         from private_battle_pass import wish_claim
         return wish_claim(session, req, rsp)
     if req.activity_id != DAILY:
-        return pb.StatusCode_FAIL
+        from private_regular_activity import claim as regular_claim
+        return regular_claim(session, req, rsp)
     instant = shop.now()
     activity = current(res.index("Activity", "activity")[DAILY], instant, settings(instant))
     if activity is None:

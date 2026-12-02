@@ -42,6 +42,9 @@ KOI = 260326180
 
 
 def koi_deadline(opens_at, closes_at):
+    from realm_permanent_events import WINDOW
+    if (opens_at, closes_at) == WINDOW:
+        return closes_at
     from realm_events import _catalog
     row = _catalog()[KOI]
     original = datetime.fromisoformat(row["settle_at"]) - datetime.fromisoformat(row["opens_at"])
@@ -49,6 +52,9 @@ def koi_deadline(opens_at, closes_at):
 
 
 def photo_deadline(aid, opens_at, closes_at):
+    from realm_permanent_events import WINDOW
+    if (opens_at, closes_at) == WINDOW:
+        return closes_at
     row = photo_editions()[aid]
     if row["submit_until"] == row["closes_at"]:
         return closes_at

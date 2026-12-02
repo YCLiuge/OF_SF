@@ -40,6 +40,8 @@ def manual_reward(row):
 
 
 def monster_defeated(session, monster_id):
+    from private_regular_activity import record
+    record(session, 1, param=monster_id)
     active = delegates().keys() & session.quests.keys()
     if not active:
         return

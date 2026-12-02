@@ -17,7 +17,9 @@ class Handler(PacketHandler):
             session.send(MsgId.UpdateTeamRsp, rsp, packet_id)
             return
         pid = session.player_id
-        if any(not db.get_characters(pid, cid) for cid in members):
+        from hidden_characters import REQUIRES_RESOURCES
+        if ((not session.restored_roster and REQUIRES_RESOURCES.intersection(members))
+                or any(not db.get_characters(pid, cid) for cid in members)):
             rsp.status = pb.StatusCode_CharNotExist
             session.send(MsgId.UpdateTeamRsp, rsp, packet_id)
             return

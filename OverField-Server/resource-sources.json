@@ -578,6 +578,12 @@
       "source": "TapTap PC 1.1.12",
       "detail": "Recruit names, editions and reduced character/poster previews; tools/export_gacha_cards.py"
     },
+    "resources/operator/role-portraits.bundle": {
+      "sha256": "148ecf973593fa0db0cbe1168bc7b9fecbef4bcc7bc05c9ff6bb11bdb11b65b5",
+      "bytes": 17208726,
+      "source": "Six character illustrations from BWIKI 开放空间 and the original Panen bustshot and sprite geometry from TapTap PC 1.1.12",
+      "detail": "tools/hidden-portrait-sources.json, tools/prepare_hidden_portraits.py and tools/build_role_portraits.py"
+    },
     "resources/operator/phone-case-previews.bundle": {
       "sha256": "9508ac9fbe1ff05185bc44112b7da48a2ef537a911033e6f62d6913e039bbe88",
       "bytes": 321250,

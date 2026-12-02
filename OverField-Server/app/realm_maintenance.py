@@ -401,7 +401,7 @@ class SelectedFeed:
             conn = http.client.HTTPConnection("127.0.0.1", self.remote.http_port, timeout=14)
             conn.sock = channel
             try:
-                conn.request("GET", "/private/plaza", headers={"Connection": "close"})
+                conn.request("GET", "/private/plaza", headers={"Connection": "close", "X-OF-Activity-Calendar": "2"})
                 response = conn.getresponse()
                 if response.status == 404:
                     return {}
@@ -481,7 +481,12 @@ def public_get(handler):
             handler.close_connection = True
             return True
         if route == "/private/plaza":
-            handler._reply(200, handler.server.maintenance.plaza()); return True
+            plan = handler.server.maintenance.plaza()
+            if "activity_mode" in plan and handler.headers.get("X-OF-Activity-Calendar") != "2":
+                # Previously shipped resource relays reject unknown plan fields.
+                from realm_permanent_events import legacy_plan
+                plan = legacy_plan(plan)
+            handler._reply(200, plan); return True
         if route=="/private/maintenance":
             handler._reply(200,handler.server.maintenance.feed());return True
         if route.startswith((notice_images.IMAGE_PATH,NATIVE_IMAGE_PATH)):

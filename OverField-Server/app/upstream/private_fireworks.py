@@ -20,7 +20,7 @@ def window(instant,raw):
     """Use the operator's active plaza schedule, then the original event/theme dates."""
     plaza=private_events._decoded(raw).get("plaza")
     plaza_active=realm_plaza.active(plaza,instant)
-    overrides=private_events._overrides(raw,plaza_active)
+    overrides=private_events.settings(instant, raw=raw)
     activities=res.index("Activity","activity")
     for aid in SAKURA:
         entry=private_events.current(activities[aid],instant,overrides)

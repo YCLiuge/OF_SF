@@ -75,7 +75,7 @@ def shop_season(shop_id, instant):
 
 
 def rotation_key(row):
-    return row["opening_time"].replace("-", "").replace(" ", "").replace(":", "") if row and row.get("_rotation") else ""
+    return row.get("_rotation_start",row["opening_time"]).replace("-", "").replace(" ", "").replace(":", "") if row and row.get("_rotation") else ""
 
 
 def season_key(row, template_id=None):

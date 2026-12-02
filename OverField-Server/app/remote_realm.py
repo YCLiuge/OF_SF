@@ -198,7 +198,14 @@ class RemotePlayer:
         history=self.recovery
         del body
         # Build the independent private login. Device, analytics and channel data stay on the client machine.
-        stream.sendall(encode(MsgId.PlayerLoginReq,b"",head.packet_id))
+        from hidden_characters import supports_roster
+        from client_build_catalog import BUILD, BILIBILI_EVENING, PRIVATE_RESOURCE_YEARS
+        forward = pb.PlayerLoginReq()
+        if supports_roster(request.resource_version) or request.resource_version in (*PRIVATE_RESOURCE_YEARS, BUILD, BILIBILI_EVENING):
+            forward.resource_version = request.resource_version
+        elif request.client_version in PRIVATE_RESOURCE_YEARS:
+            forward.resource_version = request.client_version
+        stream.sendall(encode(MsgId.PlayerLoginReq,forward.SerializeToString(),head.packet_id))
         h,b=receive(stream)
         if h.msg_id!=MsgId.PlayerLoginRsp or h.packet_id!=head.packet_id:
             raise ValueError("Unexpected private player login")

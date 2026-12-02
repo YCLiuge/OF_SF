@@ -5,11 +5,11 @@ import { renderGachaStudio } from './gacha.js';
 import { renderEventsStudio, renderWorldDirector, renderRealmSettings } from './editors.js';
 import { renderRewardsHub } from './mail_editor.js';
 import { renderNoticesHub, renderModerationHub } from './results.js';
+import { renderGranted, renderOperators } from './operators.js';
 
 const THEME_KEY = 'of_sf_admin_theme';
 const PALETTE_KEY = 'of_sf_admin_palette';
 const PERF_KEY = 'of_sf_admin_perf';
-const TOKEN_KEY = 'of_sf_admin_session_token';
 const el = id => document.getElementById(id);
 
 export const PALETTES = [
@@ -55,12 +55,30 @@ const WORKBENCHES = [
     items: [
       { id: 'rewards', title: '邮件与兑换码', keywords: '邮件 附件 投递 兑换码 礼包码 物品 图鉴 金币 星石 mail codes rewards', render: renderRewardsHub },
       { id: 'notices', title: '公告与版本分发', keywords: '公告 通知 附图 客户端 登陆器 更新包 版本 发布 撤回 notice release', render: renderNoticesHub },
+      { id: 'operators', title: '管理员权限', keywords: '区服 管理员 账号 权限 分级', render: renderOperators },
+      { id: 'granted', title: '我的管理权限', keywords: '已授权 可执行 操作', render: renderGranted },
       { id: 'settings', title: '区服参数与维护', keywords: '参数 规则 连接上限 家具 组队 钓鱼 掉率 停服 备份 还原 rules capacity stop backup', render: renderRealmSettings },
     ],
   },
 ];
 
 const FLAT_ITEMS = WORKBENCHES.flatMap(g => g.items);
+// Complete suites retain their specialised editors. Individually delegated
+// actions also work through the schema-driven form without unrelated grants.
+const PANEL_OPERATIONS = {
+  overview: ['realm.telemetry'],
+  gacha: ['gacha.catalog', 'gacha.get', 'gacha.set', 'gacha.enable'],
+  events: ['events.catalog', 'events.get', 'events.set'],
+  world: ['plaza.catalog', 'plaza.get', 'plaza.set', 'blessings.catalog', 'blessings.get', 'blessings.set', 'fireworks.get', 'fireworks.set'],
+  moderation: ['reports.list', 'reports.resolve', 'photos.list', 'photos.withdraw'],
+  players: ['accounts.list', 'accounts.find', 'accounts.detail', 'accounts.reset', 'accounts.profile.update', 'accounts.items.mutate', 'accounts.delete'],
+  rewards: ['mail.send', 'mail.list', 'codes.issue', 'codes.list', 'codes.withdraw', 'rewards.catalog', 'accounts.find'],
+};
+function visible(item) {
+  if (!state.identity) return false;
+  if (state.identity.role === 'root') return item.id !== 'granted';
+  return item.id === 'granted' || PANEL_OPERATIONS[item.id]?.every(op => op in state.operations);
+}
 
 let activeRoute = 'overview';
 let activeOpts = {};
@@ -141,12 +159,12 @@ function applyPerfMode(mode, announce = false) {
 
 try {
   applyTheme(localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light');
-  applyPalette(localStorage.getItem(PALETTE_KEY) || 'sakura', false);
+  applyPalette(localStorage.getItem(PALETTE_KEY) || 'mint', false);
   const savedPerf = localStorage.getItem(PERF_KEY);
   applyPerfMode(savedPerf ? savedPerf : (detectSoftwareRenderer() ? 'lite' : 'glass'), false);
 } catch {
   applyTheme('light');
-  applyPalette('sakura', false);
+  applyPalette('mint', false);
   applyPerfMode('lite', false);
 }
 buildAuthPaletteStrip();
@@ -168,12 +186,12 @@ el('palette-bar')?.addEventListener('click', e => {
   if (btn?.dataset.swatch) applyPalette(btn.dataset.swatch, true);
 });
 
-el('toggle-token')?.addEventListener('click', () => {
-  const input = el('token'), btn = el('toggle-token');
+el('toggle-password')?.addEventListener('click', () => {
+  const input = el('admin-password'), button = el('toggle-password');
   const show = input.type === 'password';
   input.type = show ? 'text' : 'password';
-  btn.textContent = show ? '隐藏' : '显示';
-  input.focus();
+  button.textContent = show ? '隐藏' : '显示';
+  button.setAttribute('aria-label', show ? '隐藏密码' : '显示密码');
 });
 
 /* ==========================================================================
@@ -208,7 +226,7 @@ function syncTopTelemetry(tel) {
 }
 
 async function refreshTelemetrySilent() {
-  if (!state.token) return;
+  if (!state.identity) return;
   try {
     if (state.operations['realm.telemetry']) {
       state.telemetry = await api('realm.telemetry');
@@ -228,7 +246,7 @@ function renderRail() {
   nav.replaceChildren();
   let matchCount = 0;
   for (const section of WORKBENCHES) {
-    const matched = section.items.filter(item =>
+    const matched = section.items.filter(visible).filter(item =>
       !term || `${item.title} ${section.group} ${item.keywords}`.toLowerCase().includes(term)
     );
     if (!matched.length) continue;
@@ -285,7 +303,8 @@ const ctx = {
 
 async function go(routeId, opts = {}, force = false) {
   if (!force && !confirmLeave()) return;
-  const target = FLAT_ITEMS.find(i => i.id === routeId) || FLAT_ITEMS[0];
+  const target = FLAT_ITEMS.find(i => i.id === routeId && visible(i));
+  if (!target) return;
   activeRoute = target.id;
   activeOpts = opts;
   setDirty(false);
@@ -294,7 +313,8 @@ async function go(routeId, opts = {}, force = false) {
   const workbench = el('workbench');
   const mount = h('div', 'wb-view');
   workbench.replaceChildren(mount);
-  await target.render(mount, ctx, opts);
+  try { await target.render(mount, ctx, opts); }
+  catch (error) { mount.replaceChildren(h('p', 'alert-banner danger', error.message)); }
 }
 
 /* ==========================================================================
@@ -305,7 +325,7 @@ let cmdFiltered = [];
 
 function buildCommandCatalog() {
   return [
-    ...FLAT_ITEMS.map(it => ({
+    ...FLAT_ITEMS.filter(visible).map(it => ({
       group: '导航至工作台',
       label: it.title,
       hint: '工作台',
@@ -347,7 +367,7 @@ function buildCommandCatalog() {
 function renderCmdList() {
   const listEl = el('cmd-list');
   const q = (el('cmd-input')?.value || '').trim().toLowerCase();
-  const all = buildCommandCatalog();
+  const all = buildCommandCatalog().filter(item => state.identity?.role === 'root' || item.group !== '高频运维动作');
   cmdFiltered = q
     ? all.filter(c => `${c.label} ${c.group} ${c.hint} ${c.keywords}`.toLowerCase().includes(q))
     : all;
@@ -470,68 +490,76 @@ document.addEventListener('keydown', e => {
   }
 });
 
-async function authenticate(candidate, remember) {
-  const epoch = ++state.session;
-  state.token = candidate;
-  notify('');
-  try {
-    const schema = await api('/admin/v1/schema', undefined, { method: 'GET' });
-    if (epoch !== state.session) return;
-    state.operations = schema.operations || {};
-    if (remember) { try { sessionStorage.setItem(TOKEN_KEY, candidate); } catch {} }
-    else { try { sessionStorage.removeItem(TOKEN_KEY); } catch {} }
-
-    el('token').value = '';
-    el('connect').hidden = true;
-    el('workspace').hidden = false;
-    el('logout').hidden = false;
-    el('global-refresh').hidden = false;
-    if (el('cmd-trigger')) el('cmd-trigger').hidden = false;
-
-    await go('overview', {}, true);
-  } catch (err) {
-    if (epoch === state.session) {
-      state.token = '';
-      try { sessionStorage.removeItem(TOKEN_KEY); } catch {}
-      notify(err.message);
-    }
-  }
+async function enter(identity) {
+  const epoch = state.session;
+  const schema = await api('/admin/v1/schema', undefined, { method: 'GET' });
+  if (epoch !== state.session) return;
+  state.identity = identity;
+  state.operations = schema.operations || {};
+  el('rail-meta').textContent = identity.username + ' · ' + (identity.role === 'root' ? '核心管理员' : '管理员');
+  el('connect').hidden = true;
+  for (const key of ['workspace', 'logout', 'global-refresh', 'cmd-trigger']) el(key).hidden = false;
+  await go(identity.role === 'root' ? 'overview' : 'granted', {}, true);
 }
 
-el('login')?.addEventListener('submit', async e => {
-  e.preventDefault();
-  await authenticate(el('token').value, !!el('remember-token')?.checked);
-});
-
-el('logout')?.addEventListener('click', () => {
-  if (!confirmLeave()) return;
+function leave(text = '') {
   closeCmdModal();
   ++state.session;
-  state.token = '';
+  state.identity = null;
   state.operations = {};
   state.telemetry = null;
   setDirty(false);
-  try { sessionStorage.removeItem(TOKEN_KEY); } catch {}
+  el('admin-password').value = '';
   el('filter').value = '';
-  el('token').value = '';
   el('workbench').replaceChildren();
   el('operations').replaceChildren();
-  el('workspace').hidden = true;
-  el('logout').hidden = true;
-  el('global-refresh').hidden = true;
-  el('live-pill').hidden = true;
-  if (el('cmd-trigger')) el('cmd-trigger').hidden = true;
+  for (const key of ['workspace', 'logout', 'global-refresh', 'live-pill', 'cmd-trigger']) el(key).hidden = true;
   el('connect').hidden = false;
-  el('top-crumb').textContent = '控制台鉴权';
+  el('top-crumb').textContent = '管理员登录';
+  el('login-status').textContent = text;
   notify('');
-  el('token').focus();
-});
+}
 
-try {
-  const saved = sessionStorage.getItem(TOKEN_KEY);
-  if (saved) {
-    if (el('remember-token')) el('remember-token').checked = true;
-    authenticate(saved, true);
-  }
-} catch {}
+const address = el('server-address');
+address.value = location.origin;
+el('login').addEventListener('submit', async event => {
+  event.preventDefault();
+  const submit = event.submitter || el('login').querySelector('[type=submit]');
+  submit.disabled = true;
+  try {
+    const raw = address.value.trim();
+    const url = new URL(raw.includes('://') ? raw : 'http://' + raw);
+    if (!['http:', 'https:'].includes(url.protocol) || !['127.0.0.1','localhost','[::1]'].includes(url.hostname) ||
+        url.username || url.password || url.search || url.hash || !['/', '/admin/'].includes(url.pathname)) {
+      throw Error('请输入本机管理地址，例如 http://127.0.0.1:18882。');
+    }
+    if (url.origin !== location.origin) {
+      // Open the selected server first, so credentials are entered on its own origin.
+      el('admin-password').value = '';
+      location.assign(url.origin + '/admin/');
+      return;
+    }
+    ++state.session;
+    el('login-status').textContent = '正在登录…';
+    const identity = await api('/admin/v1/auth/login', {
+      username: el('admin-username').value.trim(), password: el('admin-password').value,
+    }, { method: 'POST' });
+    el('admin-password').value = '';
+    await enter(identity);
+    el('login-status').textContent = '';
+  } catch (error) {
+    el('login-status').textContent = error.message;
+  } finally { submit.disabled = false; }
+});
+el('logout').addEventListener('click', async () => {
+  if (!confirmLeave()) return;
+  try { await api('/admin/v1/auth/logout', {}, { method: 'POST' }); leave(); }
+  catch (err) { if (state.identity) notify(err.message); }
+});
+document.addEventListener('manager-session-ended', () => leave('登录已过期或权限已变更，请重新登录。'));
+try { sessionStorage.removeItem('of_sf_admin_session_token'); } catch {}
+const initialSession = state.session;
+api('/admin/v1/auth/session', undefined, { method: 'GET' }).then(identity => {
+  if (initialSession === state.session) return enter(identity);
+}).catch(() => {});
 document.body.dataset.ready = '1';

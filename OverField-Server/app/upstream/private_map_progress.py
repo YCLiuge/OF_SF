@@ -52,14 +52,19 @@ def _mark(pid, scene, kind, point):
                            (pid,f"map_points:{scene}",f"{kind}:{point}", "1")).rowcount
 
 
-def _refresh_points(pid, scene, floor=0):
+def _refresh_points(pid, scene, floor=0, *, discovered_group=None):
     caps = catalog()[0][scene]
     rows = db.conn.execute("""SELECT CAST(k AS INTEGER),COUNT(*) FROM player_kv
                              WHERE player_id=? AND ns=? GROUP BY CAST(k AS INTEGER)""",
                            (pid, f"map_points:{scene}"))
-    distinct = sum(min(count, caps.get(group, 0)) for group, count in rows)
+    counts = dict(rows)
+    distinct = sum(min(count, caps.get(group, 0)) for group, count in counts.items())
     current = _get(pid,"ach",f"exp:{scene}")
-    total = min(sum(caps.values()), max(floor, current, distinct))
+    # An imported total can contain discoveries for which the old save has no
+    # marker IDs. Only a *new live* marker advances that total. Re-importing or
+    # indexing historical records supplies evidence for the existing floor.
+    gained = int(0 < counts.get(discovered_group, 0) <= caps.get(discovered_group, 0))
+    total = min(sum(caps.values()), max(floor, current + gained, distinct))
     if total != current:
         _put(pid,"ach",f"exp:{scene}",total)
     return total
@@ -150,7 +155,7 @@ def _record(session, scene, kind, point):
     if not _mark(pid,scene,kind,point):
         return
     before = _get(pid,"ach",f"exp:{scene}")
-    total = _refresh_points(pid, scene)
+    total = _refresh_points(pid, scene, discovered_group=kind)
     if total > before and (goals := _scene_goals(scene)):
         from private_dungeons import report
         capacity = sum(catalog()[0][scene].values())

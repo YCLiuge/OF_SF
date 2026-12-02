@@ -2,15 +2,18 @@
 from contextlib import contextmanager
 from hmac import compare_digest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.cookies import SimpleCookie, CookieError
 import json
 import os
 import re
 import socket
+import sqlite3
 import threading
 from urllib.parse import parse_qsl
 
 from config_revision import revision
 import realm_admin as admin
+from realm_admin_accounts import Operators, AccessError, SESSION_SECONDS
 
 PREFIX = "/admin/v1"
 OPERATIONS = PREFIX + "/operations/"
@@ -20,16 +23,16 @@ STATUS = {"config_changed": 412, "invalid_request": 400, "unknown_operation": 40
           "already_exists": 409, "state_busy": 409, "storage_error": 500}
 
 
-def configuration(game_ports, environ=os.environ):
-    raw = environ.get("OF_ADMIN_PORT")
-    if raw is None:
+def configuration(game_ports, environ=os.environ, *, owner_panel=False):
+    raw = environ.get("OF_ADMIN_PORT", "18882" if owner_panel else None)
+    if raw in (None, "0"):
         return None
     if not re.fullmatch(r"[0-9]{1,5}", raw) or not 1 <= int(raw) <= 65535 or int(raw) in game_ports:
-        raise ValueError("OF_ADMIN_PORT must be in 1..65535 and distinct from the profile and game ports.")
-    token = environ.get("OF_ADMIN_TOKEN", "")
-    if not re.fullmatch(r"[A-Za-z0-9._~-]{32,256}", token):
+        raise ValueError("Use OF_ADMIN_PORT=0 to disable the Manager, or select a separate port in 1..65535.")
+    token = environ.get("OF_ADMIN_TOKEN")
+    if token is not None and not re.fullmatch(r"[A-Za-z0-9._~-]{32,256}", token):
         raise ValueError("Set OF_ADMIN_TOKEN to a separate random 32..256 character URL-safe token.")
-    return int(raw), ("Bearer " + token).encode("ascii")
+    return int(raw), ("Bearer " + token).encode("ascii") if token else None
 
 
 def authorize_operation(name, spec, data):
@@ -46,7 +49,7 @@ def authorize_operation(name, spec, data):
             raise ValueError("Supply a local file path for publication.")
 
 
-def openapi():
+def openapi(allowed=None, *, core=True, cookie_name="of_admin_session"):
     obj = {"type": "object"}
     result = {"type": "object", "required": ["apiVersion", "ok", "result"],
               "properties": {"apiVersion": {"const": admin.VERSION}, "ok": {"const": True}, "result": obj}}
@@ -61,7 +64,29 @@ def openapi():
 
     paths = {PREFIX + "/openapi.json": {"get": {"operationId": "getOpenAPI", "responses": responses(obj)}},
              PREFIX + "/schema": {"get": {"operationId": "getAdminSchema", "responses": responses(result)}}}
+    auth_routes = [("/auth/login", "post", "login"), ("/auth/session", "get", "session"),
+                   ("/auth/logout", "post", "logout")]
+    if core:
+        auth_routes.extend([("/operators", "get", "listOperators"),
+                            ("/operators/permissions", "post", "setOperatorPermissions")])
+    for route, method, identifier in auth_routes:
+        entry = {"operationId": identifier, "responses": responses(result)}
+        if route == "/auth/login":
+            entry["security"] = []
+            body = {"type": "object", "required": ["username","password"],
+                    "properties": {"username":{"type":"string"}, "password":{"type":"string","format":"password","writeOnly":True}}}
+        elif route == "/operators/permissions":
+            body = {"type":"object", "required":["username","operations","revision"],
+                    "properties":{"username":{"type":"string"},
+                                  "operations":{"type":"array","items":{"type":"string"}}, "revision":{"type":"integer"}}}
+        else:
+            body = {"type":"object","maxProperties":0}
+        if method == "post":
+            entry["requestBody"] = {"required": True, "content": {"application/json":{"schema":body}}}
+        paths[PREFIX + route] = {method:entry}
     for name, spec in admin.OPERATIONS.items():
+        if allowed is not None and name not in allowed:
+            continue
         method = "get" if spec["readOnly"] else "post"
         operation = {"operationId": name, "summary": spec["description"], "responses": responses(result),
                      "x-realm-availability": spec["availability"]}
@@ -81,8 +106,9 @@ def openapi():
             operation["responses"]["412"] = operation["responses"]["default"]
         paths[OPERATIONS + name] = {method: operation}
     return {"openapi": "3.1.0", "info": {"title": "OF_SF operator API", "version": "1.0"},
-            "security": [{"ownerToken": []}], "components": {"securitySchemes": {
-                "ownerToken": {"type": "http", "scheme": "bearer"}}}, "paths": paths}
+            "security": [{"ownerToken": []}, {"operatorSession": []}], "components": {"securitySchemes": {
+                "ownerToken": {"type": "http", "scheme": "bearer"},
+                "operatorSession": {"type":"apiKey", "in":"cookie", "name":cookie_name}}}, "paths": paths}
 
 
 class AdminServer(ThreadingHTTPServer):
@@ -123,13 +149,94 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(status, {"apiVersion": admin.VERSION, "ok": False,
                             "error": {"code": code, "message": message}}, headers)
 
+    def read_body(self):
+        lengths = self.headers.get_all("Content-Length", [])
+        if self.headers.get_all("Transfer-Encoding") or len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
+            self.fail(400, "invalid_request", "Supply a fixed Content-Length.")
+            return None
+        if len(lengths[0]) > 8 or int(lengths[0]) > admin.MAX_REQUEST:
+            self.fail(413, "invalid_request", "Input exceeds 64 KiB.")
+            # A close with unread request bytes can discard the error body on Windows.
+            if len(lengths[0]) <= 8 and int(lengths[0]) <= 2 * admin.MAX_REQUEST:
+                self.rfile.read(int(lengths[0]))
+            return None
+        if self.headers.get_content_type() != "application/json":
+            self.fail(415, "invalid_request", "Use application/json.")
+            return None
+        size = int(lengths[0])
+        raw = self.rfile.read(size)
+        if len(raw) != size:
+            self.fail(400, "invalid_request", "Incomplete request body.")
+            return None
+        return raw
+
+    def cookie_token(self):
+        headers = self.headers.get_all("Cookie", [])
+        if len(headers) != 1:
+            return ""
+        cookie = SimpleCookie()
+        try:
+            cookie.load(headers[0])
+        except CookieError:
+            return ""
+        value = cookie.get(self.server.cookie_name)
+        return value.value if value else ""
+
+    def account_cookie(self, token, age):
+        return ("Set-Cookie", f"{self.server.cookie_name}={token}; Path={PREFIX}; HttpOnly; SameSite=Strict; Max-Age={age}")
+
+    def principal(self):
+        credentials = self.headers.get_all("Authorization", [])
+        if credentials:
+            if (len(credentials) == 1 and self.server.bearer
+                    and compare_digest(credentials[0].encode("latin-1"), self.server.bearer)):
+                return {"username": "root", "role": "root", "operations": sorted(admin.OPERATIONS), "expires_at": None}
+            return None
+        return self.server.operators.session(self.cookie_token())
+
+    def account_route(self, principal):
+        route = self.path[len(PREFIX):]
+        method = "GET" if route in ("/auth/session", "/operators") else "POST"
+        if self.command != method:
+            return self.fail(405, "invalid_method", "Use " + method + ".", [("Allow", method)])
+        if route.startswith("/operators") and principal["role"] != "root":
+            return self.fail(403, "forbidden", "Core administrator permission required.")
+        data = {}
+        if method == "POST":
+            raw = self.read_body()
+            if raw is None:
+                return
+            data = admin.decode_request(raw)
+            keys = {"/auth/login": {"username", "password"}, "/auth/logout": set(),
+                    "/operators/permissions": {"username", "operations", "revision"}}
+            if not isinstance(data, dict) or data.keys() != keys[route]:
+                return self.fail(400, "invalid_request", "Invalid account request fields.")
+        store = self.server.operators
+        headers = []
+        if route == "/auth/login":
+            token, result = store.login(data["username"], data["password"])
+            headers.append(self.account_cookie(token, SESSION_SECONDS))
+        elif route == "/auth/logout":
+            store.logout(self.cookie_token())
+            headers.append(self.account_cookie("", 0))
+            result = {"logged_out": True}
+        elif route == "/auth/session":
+            result = principal
+        elif route == "/operators":
+            result = store.list()
+        else:
+            if type(data["revision"]) is not int or data["revision"] < 1:
+                return self.fail(400, "invalid_request", "A positive operator revision is required.")
+            result = store.permissions(data["username"], data["operations"], data["revision"])
+        self.reply(200, {"apiVersion": admin.VERSION, "ok": True, "result": result}, headers)
+
     def dispatch(self):
         hosts = self.headers.get_all("Host", [])
         if len(hosts) != 1 or hosts[0].lower() not in self.server.hosts:
             return self.fail(400, "invalid_host", "Use the loopback administration address.")
         if self.path.startswith("/admin/") and not self.path.startswith(PREFIX):
-            from realm_admin_console import ASSETS
-            asset = ASSETS.get(self.path)
+            from realm_admin_console import asset_for
+            asset = asset_for(self.path)
             if asset is not None:
                 if self.command != "GET":
                     return self.fail(405, "invalid_method", "Use GET.", [("Allow","GET")])
@@ -144,21 +251,39 @@ class Handler(BaseHTTPRequestHandler):
                 self.end_headers()
                 self.wfile.write(raw)
                 return
-        credentials = self.headers.get_all("Authorization", [])
-        if len(credentials) != 1 or not compare_digest(credentials[0].encode("latin-1"), self.server.bearer):
-            return self.fail(401, "unauthorized", "Owner token required.",
-                             [("WWW-Authenticate", 'Bearer realm="OF_SF"')])
+        origins = self.headers.get_all("Origin", [])
+        if self.command == "POST" and origins and origins != ["http://" + hosts[0].lower()]:
+            return self.fail(403, "invalid_origin", "Use the same-origin local administration page.")
+        try:
+            principal = self.principal()
+            if principal is None and self.path != PREFIX + "/auth/login":
+                return self.fail(401, "unauthorized", "Administrator login required.",
+                                 [("WWW-Authenticate", 'Bearer realm="OF_SF"')])
+            if self.path in {PREFIX + p for p in ("/auth/login","/auth/logout","/auth/session","/operators","/operators/permissions")}:
+                return self.account_route(principal)
+        except AccessError as error:
+            return self.fail(error.status, error.code, str(error))
+        except FileNotFoundError:
+            return self.fail(404, "not_found", "Unknown administrator.")
+        except (ValueError, RecursionError):
+            return self.fail(400, "invalid_request", "Invalid administration request.")
+        except (OSError, sqlite3.Error):
+            return self.fail(500, "storage_error", "Administrator account storage unavailable.")
+        allowed = principal["operations"]
         if self.path in (PREFIX + "/schema", PREFIX + "/openapi.json"):
             if self.command != "GET":
                 return self.fail(405, "invalid_method", "Use GET.", [("Allow", "GET")])
             if self.path.endswith("/openapi.json"):
-                return self.reply(200, openapi())
-            return self.reply(200, admin.response_for(admin.schema))
+                return self.reply(200, openapi(allowed, core=principal["role"] == "root", cookie_name=self.server.cookie_name))
+            return self.reply(200, admin.response_for(lambda: {"operations": {k: admin.OPERATIONS[k] for k in allowed},
+                                                               "maxInputBytes": admin.MAX_REQUEST}))
         path, separator, query = self.path.partition("?")
         name = path.removeprefix(OPERATIONS)
         spec = admin.OPERATIONS.get(name) if path.startswith(OPERATIONS) else None
         if spec is None:
             return self.fail(404, "unknown_operation", "Unknown administration route.")
+        if name not in allowed:
+            return self.fail(403, "forbidden", "Missing permission for this operation.")
         expected = "GET" if spec["readOnly"] else "POST"
         if self.command != expected:
             return self.fail(405, "invalid_method", "Use " + expected + ".", [("Allow", expected)])
@@ -175,29 +300,22 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 return self.fail(400, "invalid_request", "Invalid query parameters.")
         if self.command == "POST":
-            if self.headers.get_all("Transfer-Encoding"):
-                return self.fail(400, "invalid_request", "Supply a fixed Content-Length.")
-            lengths = self.headers.get_all("Content-Length", [])
-            if len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0]):
-                return self.fail(400, "invalid_request", "Supply a fixed Content-Length.")
-            if len(lengths[0]) > 8 or int(lengths[0]) > admin.MAX_REQUEST:
-                self.fail(413, "invalid_request", "Input exceeds 64 KiB.")
-                # A close with unread request bytes can discard the error body on Windows.
-                # Drain only a bounded, declared payload after sending the response.
-                if len(lengths[0]) <= 8 and int(lengths[0]) <= 2 * admin.MAX_REQUEST:
-                    self.rfile.read(int(lengths[0]))
+            raw = self.read_body()
+            if raw is None:
                 return
-            if self.headers.get_content_type() != "application/json":
-                return self.fail(415, "invalid_request", "Use application/json.")
-            size = int(lengths[0])
-            raw = self.rfile.read(size)
-            if len(raw) != size:
-                return self.fail(400, "invalid_request", "Incomplete request body.")
         tags = self.headers.get_all("If-Match", [])
         if tags and (name not in WRITE_CONFIG or len(tags) != 1 or not re.fullmatch(r'"[a-f0-9]{64}"', tags[0])):
             return self.fail(400, "invalid_request", "Invalid configuration revision.")
+        if self.command == "POST":
+            try:
+                values = admin.decode_request(raw)
+            except (ValueError, RecursionError):
+                return self.fail(400, "invalid_request", "Invalid request document.")
+            if (principal["role"] != "root" and name in ("notice.publish","notice.edit")
+                    and isinstance(values, dict) and values.get("images")):
+                return self.fail(403, "forbidden", "Only core administrators can publish files from disk.")
         response = admin.response_for(lambda: admin.execute(
-            self.server.state, name, admin.decode_request(raw) if self.command == "POST" else values, self.server.request_stop,
+            self.server.state, name, values, self.server.request_stop,
             authorize=authorize_operation, expected=tags[0] if tags else None,
             live_capacity=self.server.live_capacity, live_game=self.server.live_game))
         headers = [("ETag", revision(response["result"]))] if response["ok"] and name in READ_CONFIG else []
@@ -218,6 +336,8 @@ def listener(configuration, state, request_stop, live_capacity=None, *, live_gam
         server.state = state
         server.request_stop = request_stop
         server.bearer = bearer
+        server.operators = Operators(state, admin.OPERATIONS)
+        server.cookie_name = "of_admin_" + str(server.server_port)
         server.hosts = {f"127.0.0.1:{server.server_port}", f"localhost:{server.server_port}"}
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1},
                                   name="realm-admin-http")

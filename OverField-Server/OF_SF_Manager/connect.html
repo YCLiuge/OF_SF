@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OF_SF_Manager · 连接区服</title>
+<style>
+  * {box-sizing:border-box}
+  body {margin:0; padding:24px; min-height:100vh; display:grid; place-items:center; background:#eaf2ee; color:#153b31; font:16px system-ui,"Microsoft YaHei",sans-serif}
+  form {width:min(440px,100%); background:white; border:1px solid #b5cfc2; border-radius:15px; padding:32px}
+  h1 {font-size:25px; margin:0 0 16px} p {line-height:1.65; color:#486555}
+  input,button {font:inherit; width:100%; padding:11px 14px; border-radius:8px}
+  input {border:1px solid #8da99c; margin:8px 0 18px} button {border:0; color:white; background:#126b57; cursor:pointer}
+</style>
+<form id="connect">
+  <h1>连接区服管理端</h1>
+  <p>当前地址未响应。请启动区服，或输入服务器窗口显示的本机管理地址。</p>
+  <label for="address">服务器地址</label>
+  <input id="address" type="text" required spellcheck="false">
+  <button type="submit">打开管理端</button>
+  <p id="status" role="status"></p>
+</form>
+<script>
+  const address = document.getElementById('address');
+  address.value = new URLSearchParams(location.search).get('server') || 'http://127.0.0.1:18882/admin/';
+  document.getElementById('connect').addEventListener('submit', event => {
+    event.preventDefault();
+    try {
+      const raw = address.value.trim();
+      const url = new URL(raw.includes('://') ? raw : 'http://' + raw);
+      if (!['http:', 'https:'].includes(url.protocol) || !['localhost','127.0.0.1','[::1]'].includes(url.hostname) ||
+          url.username || url.password || url.search || url.hash || !['/','/admin/'].includes(url.pathname)) throw Error();
+      location.assign(url.origin + '/admin/');
+    } catch { document.getElementById('status').textContent = '请输入有效的本机管理地址。'; }
+  });
+</script>
+</html>

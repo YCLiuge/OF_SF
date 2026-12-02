@@ -21,6 +21,7 @@ from test_realm_admin_http import ports, request
 
 profile, game, owner = ports()
 token = secrets.token_urlsafe(40)
+operator_password = secrets.token_urlsafe(24)
 env = {k: v for k, v in os.environ.items() if not k.startswith("OF_")}
 env.update(
     OF_ACCOUNT_REGISTRATION="open",
@@ -57,6 +58,9 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     edge = None
     try:
         until(lambda: request(owner, "GET", "/admin/v1/schema", token)[0] == 200)
+        subprocess.run([sys.executable, "-B", server / "of.py", "--state", base / "realm",
+                        "admin", "operators", "create", "qa-operator", "--password-stdin"],
+                       input=operator_password + "\n", text=True, capture_output=True, env=env, check=True)
         profile_dir = base / "edge"
         edge = subprocess.Popen(
             [
@@ -105,7 +109,11 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             return data["result"].get("value")
 
         until(lambda: js("document.body?.dataset.ready==='1'"))
-        js("document.getElementById('token').value=" + json.dumps(token) + ";document.getElementById('login').requestSubmit()")
+        until(lambda: js("document.querySelector('.manager-cover img').naturalWidth>0"))
+        assert js("document.getElementById('admin-password').type==='password' && document.getElementById('server-address').value===location.origin")
+        js("document.getElementById('admin-username').value='root';"
+           "document.getElementById('admin-password').value='OverField1314Nya';"
+           "document.getElementById('login').requestSubmit()")
         until(lambda: js("document.getElementById('live-pill-text').textContent.includes('运行中')"))
 
         # Quick filter -> Notices Hub -> Publish & Clear-Images toggle
@@ -145,6 +153,13 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         verify_directory(js, until)
         verify_record_workflows(js, until, get, post, base / "realm")
 
+        js("document.querySelector('[data-nav=operators]').click()")
+        until(lambda: js("!!document.querySelector('#workbench select')"))
+        js("var a=document.querySelector('#workbench select');a.value='qa-operator';a.dispatchEvent(new Event('change'))")
+        js("Array.from(document.querySelectorAll('.permissions-grid label')).find(n=>n.querySelector('strong').textContent==='events.get').querySelector('input').click()")
+        js("document.querySelector('#workbench button.solid-btn').click()")
+        until(lambda: js("document.getElementById('status').textContent.includes('权限已保存')"))
+
         # Mobile 390px zero horizontal overflow check
         command("Emulation.setDeviceMetricsOverride", dict(width=390, height=844, deviceScaleFactor=1, mobile=True))
         js("document.querySelector('[data-nav=\"rewards\"]').click()")
@@ -152,8 +167,15 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         assert js("document.documentElement.scrollWidth<=document.documentElement.clientWidth")
 
         js("document.getElementById('logout').click()")
-        assert js("document.getElementById('workspace').hidden && !document.getElementById('connect').hidden && document.getElementById('token').value===''")
-        print("PASS Edge consolidated console: telemetry cockpit, player directory + GM grants, gacha studio, events/plaza/blessings studios, mail/codes/catalog hub, inline moderation, mobile layout and logout.")
+        until(lambda: js("document.getElementById('workspace').hidden && !document.getElementById('connect').hidden && document.getElementById('admin-password').value===''"))
+        js("document.getElementById('admin-username').value='qa-operator';"
+           "document.getElementById('admin-password').value=" + json.dumps(operator_password)
+           + ";document.getElementById('login').requestSubmit()")
+        until(lambda: js("!!document.querySelector('.granted-operation form, form.granted-operation')"))
+        assert js("Array.from(document.querySelectorAll('[data-nav]'), x=>x.dataset.nav).join(',')==='granted'")
+        js("document.querySelector('form.granted-operation').requestSubmit()")
+        until(lambda: js("document.querySelector('form.granted-operation pre').textContent.includes('events')"))
+        print("PASS Edge manager: ten core workbenches, role-specific operations, real grant, login, logout and mobile layout.")
         command("Browser.close")
     finally:
         if edge is not None and edge.poll() is None:

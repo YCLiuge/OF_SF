@@ -14,6 +14,8 @@ import private_gacha_rewards as rewards
 import private_gameplay_transaction as gameplay
 from realm_gacha import FASHION, defaults, expanded_banner, upgrade
 import private_fashion_gacha as fashion
+from client_build_catalog import NOVEMBER_PATCH
+import realm_steam_recruit
 
 
 def setup():
@@ -33,14 +35,19 @@ def setup():
 
 
 def active():
-    row = db.conn.execute("SELECT settings FROM authority.private_gacha_config WHERE id=1").fetchone()
-    return _enabled_pools(row[0] if row else None)
+    row = db.conn.execute("""SELECT (SELECT settings FROM authority.private_gacha_config WHERE id=1),
+                                  (SELECT settings FROM authority.private_event_config WHERE id=1)""").fetchone()
+    from private_events import _decoded
+    return _enabled_pools(row[0], _decoded(row[1]).get("mode") == "permanent")
 
 
 @lru_cache(maxsize=1)
-def _enabled_pools(settings):
+def _enabled_pools(settings, permanent=False):
     # Cache only decoded configuration. Each request still reads the owner's current revision.
     config = json.loads(settings) if settings is not None else defaults()
+    if permanent and settings is not None:
+        configured = {p["id"]:p for p in config["pools"]}
+        return {p["id"]:configured.get(p["id"],p) for p in defaults()["pools"]}
     return {p["id"]: p for p in config["pools"] if p["enabled"]}
 
 
@@ -67,11 +74,12 @@ def pool_stats(pid, keys):
 
 def info(pid, pool, stats=None):
     key = pool["id"]
+    ledger = pool.get("ledger_id", key)
     if stats is None:
-        stats = pool_stats(pid, (key,))
-    count, picked, misses = stats[key]
+        stats = pool_stats(pid, (ledger,))
+    count, picked, misses = stats[ledger]
     if key==FASHION:
-        return fashion.info(pid,count)
+        return fashion.info(pid,count, pool.get("reward_groups"))
     if misses is None:
         misses = recent_misses(pid, pool["pity"] - 1, 4) if key == 2000 else 0
     return pb.GachaInfo(gacha_id=key, gacha_times=count, has_full_pick=bool(picked),
@@ -107,7 +115,9 @@ def choice_info(pid, pools, stats=None, banner=CHOICE):
 
 
 def choose(session, req, rsp):
-    pools = active()
+    if getattr(session, "steam_recruit", None):
+        return pb.StatusCode_BAD_REQ  # The Steam editions have no self-select banner.
+    pools = listed_pools(session)
     if req.gacha_id not in CHOICE_BANNERS or req.choose_gacha_pool not in choices(pools, req.gacha_id):
         return pb.StatusCode_BAD_REQ
     if req.gacha_id == CHOICE:
@@ -120,13 +130,25 @@ def choose(session, req, rsp):
     return pb.StatusCode_OK
 
 
-def list_pools(session, req, rsp):
+def listed_pools(session):
     pools = active()
+    steam = getattr(session, "steam_recruit", None)
+    if steam:
+        return realm_steam_recruit.pools(steam, pools)
     if not getattr(session, "expanded_recruit", True):
-        pools = {key: pool for key, pool in pools.items() if not expanded_banner(key)}
+        return {key: pool for key, pool in pools.items() if not expanded_banner(key)}
+    if getattr(session, "recruit_resource_build", "") == NOVEMBER_PATCH:
+        # This edition added the sixteen 903xxx faces. Poster and 905xxx faces arrived that evening.
+        return {key: pool for key, pool in pools.items() if not expanded_banner(key) or 903000 <= key <= 903023}
+    return pools
+
+
+def list_pools(session, req, rsp):
+    pools = listed_pools(session)
     if pools:
-        banners = [key for key in CHOICE_BANNERS if choices(pools, key)]
-        stats = pool_stats(session.player_id, (*pools, *banners))
+        banners = [] if getattr(session, "steam_recruit", None) else [key for key in CHOICE_BANNERS if choices(pools, key)]
+        ledgers = [p.get("ledger_id", wire) for wire, p in pools.items()]
+        stats = pool_stats(session.player_id, (*ledgers, *banners))
         for pool in pools.values():
             rsp.gachas.add().CopyFrom(info(session.player_id, pool, stats))
         for key in banners:
@@ -148,7 +170,7 @@ def outcome(pool, misses, guarantee_group, randbelow=secrets.randbelow):
                 break
         else:
             raise ValueError("Invalid recruit group weights")
-    members = res.index("Gacha", "reward_pool")[group]["items"]
+    members = (pool.get("reward_groups") or res.index("Gacha", "reward_pool"))[group]["items"]
     item = members[randbelow(len(members))]["item_i_d"]
     return item, 0 if group == guarantee_group else misses + 1
 
@@ -171,7 +193,7 @@ def recent_misses(pid, limit, quality):
 
 
 def pity_misses(pid, pool):
-    key = pool["id"]
+    key = pool.get("ledger_id", pool["id"])
     if key != 2000:
         return db.get_gacha_guarantee(pid, key)
     row = db.conn.execute("SELECT guarantee FROM gacha_guarantee WHERE player_id=? AND gacha_id=2000", (pid,)).fetchone()
@@ -280,7 +302,9 @@ def draw(session, req, rsp, packet_id):
             return pb.StatusCode_OK
     status = gameplay.run(session, req, rsp, tutorial.draw if lesson else regular_draw)
     if status == pb.StatusCode_OK:
-        rewards.learn_total(db.conn, session.player_id, rsp.info.gacha_id, rsp.info.gacha_times)
+        if rsp.info.gacha_times >= rewards.MIN_CACHED_DRAWS:
+            pool = listed_pools(session).get(rsp.info.gacha_id, {})
+            rewards.learn_total(db.conn, session.player_id, pool.get("ledger_id", rsp.info.gacha_id), rsp.info.gacha_times)
         if packet_id:
             rsp.status = status
             cache_after_commit(session, "gacha_receipts", request, (lesson, rsp.SerializeToString()))
@@ -288,6 +312,10 @@ def draw(session, req, rsp, packet_id):
 
 
 def banner_id(session, wire_id):
+    if getattr(session, "steam_recruit", None):
+        base, featured, _ = realm_steam_recruit.catalog()
+        native = base if session.steam_recruit == realm_steam_recruit.BASE else base.union(featured)
+        return wire_id if wire_id in native else None
     catalog = res.index("Gacha", "info")
     if wire_id in catalog:
         if expanded_banner(wire_id):
@@ -303,7 +331,7 @@ def banner_id(session, wire_id):
 
 def regular_draw(session, req, rsp, pending):
     key_id = banner_id(session, req.gacha_id)
-    pools = active()
+    pools = listed_pools(session)
     pool_id = selected(session.player_id, pools, key_id) if key_id in CHOICE_BANNERS else key_id
     pool = pools.get(pool_id)
     if pool is None or session.dungeon[0]:
@@ -311,21 +339,22 @@ def regular_draw(session, req, rsp, pending):
     pid = session.player_id
     if pool_id==FASHION:
         return fashion.draw(session,req,rsp,pending,pool)
-    config = res.index("Gacha", "info")[key_id]
+    config = res.index("Gacha", "info")[pool.get("native_id", key_id)]
     key = "1" if req.is_single else "2"
     count = config.get("method" + key + "_count", 0)
     if count not in (1, 10):
         return pb.StatusCode_BAD_REQ
     ticket_id, price = config["consume_item" + key + "_i_d"], config["consume_item" + key + "_num"]
-    if config.get("max_times") and rewards.total(db.conn, pid, key_id) + count > config["max_times"]:
+    ledger = pool.get("ledger_id", key_id)
+    if config.get("max_times") and rewards.total(db.conn, pid, ledger) + count > config["max_times"]:
         return pb.StatusCode_BAD_REQ
     pending.balances.change(ticket_id, -price)
     misses = pity_misses(pid, pool)
-    reward_config = res.index("Gacha", "info")[pool_id]
+    reward_config = res.index("Gacha", "info")[pool.get("native_id", pool_id)]
     sr_limit = pool.get("sr_pity", 10) if pool_id == 2000 else 0
     since_sr = recent_misses(pid, sr_limit - 1, 3) if sr_limit else 0
     for _ in range(count):
-        item, misses = outcome(pool, misses, reward_config["big_guarantee_pool_i_d"])
+        item, misses = outcome(pool, misses, pool.get("guarantee_group", reward_config["big_guarantee_pool_i_d"]))
         if sr_limit:
             if not explorer_at_least(item, 3) and since_sr + 1 >= sr_limit:
                 # Preserve an SSR explorer rolled by the base pool or hard pity on this exact pull.
@@ -333,8 +362,8 @@ def regular_draw(session, req, rsp, pending):
             since_sr = 0 if explorer_at_least(item, 3) else since_sr + 1
         delta = rsp.items.add()
         award(pid, item, delta, pending.pack, balances=pending.balances, recruit=True)
-        rewards.record(db, pid, key_id, delta)
-    db.set_gacha_guarantee(pid, pool_id, misses)
+        rewards.record(db, pid, ledger, delta)
+    db.set_gacha_guarantee(pid, pool.get("ledger_id", pool_id), misses)
     rsp.info.CopyFrom(choice_info(pid, pools, banner=key_id) if key_id in CHOICE_BANNERS else info(pid, pool))
     return pb.StatusCode_OK
 
@@ -345,10 +374,11 @@ def history(session, req, rsp):
         return pb.StatusCode_BAD_REQ
     rsp.gacha_id, rsp.page = req.gacha_id, req.page
     pid = session.player_id
-    rsp.total_page = (rewards.total(db.conn, pid, key_id) + 4) // 5
+    ledger = realm_steam_recruit.ledger(key_id) if getattr(session, "steam_recruit", None) else key_id
+    rsp.total_page = (rewards.total(db.conn, pid, ledger) + 4) // 5
     for item, when in db.conn.execute("""SELECT item_id,gacha_time FROM gacha_record
             WHERE player_id=? AND gacha_id=? ORDER BY id DESC LIMIT 5 OFFSET ?""",
-            (pid, key_id, (req.page - 1) * 5)):
+            (pid, ledger, (req.page - 1) * 5)):
         rsp.records.add(gacha_id=req.gacha_id, item_id=item, gacha_time=when)
     return pb.StatusCode_OK
 
@@ -358,11 +388,11 @@ def pick(session, req, rsp):
 
 
 def grant_pick(session, req, rsp, pending):
-    pool = active().get(req.gacha_id)
+    pool = listed_pools(session).get(req.gacha_id)
     if not pool:
         return pb.StatusCode_BAD_REQ
-    config = res.index("Gacha", "info")[req.gacha_id]
-    options = res.index("Gacha", "reward_pool").get(config.get("optional_pool_i_d"), {})
+    config = res.index("Gacha", "info")[pool.get("native_id", req.gacha_id)]
+    options = (pool.get("reward_groups") or res.index("Gacha", "reward_pool")).get(config.get("optional_pool_i_d"), {})
     if req.item_id not in {r["item_i_d"] for r in options.get("items", [])}:
         return pb.StatusCode_BAD_REQ
     pid = session.player_id
@@ -372,7 +402,7 @@ def grant_pick(session, req, rsp, pending):
     if current.gacha_times < config["optional_num"]:
         return pb.StatusCode_BAD_REQ
     award(pid, req.item_id, rsp.item.add(), pending.pack, balances=pending.balances)
-    db.conn.execute("INSERT INTO private_gacha_picks VALUES(?,?,?)", (pid, req.gacha_id, req.item_id))
+    db.conn.execute("INSERT INTO private_gacha_picks VALUES(?,?,?)", (pid, pool.get("ledger_id", req.gacha_id), req.item_id))
     return pb.StatusCode_OK
 
 

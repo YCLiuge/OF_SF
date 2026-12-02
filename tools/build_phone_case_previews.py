@@ -4,16 +4,15 @@ This offline build tool requires UnityPy, Pillow and NumPy. The game service
 serves the finished sprite bundle without any of these build dependencies.
 """
 import argparse
-from copy import copy, deepcopy
 import hashlib
 from pathlib import Path
-import struct
 
 import numpy as np
 from PIL import Image
 import UnityPy
 from UnityPy.helpers.MeshHelper import MeshHandler
 
+from build_native_sprites import make_bundle
 from check_axe_assets import Assets, HASH, PREFIX, bundle_table
 from client_build_catalog import BUILD, TAPTAP_RESOURCES
 from phone_case_assets import BUNDLE_SHA
@@ -77,50 +76,6 @@ def render(mesh, texture):
     return Image.fromarray(pixels)
 
 
-def make_bundle(stock_icons, images):
-    env = UnityPy.load(stock_icons)
-    archive = env.file
-    serial, = env.assets
-    objects = list(serial.objects.values())
-    index, = [o for o in objects if o.type.name == "AssetBundle"]
-    original = {o.type.name:o for o in objects if o.type.name in ("Sprite","Texture2D") and o.read().m_Name == "shoujike_6"}
-    templates = {kind: obj.read_typetree() for kind,obj in original.items()}
-    header = index.read_typetree()
-    header.update(m_Name=NAME, m_AssetBundleName=NAME, m_PreloadTable=[], m_Container=[])
-    serial.objects.clear()
-    serial.objects[index.path_id] = index
-    for item, image in images.items():
-        name = str(item)
-        path = f"assets/development/arts/ui/atlas/cn/resbundle/texture/case/{name}.png"
-        first = len(header["m_PreloadTable"])
-        texture_id = item * 2
-        for kind, ident in (("Texture2D", texture_id), ("Sprite", texture_id+1)):
-            obj = copy(original[kind])
-            obj.path_id = ident
-            tree = deepcopy(templates[kind])
-            tree["m_Name"] = name
-            guid = struct.unpack("<4I",hashlib.md5(path.encode()).digest())
-            if kind == "Texture2D":
-                rgba = image.transpose(Image.Transpose.FLIP_TOP_BOTTOM).tobytes()
-                tree.update(m_TextureFormat=4, m_MipCount=1, m_CompleteImageSize=len(rgba))
-                tree["image data"] = rgba
-                tree["m_StreamData"] = {"offset":0,"size":0,"path":""}
-                if "m_OriginalAssetGuid" in tree:
-                    tree["m_OriginalAssetGuid"] = dict(zip(tree["m_OriginalAssetGuid"],guid))
-            else:
-                tree["m_RD"]["texture"]["m_PathID"] = texture_id
-                tree["m_RenderDataKey"] = (dict(zip(tree["m_RenderDataKey"][0],guid)),21300000)
-            obj.save_typetree(tree)
-            serial.objects[ident] = obj
-            pointer = {"m_FileID":0,"m_PathID":ident}
-            header["m_PreloadTable"].append(pointer)
-            header["m_Container"].append((path, {"preloadIndex":first,"preloadSize":2,"asset":pointer}))
-    index.save_typetree(header)
-    # The new bundle has inline textures and its own archive identifier, so both
-    # original sprites may remain loaded beside the new previews.
-    archive.files = {"CAB-" + hashlib.md5(NAME.encode()).hexdigest(): serial}
-    return archive.save(packer="lz4")
-
 
 def build(client, output):
     mount = Assets(client)
@@ -144,7 +99,9 @@ def build(client, output):
         (mesh,texture), = case_mesh(prefabs[name.lower()].read())
         images[7000+idx] = render(mesh,texture)
     with mount.open_stock(icons.digest+".bundle") as stream:
-        bundle = make_bundle(stream.read(), images)
+        sprites = ((i, f"assets/development/arts/ui/atlas/cn/resbundle/texture/case/{i}.png", "shoujike_6", image)
+                   for i, image in images.items())
+        bundle = make_bundle(stream.read(), NAME, sprites)
     if hashlib.sha256(bundle).hexdigest() != BUNDLE_SHA:
         raise ValueError("Phone previews differ from the verified build")
     output.parent.mkdir(parents=True, exist_ok=True)

@@ -87,8 +87,13 @@ def apply(stock_manifest, version, files, open_stock, prefix):
             added[hashlib.md5(changed).hexdigest() + ".bundle"] = changed
     except (OSError, ValueError):
         return version, files
-    seconds = int(hashlib.sha256(manifest).hexdigest()[:9], 16)
-    stamp = (datetime(2100, 1, 1) + timedelta(seconds=seconds)).strftime("%Y-%m-%d-%H-%M-%S")
+    from hidden_characters import package_version, supports_roster
+    digest = hashlib.sha256(manifest).hexdigest()
+    if supports_roster(version):
+        from client_build_catalog import source_edition
+        stamp = package_version(digest, source_edition(version))
+    else:
+        stamp = (datetime(2100, 1, 1) + timedelta(seconds=int(digest[:9], 16))).strftime("%Y-%m-%d-%H-%M-%S")
     manifest = manifest.replace(version.encode("ascii"), stamp.encode("ascii"))
     name = prefix + "_" + stamp
     served = {k: v for k, v in files.items() if k not in (previous + ".bytes", previous + ".hash")}

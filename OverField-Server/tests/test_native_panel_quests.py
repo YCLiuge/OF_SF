@@ -24,7 +24,8 @@ def run(root, resources):
     identity = LocalIdentity(root / "identity.sqlite3")
     profiles = [identity.create_profile(name) for name in ("委托甲", "委托乙")]
     game = LocalGameService(identity, root, resources, port=0)
-    clock = [datetime(2026, 11, 24, 12, tzinfo=CN)]
+    # Before the first original edition. Later dates can now legitimately open a replay.
+    clock = [datetime(2025, 1, 1, 12, tzinfo=CN)]
     pages = {row["id"]: row for row in available()}
     assert all(pages[k]["kind"] == "event_dialogue" for k in (5075, 260815130))
 

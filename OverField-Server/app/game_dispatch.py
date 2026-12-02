@@ -180,11 +180,24 @@ class Assets:
         if not series.edit_plaza:
             if stock_bundle not in plaza_assets.ITEM_ICON_SHEETS:
                 return self.patch
-            config = {}
+            if config and config.get("activity_mode") == "permanent":
+                from realm_permanent_events import entrances, STEAM_SHARED
+                instant = instant or datetime.now(CN)
+                settings = validate_plan(config, active_only=True, instant=instant)
+                preferred = tuple(settings.get("activities", ())) + tuple(settings.get("preferred_events", ()))
+                windows = entrances(instant.astimezone(CN).date(), preferred)
+                config = {"activity_mode":"permanent","permanent_activities":{i:windows[i] for i in STEAM_SHARED}}
+            else:
+                config = {}
         else:
             instant = instant or datetime.now(CN)
             config = validate_plan(config, active_only=True, instant=instant)
             activity_dates, theme_dates, arcade_dates = client_dates(instant)
+            if config.get("activity_mode") == "permanent":
+                from realm_permanent_events import current_arcade, entrances
+                selected = tuple(config.get("activities", ())) + tuple(config.pop("preferred_events", ()))
+                arcade = config["arcade"] if "arcade" in config else current_arcade(instant)
+                config["permanent_activities"] = entrances(instant.astimezone(CN).date(), selected, arcade)
             now = stamp(instant)
             if activity_dates:
                 config["rotation_activities"] = activity_dates

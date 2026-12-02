@@ -43,6 +43,8 @@ def run(root, resources):
         b, peer = connect(1)
         with a, b:
             rows = _table("Ability", "ability")
+            peer_levels = list_levels(b)
+            assert all(level == 0 for level in peer_levels.values())
             first = rows[1010]["level_info"][0]
             costs = Counter()
             for row in rows.values():
@@ -78,7 +80,7 @@ def run(root, resources):
                     seq += 1
                 assert call(a, "PlayerAbilityLevelUp", 90, ability_id=aid).status == pb.StatusCode_ABILITY_LEVEL_LIMIT
             assert all(balance(pid, item) == 0 for item in costs)
-            assert not list_levels(b)
+            assert list_levels(b) == peer_levels
             # An older realm could retain a learned tier without its inventory effect.
             with host.lock, db.conn:
                 db.conn.execute("INSERT INTO player_kv VALUES(?,'ability','1010',1)", (peer,))

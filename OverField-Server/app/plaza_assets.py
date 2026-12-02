@@ -1,5 +1,4 @@
 """Build a private, content-addressed YooAsset data package for the PC 1.1.12 plaza."""
-from datetime import datetime, timedelta
 import hashlib
 import struct
 import zlib
@@ -270,7 +269,7 @@ def _open_rotating_abyss(node, dungeon_sheet, abyss_sheet):
         raise ValueError("Rotating Abyss areas missing from Dungeon TextAsset")
 
 
-def edit_dates(node, sheets, sheet, group, start_field, rows):
+def edit_dates(node, sheets, sheet, group, start_field, rows, *, allow_undated=False):
     offset, size = sheets[sheet]
     if struct.unpack_from("<I", node, offset-4)[0] != size:
         raise ValueError("Unexpected TextAsset length")
@@ -281,6 +280,8 @@ def edit_dates(node, sheets, sheet, group, start_field, rows):
             values = {field: (v, stop) for field, v, stop in _fields(node, a, b)}
             ident = values[1][0]
             if ident not in rows:
+                continue
+            if allow_undated and start_field not in values and start_field+1 not in values:
                 continue
             for field, text in enumerate(rows[ident], start_field):
                 i,j = values[field]
@@ -340,12 +341,18 @@ def _calendar_dates(node, config, sheets):
             edit_dates(node, sheets, "SeasonalMiniGames", 1, 2, config["rotation_arcades"])
     if "rotation_festival" in config and not {260326150, 260815150}.intersection(config.get("activities", [])):
         edit_dates(node, sheets, "NPC", 1, 4, {10301: config["rotation_festival"]})
+    permanent = config.get("permanent_activities")
+    if permanent:
+        from realm_permanent_events import WINDOW
+        activity_dates.update(permanent)
+        edit_dates(node, sheets, "NPC", 1, 4, {10301: WINDOW})
+        edit_dates(node, sheets, "ActivityJinli", 1, 2, {KOI: (WINDOW[1],)})
     if activity_dates:
-        edit_dates(node, sheets, "Activity", 1, 3, activity_dates)
+        edit_dates(node, sheets, "Activity", 1, 3, activity_dates, allow_undated=bool(permanent))
         pass_dates(node, sheets, activity_dates)
     photos = {aid: (photo_deadline(aid, *window),) for aid, window in activity_dates.items()
               if aid in photo_editions() and window != (OFF_START, OFF_END)
-              and aid not in config.get("activities", ())}
+              and (permanent or aid not in config.get("activities", ()))}
     if photos:
         edit_dates(node, sheets, "ActivityFashionShow", 1, 2, photos)
 
@@ -388,10 +395,34 @@ def updated_bundle(blob, config):
         _edit_icons(node, *ITEM_ICON_SHEETS[digest], item_icon_replacements(digest))
     if layout[0]:
         _calendar_dates(node, config, layout[0])
+    if config.get("activity_mode") == "permanent":
+        # Locate the original TextAsset in a digest-pinned bundle, including older editions
+        # whose card catalog contains fewer banners. Undated base banners are already open.
+        from realm_permanent_events import WINDOW
+        from realm_gacha import available
+        def table_bounds(name):
+            marker = struct.pack("<I", len(name)) + name.encode("ascii") + bytes((-len(name)) % 4)
+            pos = node.index(marker) + len(marker)
+            if node.find(marker, pos) >= 0:
+                raise ValueError("Ambiguous native " + name + " TextAsset")
+            length, = struct.unpack_from("<I", node, pos)
+            return pos+4, length
+        if digest in (STEAM_BUNDLE, STEAM_NOVEMBER_BUNDLE):
+            from realm_permanent_events import STEAM_SHARED
+            from realm_steam_recruit import catalog
+            early, featured, _ = catalog()
+            ids = early if digest == STEAM_BUNDLE else early.union(featured)
+            dates = {aid: window for aid,window in config.get("permanent_activities",{}).items() if aid in STEAM_SHARED}
+            edit_dates(node, {"Activity":table_bounds("Activity")}, "Activity", 1, 3, dates, allow_undated=True)
+        else:
+            ids = {r["id"] for r in available()} | {9000,9001}
+        edit_dates(node, {"Gacha":table_bounds("Gacha")}, "Gacha", 1, 3, {aid:WINDOW for aid in ids}, allow_undated=True)
     if layout[0] and config.get("blessings"):
         from realm_blessings import dates
         edit_dates(node,layout[0],"BlessingTree",1,2,{row["id"]:dates(row) if row["enabled"] else (OFF_START,OFF_END)
                     for row in config["blessings"]})
+    from hidden_character_assets import apply as restore_characters
+    restore_characters(node)
     blocks = []
     offset = 0
     for i,(size,raw) in enumerate(chunks):
@@ -400,6 +431,15 @@ def updated_bundle(blob, config):
             struct.pack_into(">IIH",info,20+10*i,size,size,0)
         blocks.append(raw)
         offset += size
+    if offset < len(node):
+        directory = 20 + 10*n
+        if struct.unpack_from(">IQQ", info, directory) != (1, 0, offset):
+            raise ValueError("Unexpected UnityFS serialized file directory")
+        struct.pack_into(">Q", info, directory+12, len(node))
+        extra = node[offset:]
+        info[directory:directory] = struct.pack(">IIH", len(extra), len(extra), 0)
+        struct.pack_into(">I", info, 16, n+1)
+        blocks.append(extra)
     # Retain compressed payload blocks outside the edited TextAssets.
     start_data = (start_info+len(info)+15)&~15
     output = bytearray(blob[:start_info])
@@ -411,14 +451,17 @@ def updated_bundle(blob, config):
 
 
 def build(manifest, blob, config, patch, prefix):
+    from hidden_character_assets import portrait_bundle
+    from sprite_manifest import add_bundles
     bundle, unity_crc = updated_bundle(blob, config)
-    manifest, preview_name, previews = phone_case_assets.add_to_manifest(manifest, patch)
+    manifest, sprites = add_bundles(manifest, patch, (phone_case_assets.sprite_bundle(), portrait_bundle()))
     digest = hashlib.md5(bundle).hexdigest()
     # The release client uses date-shaped package versions. Keep the native format.
     revision = hashlib.sha256(bundle)
     revision.update(manifest)
     key = revision.hexdigest()
-    version = (datetime(2100,1,1)+timedelta(seconds=int(key[:9],16))).strftime("%Y-%m-%d-%H-%M-%S")
+    from hidden_characters import package_version
+    version = package_version(key, patch)
     name = f"{prefix}_{version}"
     base_digest=hashlib.md5(blob).hexdigest()
     _,crc,stock_unity_crc=KNOWN_BUNDLES[base_digest]
@@ -434,4 +477,4 @@ def build(manifest, blob, config, patch, prefix):
     changed[p+34:p+42] = struct.pack("<I",zlib.crc32(bundle)).hex().encode()
     struct.pack_into("<Q",changed,p+42,len(bundle))
     return version, {name+".bytes":bytes(changed),name+".hash":hashlib.md5(changed).hexdigest().encode(),
-                     digest+".bundle":bundle, preview_name:previews}
+                     digest+".bundle":bundle, **sprites}

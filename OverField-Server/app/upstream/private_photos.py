@@ -83,12 +83,12 @@ def text_fields(s, r):
 
 
 def active_show(uploading=False):
-    from private_events import _decoded, _overrides, current, raw_settings
+    from private_events import _decoded, settings, current, raw_settings
     instant = now()
     raw = raw_settings()
     plaza = _decoded(raw).get("plaza")
     in_plaza = realm_plaza.active(plaza,instant)
-    overrides = _overrides(raw,in_plaza)
+    overrides = settings(instant, raw=raw)
     shows = res.index("ActivityFashionShow","activity_fashion_show")
     for row in res.index("Activity","activity").values():
         if row.get("new_activity_type") != 9 or row.get("activity_i_d") not in shows:
@@ -97,7 +97,9 @@ def active_show(uploading=False):
         if selected:
             aid = row["i_d"]
             effective = shows[row["activity_i_d"]]["start_day"]
-            if selected.get("_rotation") or (in_plaza and aid in plaza["activities"]):
+            if _decoded(raw).get("mode") == "permanent":
+                effective = selected["closing_time"]
+            elif selected.get("_rotation") or (in_plaza and aid in plaza["activities"]):
                 effective = realm_plaza.photo_deadline(aid,selected["opening_time"],selected["closing_time"])
             if uploading and instant.strftime("%Y-%m-%d %H:%M:%S") > effective:
                 raise Rejected(pb.StatusCode_PS_ACTIVITY_UPLOAD_END)

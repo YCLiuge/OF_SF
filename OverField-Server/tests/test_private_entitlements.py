@@ -94,7 +94,11 @@ def run(directory,resources):
             characters = [pb.Character.FromString(blob) for (blob,) in conn.execute(
                 "SELECT character_blob FROM characters WHERE player_id=?", (pid,))]
             assert all(item(conn,pid,key).main_item.base_item.num >= 1 for key in (104000001,104000002,104000003))
-            assert len(characters) == 29 and all(r.star==0 and r.level==1 for r in characters)
+            assert len(characters) == 36 and all(r.star==0 and r.level==1 for r in characters)
+            from hidden_characters import ROLES
+            assert set(ROLES) <= {r.character_id for r in characters}
+            assert all(len(r.character_skill_list) >= 3 and all(s.skill_id for s in r.character_skill_list[:3])
+                       for r in characters if r.character_id in ROLES)
             weapons = [pb.ItemDetail.FromString(blob).main_item.weapon for (blob,) in conn.execute(
                 "SELECT item_detail_blob FROM items_s WHERE player_id=?", (pid,))
                 if pb.ItemDetail.FromString(blob).main_item.HasField("weapon")]

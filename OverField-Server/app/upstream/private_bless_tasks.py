@@ -181,6 +181,8 @@ def tick(session):
 
 def record(session,kind,*,amount=1,param=None,only=None):
     if amount<=0 or not getattr(session,"logged_in",False):return
+    from private_regular_activity import record as activity_record
+    activity_record(session,kind,amount,param)
     # Rotation also handles a native action whose packet arrives before the first ping after 05:00.
     ids=ensure(session,publish=True)
     from private_first_quest import saved,save
@@ -204,6 +206,9 @@ def wallet_write(pid,item,raw):
     previous=db.get_item_detail(pid,item)
     before=pb.ItemDetail.FromString(previous).main_item.base_item.num if previous else 0
     after=pb.ItemDetail.FromString(raw).main_item.base_item.num
+    if item in (6019,6030,6053) and after>before:
+        from private_regular_activity import record as activity_record
+        activity_record(session,2,after-before,item)
     if item in (10,11,101) and before>after:record(session,{10:80,11:81,101:85}[item],amount=before-after)
     elif item in (101,124) and after>before:record(session,2,param=item,amount=after-before)
 
@@ -222,6 +227,8 @@ def claim_one(session,req,rsp,change):
     if current.status!=pb.QuestStatus_Completed:return pb.StatusCode_Quest_Not_Finish
     goods=reward_items(session.player_id,_table("Quest","quest")[req.quest_id]["reward"])
     if not goods:return pb.StatusCode_CFG_NOT_FOUND
+    from private_regular_activity import record as activity_record
+    activity_record(session,84)
     change.grant(goods,rsp.items)
     set_reward_phase(current,pb.QuestStatus_Finish)
     current.complete_count=1

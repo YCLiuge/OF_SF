@@ -108,6 +108,15 @@ def verify_revision(host, sock, session, first):
     # handler repairs the dirty index before replying in the original packet order.
     pool = host.inventory_readers
     read = pool.read
+    def next_response():
+        # Native pushes (including furniture unlocks after ping) have packet
+        # ID zero. Preserve and assert the order of all request responses.
+        for _ in range(150):
+            header, body = receive(sock)
+            if header.packet_id:
+                return header, body
+        raise AssertionError("No inventory or ping response after server notices")
+
     for mutation in ("other-owner", "commit", "challenge"):
         captured = Event()
         resume = Event()
@@ -140,8 +149,8 @@ def verify_revision(host, sock, session, first):
             finally:
                 resume.set()
             try:
-                h, body = receive(sock)
-                assert (h.msg_id, h.packet_id) == (MsgId.GetWeaponRsp, 401)
+                h, body = next_response()
+                assert (h.msg_id, h.packet_id) == (MsgId.GetWeaponRsp, 401), (mutation, h.msg_id, h.packet_id)
                 reply = pb.GetWeaponRsp.FromString(body)
                 if mutation == "other-owner":
                     assert reply.SerializeToString() == first.SerializeToString()
@@ -149,7 +158,7 @@ def verify_revision(host, sock, session, first):
                     assert reply.status == pb.StatusCode_OK and reply.total_num == first.total_num + 1
                 else:
                     assert reply.status == pb.StatusCode_PLAYER_OPERATION_LOCKED
-                h, body = receive(sock)
+                h, body = next_response()
                 assert (h.msg_id, h.packet_id) == (MsgId.PlayerPingRsp, 402)
                 assert pb.PlayerPingRsp.FromString(body).client_time_ms == 987
             finally:

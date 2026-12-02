@@ -2,6 +2,7 @@ FROM python:3.12-slim-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 OF_STATE=/state/realm OF_BIND=0.0.0.0
 WORKDIR /opt/overfield
 COPY app/ app/
+COPY OF_SF_Manager/web/ OF_SF_Manager/web/
 COPY tests/ tests/
 COPY resources/ resources/
 COPY vendor/common/ vendor/common/

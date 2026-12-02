@@ -70,12 +70,14 @@ def request_stop(state, *, quiet=False):
         print("Local stop requested.")
 
 
-def serve(state):
+def serve(state, *, owner_panel=False):
     from game_dispatch import GameDispatch
     from local_game_service import LocalGameService
     import realm_admin_http
     cfg = endpoint_config()
-    admin_cfg = realm_admin_http.configuration((cfg["http_port"], cfg["game_port"]))
+    admin_cfg = realm_admin_http.configuration((cfg["http_port"], cfg["game_port"]), owner_panel=owner_panel)
+    if admin_cfg and "OF_ADMIN_PORT" not in os.environ:
+        os.environ["OF_ADMIN_PORT"] = str(admin_cfg[0])  # Report the implicit Manager port in realm telemetry.
     shutdown = threading.Event()
     def stop(signum, frame):
         shutdown.set()
@@ -107,6 +109,11 @@ def serve(state):
                                                stock_release=os.getenv("OF_RESOURCE_RELEASE") or None)
             from realm_maintenance import SelectedFeed
             selected_remote = game.remote_password or game.remote_realm
+            if admin_cfg is None and not selected_remote:
+                # A realm owns its panel accounts even when the HTTP panel is disabled.
+                from realm_admin import OPERATIONS
+                from realm_admin_accounts import Operators
+                Operators(state, OPERATIONS)
             http.game_dispatch.maintenance = SelectedFeed(selected_remote) if selected_remote else http.maintenance
             game.start()
             thread = threading.Thread(target=http.serve_forever, name="private-profile-http", daemon=True)
@@ -124,6 +131,7 @@ def serve(state):
                         cfg["game_port"], cfg["game_host"], registration), flush=True)
                     print("Data: " + str(state.resolve()),flush=True)
                     if admin_cfg:
+                        print(f"Manager: http://127.0.0.1:{admin_cfg[0]}/admin/", flush=True)
                         print(f"Owner API: http://127.0.0.1:{admin_cfg[0]}/admin/v1/openapi.json", flush=True)
                     while not shutdown.wait(0.25) and not command.exists():
                         if not thread.is_alive() or (admin_thread and not admin_thread.is_alive()):
@@ -193,7 +201,7 @@ def self_test():
                    "test_inventory_read_workers.py", "test_game_performance.py",
                    "test_game_db_cache.py",
                    "test_chat_lock_domains.py", "test_profile_write_batches.py", "test_gacha_lock_domains.py",
-                   "test_federated_scene.py", "test_achievement_schema.py", "test_realm_admin.py", "test_realm_admin_http.py", "test_account_admin_ops.py", "test_private_profiles.py", "test_migrate.py", "test_game_dispatch.py","test_local_picker.py",
+                   "test_federated_scene.py", "test_achievement_schema.py", "test_realm_admin.py", "test_realm_admin_http.py", "test_admin_operator_accounts.py", "test_account_admin_ops.py", "test_private_profiles.py", "test_migrate.py", "test_game_dispatch.py","test_local_picker.py",
                    "test_game_realm.py", "test_game_archive.py", "test_game_dungeon.py","test_dungeon_updates.py","test_native_appearance.py","test_native_activity_rewards.py",
                    "test_native_first_quest.py", "test_story_entry.py", "test_bottle_intro.py",
                    "test_native_mail.py", "test_native_manual.py", "test_native_recovery.py",
@@ -251,6 +259,7 @@ def self_test():
 def main():
     if os.name=="posix": os.umask(0o077)
     parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--owner-panel", action="store_true", help="Enable the loopback Manager when starting this realm")
     parser.add_argument("--state",type=Path,default=Path(os.getenv("OF_STATE",ROOT/"state"/"realm")))
     commands=parser.add_subparsers(dest="command")
     pack = commands.add_parser("resource-pack", help="Export the pinned TapTap resource delta for a selected stock release")
@@ -363,7 +372,7 @@ def main():
         from save_import_rod_wear import recover_offline
         print(json.dumps(recover_offline(state,ROOT/"resources",args.proof,args.before,apply=args.apply)))
         return
-    if args.command in (None,"start"):return serve(state)
+    if args.command in (None,"start"):return serve(state, owner_panel=args.owner_panel)
     if args.command=="player-gateway":
         from player_gateway import run
         return run(args,endpoint_config())

@@ -88,19 +88,36 @@ def manage(state, name, data, *, expected=None):
             return {"trees":config.get("blessings",[])}
 
 
-def client_plan(settings):
+def client_plan(settings, instant=None):
     plaza=settings.get("plaza",{})
     trees=settings.get("blessings")
-    return {**plaza,"blessings":trees} if trees else plaza
+    plan = {**plaza,"blessings":trees} if trees else dict(plaza)
+    if settings.get("mode") == "permanent":
+        from realm_permanent_events import selected_events
+        plan["activity_mode"] = "permanent"
+        selected = selected_events(settings,instant or datetime.now(CN))
+        if selected:
+            plan["preferred_events"] = list(selected)
+    return plan
 
 
 def validate_plan(plan, *, active_only=False, instant=None):
     import realm_plaza
     if not isinstance(plan,dict):
         raise ValueError("Invalid realm calendar")
-    plaza=realm_plaza.validate({k:v for k,v in plan.items() if k!="blessings"})
+    if plan.get("activity_mode","calendar") not in ("permanent","calendar"):
+        raise ValueError("Unknown activity calendar mode")
+    plaza=realm_plaza.validate({k:v for k,v in plan.items() if k not in ("blessings","activity_mode","preferred_events")})
     if active_only and not realm_plaza.active(plaza, instant):
         plaza={}
+    if plan.get("activity_mode") == "permanent":
+        plaza = {**plaza, "activity_mode":"permanent"}
+        preferred = plan.get("preferred_events", [])
+        from realm_permanent_events import activities
+        if not isinstance(preferred,list) or any(type(a) is not int or a not in activities() for a in preferred):
+            raise ValueError("Unknown preferred activity edition")
+        if preferred:
+            plaza["preferred_events"] = preferred
     trees=validate(plan.get("blessings",[]))
     if active_only:
         trees=replay_plan(trees, instant or datetime.now(CN))

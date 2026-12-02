@@ -326,13 +326,7 @@ export async function renderModerationHub(host, ctx, opts = {}) {
                       onClick: async () => {
                         if (!window.confirm(`撤回涉事照片（分享码 ${photoCode}）并将工单 #${r.id} 标记为已处理？`)) return;
                         try {
-                          await fetch('/admin/v1/operations/photos.withdraw', {
-                            method: 'POST',
-                            headers: { Authorization: 'Bearer ' + state.token, 'Content-Type': 'application/json' },
-                            body: `{"code":${photoCode}}`,
-                          });
-                        } catch {}
-                        try {
+                          await api('photos.withdraw', `{"code":${photoCode}}`, { method: 'POST' });
                           await api('reports.resolve', { id: r.id });
                           notify(`已处理举报 #${r.id}`);
                           ctx.refreshTelemetrySilent();
@@ -386,14 +380,7 @@ export async function renderModerationHub(host, ctx, opts = {}) {
         if (!window.confirm(`确认从公开照片墙下架「${title || '未命名照片'}」（分享码 ${codeStr}）？`)) return;
         try {
           /* Preserve exact 64-bit integer precision in JSON body */
-          const resp = await fetch('/admin/v1/operations/photos.withdraw', {
-            method: 'POST',
-            headers: { Authorization: 'Bearer ' + state.token, 'Content-Type': 'application/json' },
-            body: `{"code":${codeStr}}`,
-            credentials: 'omit',
-          });
-          const bodyJson = await resp.json();
-          if (!resp.ok || !bodyJson.ok) throw Error(bodyJson.error?.message || 'HTTP ' + resp.status);
+          await api('photos.withdraw', `{"code":${codeStr}}`, { method: 'POST' });
           notify(`照片 ${codeStr} 已从照片墙撤回`);
           loadPhotos();
         } catch (err) { notify(err.message); }

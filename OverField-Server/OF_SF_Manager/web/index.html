@@ -1,13 +1,14 @@
 <!doctype html>
-<html lang="zh-CN" data-palette="sakura" data-theme="light">
+<html lang="zh-CN" data-palette="mint" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>OF_SF 区服管理工作台</title>
+<title>OF_SF_Manager · 区服管理</title>
 <link rel="icon" type="image/svg+xml" href="/admin/favicon.svg">
 <link rel="stylesheet" href="/admin/console.css">
 <link rel="stylesheet" href="/admin/gacha.css">
 <link rel="stylesheet" href="/admin/forms.css">
+<link rel="stylesheet" href="/admin/manager.css">
 <script type="module" src="/admin/console.js"></script>
 </head>
 <body>
@@ -29,10 +30,10 @@
           <circle cx="13.4" cy="13.4" r="3.2" class="brand-dot"/>
         </svg>
       </span>
-      <strong class="brand-word">OF_SF</strong>
+      <strong class="brand-word">OF_SF Manager</strong>
     </div>
     <span class="crumb-sep" aria-hidden="true">/</span>
-    <span id="top-crumb" class="top-crumb">控制台鉴权</span>
+    <span id="top-crumb" class="top-crumb">管理员登录</span>
   </div>
 
   <div class="topbar-right">
@@ -65,34 +66,28 @@
 
 <main>
   <section id="connect" class="auth-stage">
-    <form id="login" class="auth-panel">
-      <div class="auth-head">
-        <div class="auth-badges">
-          <span class="eyebrow">OVERFIELD REALM STUDIO · v1</span>
-          <span class="tag accent" id="palette-label-badge">樱庭粉霞</span>
-        </div>
-        <h1>连接 OF_SF 区服管理工作台</h1>
-        <p>本管理端点仅绑定本机回环地址 <code>127.0.0.1</code>，请输入当前实例的 <code>OF_ADMIN_TOKEN</code> 进行身份核验。</p>
-      </div>
-      <div class="auth-body">
-        <label for="token">服主访问令牌 (Bearer Token)</label>
+    <div class="manager-login">
+      <aside class="manager-cover" aria-label="开放空间">
+        <picture><img src="/admin/recruit-art/401003.webp" alt="" width="224" height="272"></picture>
+        <span class="cover-name">开放空间</span>
+      </aside>
+      <form id="login" class="manager-form">
+        <h1>区服管理</h1>
+        <p>使用服主在服务器上配置的管理员账号登录。</p>
+        <label for="server-address">服务器地址</label>
+        <input id="server-address" type="text" spellcheck="false" required aria-describedby="address-note">
+        <small id="address-note">当前支持本机管理地址。</small>
+        <label for="admin-username">管理员账号</label>
+        <input id="admin-username" name="username" autocomplete="username" maxlength="64" required>
+        <label for="admin-password">密码</label>
         <div class="input-group">
-          <input id="token" class="mono" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴 32–256 位 OF_ADMIN_TOKEN…" required>
-          <button id="toggle-token" type="button" class="ghost-btn" aria-label="显示或隐藏令牌">显示</button>
+          <input id="admin-password" name="password" type="password" autocomplete="current-password" required>
+          <button id="toggle-password" type="button" class="ghost-btn" aria-label="显示密码">显示</button>
         </div>
-        <label class="check-line">
-          <input id="remember-token" type="checkbox">
-          <span>在当前浏览器标签页保持登录态（关闭标签页即自动销毁）</span>
-        </label>
-        <div class="auth-palette-strip">
-          <span class="muted-note">氛围色系预览：</span>
-          <div class="auth-palette-pills" id="auth-palette-pills"></div>
-        </div>
-      </div>
-      <div class="auth-foot">
-        <button type="submit" class="solid-btn full">验证身份并进入工作台</button>
-      </div>
-    </form>
+        <button type="submit" class="solid-btn full">登录管理端</button>
+        <p id="login-status" aria-live="polite"></p>
+      </form>
+    </div>
   </section>
 
   <section id="workspace" class="shell" hidden>

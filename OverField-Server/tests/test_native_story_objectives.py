@@ -123,7 +123,11 @@ def run(root, resources):
                 assert int(db.conn.execute("SELECT v FROM player_kv WHERE player_id=? AND ns='life_book' AND k='1:5012001'",(aid,)).fetchone()[0])==1
         sock,_,qs=connect(b)
         with sock:
-            assert all(qs[q].status==pb.QuestStatus_InProgress and qs[q].conditions[0].progress==0 for q in (100032,100086,100093))
+            # Every new profile owns double jump from the fully unlocked badge tree.
+            with realm.lock:
+                assert pb.ItemDetail.FromString(db.get_item_detail(bid,101000000)).main_item.base_item.num > 0
+            assert qs[100032].status==pb.QuestStatus_Finish and qs[100033].status==pb.QuestStatus_InProgress
+            assert all(qs[q].status==pb.QuestStatus_InProgress and qs[q].conditions[0].progress==0 for q in (100086,100093))
         realm.stop()
         realm.start()
         sock,_,qs=connect(a)

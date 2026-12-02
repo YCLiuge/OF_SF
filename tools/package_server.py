@@ -14,7 +14,7 @@ import zipfile
 from hydrate import REPO, SERVER, SERVER_TEMPLATE, digest, input_records, local_path
 
 
-ROOT_FILES = {"of.py", "部署说明.md", "Create-Player.cmd", "Start-Server.cmd", "start.sh",
+ROOT_FILES = {"of.py", "部署说明.md", "Create-Player.cmd", "Start-Server.cmd", "OF_SF_Manager.cmd", "start.sh",
               ".dockerignore", "Dockerfile", "compose.yaml", "LICENSE-of-ps.txt", "resource-sources.json"}
 
 
@@ -31,7 +31,7 @@ def tracked_source(repo, linux):
         if name.casefold().endswith((".db", ".sqlite", ".sqlite3", ".log", ".pyc", ".pyo",
                                     ".pcap", ".pcapng", ".dmp", ".pem", ".key")):
             continue
-        if name in ROOT_FILES or name.startswith(("app/", "docs/", "tests/")):
+        if name in ROOT_FILES or name.startswith(("app/", "docs/", "tests/", "OF_SF_Manager/")):
             if linux and name.lower().endswith(".cmd"):
                 continue
             file = local_path(repo, path)

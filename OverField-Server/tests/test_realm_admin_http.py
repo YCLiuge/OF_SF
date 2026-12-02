@@ -47,7 +47,9 @@ def run(root):
     token = secrets.token_urlsafe(32)
     env = {k: v for k, v in os.environ.items() if not k.startswith("OF_")}
     assert api.configuration((profile, game), {}) is None
-    for port, key in [(game, token), (profile, token), (0, token), (65536, token), ("x", token),
+    assert api.configuration((), {}, owner_panel=True) == (18882, None)
+    assert api.configuration((), {"OF_ADMIN_PORT": "0"}, owner_panel=True) is None
+    for port, key in [(game, token), (profile, token), (65536, token), ("x", token),
                       (owner, ""), (owner, "short")]:
         try:
             api.configuration((profile, game), {"OF_ADMIN_PORT": str(port), "OF_ADMIN_TOKEN": key})
@@ -104,7 +106,7 @@ def run(root):
                 assert not {row["id"] for row in first["items"]}.intersection(row["id"] for row in second["items"])
                 coin = call("GET", catalog + "&query=101")[1]["result"]["items"]
                 assert len(coin) == 1 and coin[0]["name"] == "金币" and coin[0]["maximum"] == 1000000
-            assert document["security"] == [{"ownerToken": []}]
+            assert document["security"] == [{"ownerToken": []}, {"operatorSession": []}]
             for name, spec in schema["result"]["operations"].items():
                 route = document["paths"][api.OPERATIONS + name]
                 method = "get" if spec["readOnly"] else "post"
@@ -114,6 +116,8 @@ def run(root):
                     assert payload["schema"] == spec["inputSchema"]
             assert request(profile, "POST", api.OPERATIONS + "notice.publish", token,
                            {"title": "Public port", "body": "test"})[0] >= 400
+            assert request(profile, "POST", api.PREFIX + "/auth/login", None,
+                           {"username": "root", "password": "local-panel-only"})[0] >= 400
             assert call("GET", "maintenance.list")[1]["result"]["notices"] == []
             assert call("GET", "photos.list?before=99&limit=1")[0] == 200
             assert call("GET", "photos.list?limit=0")[0] == 400

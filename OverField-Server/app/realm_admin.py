@@ -136,7 +136,8 @@ OPERATIONS = {
     "events.catalog": operation("any", "List supported native activity pages, game schedules and rewards.", read_only=True),
     "events.get": operation("any", "Read this realm's activity overrides.", read_only=True),
     "events.set": operation("any", "Replace the overrides for native activity pages.",
-                            {"events": {"type": "array", "maxItems": 1000, "items": EVENT}}, ("events",)),
+                            {"events": {"type": "array", "maxItems": 1000, "items": EVENT},
+                             "mode": {"type": "string", "enum": ["calendar", "permanent"]}}, ("events",)),
     "gacha.catalog": operation("any", "List native banners, their featured characters and reward groups.", read_only=True),
     "gacha.enable": operation("any", "开启所选招募卡池，保留其他卡池和已有概率。",
                               {"id": ID}, ("id",)),
@@ -178,6 +179,8 @@ OPERATIONS = {
 def arguments(commands):
     owner = commands.add_parser("admin", help="Local JSON administration API for operators and automation")
     sub = owner.add_subparsers(dest="admin_command", required=True)
+    import realm_admin_accounts
+    realm_admin_accounts.arguments(sub)
     sub.add_parser("schema", help="List operations and JSON input schemas")
     sub.add_parser("status", help="Inspect this realm without starting it")
     call = sub.add_parser("call", help="Run one operation with a JSON object on stdin or in a file")
@@ -497,6 +500,9 @@ def response_for(action):
 
 def command(state, args, request_stop):
     def action():
+        if args.admin_command == "operators":
+            import realm_admin_accounts
+            return realm_admin_accounts.command(state, args, OPERATIONS)
         if args.admin_command == "schema":
             return schema()
         if args.admin_command == "status":

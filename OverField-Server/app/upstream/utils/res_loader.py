@@ -28,6 +28,11 @@ class ResourceCatalog(Mapping):
         for path in sorted((Path(resources) / "data").glob("*.json")):
             raw = path.read_bytes()
             decoded = json.loads(raw)
+            if path.stem == "Character" and "character" in decoded:
+                from hidden_characters import overrides
+                rows = {r["i_d"]: r for r in decoded["character"]["datas"]}
+                for key, fields in overrides(rows).items():
+                    rows[key].update(fields)
             tables[path.stem] = decoded if path.stem in _LOGIN_TABLES else raw
         if not {"ScenesConfigAsset", "Quest", "Character", "Flag", "Item"} <= tables.keys():
             raise ValueError("Missing gameplay resources")

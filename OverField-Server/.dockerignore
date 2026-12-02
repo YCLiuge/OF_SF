@@ -5,6 +5,9 @@
 !resource-sources.json
 !app/
 !app/**
+!OF_SF_Manager/
+!OF_SF_Manager/web/
+!OF_SF_Manager/web/**
 !tests/
 !tests/**
 !resources/

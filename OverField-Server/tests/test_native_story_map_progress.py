@@ -8,7 +8,7 @@ from local_identity import LocalIdentity
 from test_game_realm import join, login
 from test_native_gacha import call
 from utils import db
-from private_map_progress import catalog, points
+from private_map_progress import catalog, inherit, points
 from private_story_catalog import meets_limits
 from private_shop import now
 
@@ -82,9 +82,19 @@ def run(root, resources):
             assert act(sock,"Collecting",item_id=crystals[0]).status==pb.StatusCode_ALREADY_COLLECTED
             assert act(sock,"Collecting",item_id=crystals[3]).status==pb.StatusCode_OK
             assert scores(sock)[1]==4
+            with game.lock,db.conn:
+                inherit(old, {1:45}, [(1,3,crystals[4])])
+            assert act(sock,"Collecting",item_id=crystals[4]).status==pb.StatusCode_OK
+            assert scores(sock)[1]==45
+            assert act(sock,"Collecting",item_id=crystals[5]).status==pb.StatusCode_OK
+            assert scores(sock)[1]==46
+            assert act(sock,"Collecting",item_id=crystals[5]).status==pb.StatusCode_ALREADY_COLLECTED
+            with game.lock,db.conn:
+                inherit(old, {1:45}, [(1,3,crystals[4]), (1,3,crystals[5])])
+            assert scores(sock)[1]==46
         game.stop()
         game.start()
-        for profile, count in ((other,4),(primary,required)):
+        for profile, count in ((other,46),(primary,required)):
             sock,role=connect(profile)
             with sock:
                 assert scores(sock)[1]==count

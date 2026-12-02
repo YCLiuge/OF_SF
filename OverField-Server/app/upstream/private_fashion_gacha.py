@@ -21,16 +21,16 @@ def setup():
         misses INTEGER NOT NULL DEFAULT 0)""")
 
 
-def choice(pool,item):
+def choice(pool,item,groups=None):
     if pool not in (PURPLE,GOLD,OUTFIT):return None
-    return next((r for r in res.index("Gacha","reward_pool")[pool]["items"]
+    return next((r for r in (groups or res.index("Gacha","reward_pool"))[pool]["items"]
                  if r["item_i_d"]==item and r.get("is_optional")),None)
 
 
-def current(player):
+def current(player,groups=None):
     row=db.conn.execute("SELECT pool,item,misses FROM private_fashion_wishes WHERE player=?",(player,)).fetchone()
     if row:
-        candidate=choice(row[0],row[1])
+        candidate=choice(row[0],row[1],groups)
         if candidate and in_window(candidate,now()):
             return row
     return 0,0,0
@@ -41,27 +41,29 @@ def rate(misses):
     return min(100,start+step*misses)
 
 
-def info(pid,count):
-    group,item,misses=current(pid)
+def info(pid,count,groups=None):
+    group,item,misses=current(pid,groups)
     return pb.GachaInfo(gacha_id=FASHION,gacha_times=count,choose_pool_id=group,optional_up_item=item,
                         optional_value=rate(misses) if item else 0)
 
 
 def select(s,req,rsp):
-    from private_gacha import active
-    if req.gacha_id!=FASHION or FASHION not in active() or s.dungeon[0]:
+    from private_gacha import listed_pools
+    pool=listed_pools(s).get(FASHION)
+    if req.gacha_id!=FASHION or not pool or s.dungeon[0]:
         return pb.StatusCode_BAD_REQ
+    groups=pool.get("reward_groups")
     if not req.item_id:
-        previous=current(s.player_id)
+        previous=current(s.player_id,groups)
         if req.poo_id not in (0,previous[0]):return pb.StatusCode_BAD_REQ
         db.conn.execute("DELETE FROM private_fashion_wishes WHERE player=?",(s.player_id,))
     else:
-        row=choice(req.poo_id,req.item_id)
+        row=choice(req.poo_id,req.item_id,groups)
         if not row or not in_window(row,now()):return pb.StatusCode_BAD_REQ
         db.conn.execute("""INSERT INTO private_fashion_wishes(player,pool,item) VALUES(?,?,?)
             ON CONFLICT(player) DO UPDATE SET pool=excluded.pool,item=excluded.item,misses=0
             WHERE pool!=excluded.pool OR item!=excluded.item""",(s.player_id,req.poo_id,req.item_id))
-    rsp.info.CopyFrom(info(s.player_id,total(db.conn,s.player_id,FASHION)))
+    rsp.info.CopyFrom(info(s.player_id,total(db.conn,s.player_id,FASHION),groups))
     return pb.StatusCode_OK
 
 
@@ -93,8 +95,8 @@ def known_ids(pid):
             if str(k).isascii() and str(k).isdigit()}
 
 
-def groups_for(known):
-    source=res.index("Gacha","reward_pool")
+def groups_for(known,source=None):
+    source=source or res.index("Gacha","reward_pool")
     families,basic=weapon_catalog()
     allowed=basic.union(families[item] for item in known if item in families)
     sets={}
@@ -135,8 +137,9 @@ def draw(s,req,rsp,pending,pool):
     pending.balances.change(cfg["consume_item2_i_d"],-cfg["consume_item2_num"])
     pid=s.player_id
     known=known_ids(pid)
-    _,wished,misses=current(pid)
-    items=ten_items(pool["weights"],groups_for(known),wished,rate(misses))
+    groups=pool.get("reward_groups")
+    _,wished,misses=current(pid,groups)
+    items=ten_items(pool["weights"],groups_for(known,groups),wished,rate(misses))
     for tid in items:
         pending.grant({tid:1},rsp.items)
         outcome=rsp.items[-1]
@@ -146,5 +149,5 @@ def draw(s,req,rsp,pending,pool):
     if wished:
         db.conn.execute("UPDATE private_fashion_wishes SET misses=? WHERE player=?",
                         (0 if wished in items else min(100,misses+1),pid))
-    rsp.info.CopyFrom(info(pid,total(db.conn,pid,FASHION)))
+    rsp.info.CopyFrom(info(pid,total(db.conn,pid,FASHION),groups))
     return pb.StatusCode_OK

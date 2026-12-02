@@ -1,12 +1,16 @@
 /* Shared authenticated API transport, DOM/SVG helpers, toast notifications, and formatters */
 export const state = {
-  token: '',
+  identity: null,
   session: 0,
   operations: {},
   telemetry: null,
 };
 
 const FRIENDLY_ERRORS = {
+  'Incorrect administrator name or password.': '管理员账号或密码不正确。',
+  'Too many login attempts. Retry shortly.': '登录尝试过于频繁，请稍后再试。',
+  'Operator permissions have changed. Refresh and retry.': '其他核心管理员已修改此账号的权限，请刷新后重试。',
+  'Missing permission for this operation.': '当前账号没有执行此操作的权限。',
   'Server state is in use. Stop the server and retry.': '区服正在处理另一项操作，请稍后重试。',
   'Cannot open before the native calendar': '活动开始时间不能早于原表排期。',
   'Cannot close after the native calendar': '活动结束时间不能晚于原表排期。',
@@ -68,7 +72,7 @@ export async function api(name, payload, options = {}) {
     if (qs) path += '?' + qs;
   }
 
-  const headers = { Authorization: 'Bearer ' + state.token };
+  const headers = {};
   if (options.tag) headers['If-Match'] = options.tag;
   let body;
   if (!readOnly) {
@@ -80,11 +84,13 @@ export async function api(name, payload, options = {}) {
   for (const delay of [0, 150, 400, 750]) {
     if (delay) await new Promise(r => setTimeout(r, delay));
     if (epoch !== state.session) throw Error('会话已结束');
-    response = await fetch(path, { method, headers, body, credentials: 'omit', cache: 'no-store' });
+    response = await fetch(path, { method, headers, body, credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
     data = await response.json();
     if (method !== 'GET' || data.error?.code !== 'state_busy') break;
   }
+  if (epoch !== state.session) throw Error('会话已结束');
   if (!response.ok || !data.ok) {
+    if (response.status === 401 && state.identity) document.dispatchEvent(new Event('manager-session-ended'));
     const raw = data.error?.message;
     if (response.status === 412 || data.error?.code === 'config_changed') {
       throw Error('配置已被其他操作者修改，请点击「重新读取」后再试。');

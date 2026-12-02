@@ -7,6 +7,7 @@ from pathlib import Path
 from config_revision import check
 from local_identity import LocalIdentity
 from state_lock import exclusive_state
+from realm_permanent_events import RECHARGE
 
 
 DAILY = 4008
@@ -29,21 +30,22 @@ SIGN_TITLES = {
 
 @lru_cache(maxsize=1)
 def _catalog():
+    @lru_cache(maxsize=None)
     def table(resource, group):
         data = json.loads((DATA / (resource + ".json")).read_bytes())
         return {row["i_d"]: row for row in data[group]["datas"] if "i_d" in row}
 
     signs = table("ActivitySign", "activity_sign")
-    regular = table("ActivityRegular", "activity_regular")[DAILY]
-    daily_pool = table("ActivityRegular", "activity_regular_pool")[regular["daily_pool_i_d"]]
+    regulars = table("ActivityRegular", "activity_regular")
+    event_pools = table("ActivityRegular", "activity_regular_pool")
+    daily_pool = event_pools[regulars[DAILY]["daily_pool_i_d"]]
     passes = table("BattlePass", "battle_pass")
     sandbags = table("InteractionActivity","activity_interaction")
     gifts = table("ActivityGift","activity_gift")
     wheels = table("ActivityTurntable", "activity_turntable")
     wheel_pools = table("ActivityTurntable", "turntable_pool")
     shows = table("ActivityFashionShow", "activity_fashion_show")
-    event_pools = table("ActivityRegular", "activity_regular_pool")
-    wish_pool = table("ActivityRegular", "activity_regular")[WISH]["pool_i_d"]
+    wish_pool = regulars[WISH]["pool_i_d"]
     newcomer = table("ActivityQuest", "activity_quest")[NEWCOMER]
     tiers = table("ActivityQuest", "activity_quest_reward")[newcomer["activity_quest_reward_i_d"]]
     entries = {}
@@ -69,6 +71,12 @@ def _catalog():
             title, kind = "周年许愿", "anniversary_wish"
         elif aid in (5075, 260815130) and row.get("new_activity_type") == 4 and row.get("quest_i_d") == 910101:
             title, kind, rewards = "幽冥庭院", "event_dialogue", []
+        elif row.get("new_activity_type") == 4 and aid not in RECHARGE:
+            regular_cfg = regulars.get(source, {})
+            rewards = [dict(goal=g["achieve_i_d"],items=g.get("activity_regular_pool_reward_item",[]))
+                       for field,pool_id in regular_cfg.items() if field.endswith("pool_i_d")
+                       for g in event_pools[pool_id]["activity_regular_pool_item"]]
+            title, kind = ("桂影同欢" if aid == 260815020 else "活动任务"), "regular"
         elif row.get("new_activity_type") == 9 and source in shows:
             title, kind, rewards = "摄影投稿 " + str(aid), "photo_show", []
         elif row.get("new_activity_type") == 8:
@@ -123,7 +131,8 @@ def _timestamp(value):
 
 
 def validate(settings):
-    if not isinstance(settings, dict) or settings.keys() != {"events"} or not isinstance(settings["events"], list):
+    if (not isinstance(settings, dict) or settings.keys() - {"mode"} != {"events"}
+            or not isinstance(settings["events"], list) or settings.get("mode", "calendar") not in ("calendar", "permanent")):
         raise ValueError("Expected an object containing an events array")
     seen = set()
     for override in settings["events"]:
@@ -166,11 +175,25 @@ def configure(state, settings=None, *, plaza=False, fireworks=False, expected=No
             stored = conn.execute("SELECT settings FROM private_event_config WHERE id=1").fetchone()
             combined = json.loads(stored[0]) if stored else {"events": []}
             if settings is not None:
-                check(combined.get(section, {}) if section else {"events": combined["events"]}, expected)
+                check(combined.get(section, {}) if section else _event_settings(combined), expected)
                 if section:
                     combined[section] = settings
                 else:
                     combined["events"] = settings["events"]
+                    if "mode" in settings:
+                        if settings["mode"] == "permanent":
+                            combined["mode"] = "permanent"
+                            from realm_event_cycles import CN, stamp
+                            combined.setdefault("permanent_since", stamp(datetime.now(CN)))
+                        else:
+                            combined.pop("mode", None)
                 conn.execute("INSERT OR REPLACE INTO private_event_config VALUES(1,?)",
                              (json.dumps(combined, separators=(",", ":")),))
-            return combined.get(section, {}) if section else {"events": combined["events"]}
+            return combined.get(section, {}) if section else _event_settings(combined)
+
+
+def _event_settings(combined):
+    result = {"events": combined["events"]}
+    if combined.get("mode") == "permanent":
+        result["mode"] = "permanent"
+    return result

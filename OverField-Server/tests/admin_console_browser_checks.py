@@ -1,4 +1,4 @@
-"""Drive the consolidated 9-workbench owner console DOM in an isolated browser and realm."""
+"""Drive the manager workbenches in an isolated browser and realm."""
 import json
 import sqlite3
 from contextlib import closing
@@ -207,7 +207,8 @@ def verify_password_reset(js, until, player):
 
 def verify_directory(js, until):
     nav_ids = js("Array.from(document.querySelectorAll('[data-nav]'), b=>b.dataset.nav)")
-    assert len(nav_ids) == 9
+    assert set(nav_ids) == {"overview", "players", "moderation", "gacha", "events", "world", "rewards",
+                            "notices", "operators", "settings"}
     for nav_id in nav_ids:
         _nav(js, until, nav_id)
         until(lambda: js("document.getElementById('workbench').textContent.trim().length > 20"))

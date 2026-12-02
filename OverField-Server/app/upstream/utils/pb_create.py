@@ -51,6 +51,9 @@ def make_ScenePlayer(session):
     fill_scene(player, states(session.player_id))
 
     char_ids, = db.get_players_info(session.player_id, "team")
+    if not session.restored_roster:
+        from hidden_characters import compatible_team
+        char_ids = compatible_team(char_ids)
     update_birthday(session)
 
     # Appearance changes and photo uploads also refresh this live actor. Keep
