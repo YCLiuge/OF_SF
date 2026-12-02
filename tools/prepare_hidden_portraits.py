@@ -1,5 +1,6 @@
-"""Build double-density native roster portraits from verified game illustrations."""
+"""Frame verified character illustrations for the retail portrait slots."""
 import argparse
+from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
@@ -9,15 +10,29 @@ import tempfile
 from PIL import Image, ImageDraw, ImageFilter
 
 
-# Face centre and horizontal field of view, measured on each original canvas.
+@dataclass(frozen=True)
+class Framing:
+    name: str
+    source_face: tuple[int, int]
+    closeup_width: int
+    profile_scale: float
+    profile_face: tuple[int, int]
+    card_width: int
+    card_face_height: float
+
+
+# The detail view shows a 1920×1080 window of the 4096² sprite. In the
+# retail Gazetter sprite the eyes are near (2030, 1304). Set each figure's
+# scale in original art pixels and place its face at the indicated canvas point.
+# The formation card uses its own field of view and relative face height.
 ART = {
-    102003: ("威", 772, 225, 660),
-    102004: ("潘恩", 1980, 1240, 930),
-    103001: ("帕", 1019, 641, 545),
-    202003: ("芥", 791, 350, 690),
-    302001: ("卡", 756, 285, 600),
-    402001: ("良", 1021, 620, 535),
-    403003: ("琪", 985, 649, 535),
+    102003: Framing("威", (772, 225), 660, 1.37, (2048, 1336), 790, .57),
+    102004: Framing("潘恩", (1980, 1240), 930, 1.04, (2030, 1336), 1120, .55),
+    103001: Framing("帕", (1019, 641), 545, 1.80, (2048, 1340), 610, .60),
+    202003: Framing("芥", (791, 350), 690, 1.19, (2052, 1322), 880, .57),
+    302001: Framing("卡", (756, 285), 600, 1.35, (2035, 1310), 735, .55),
+    402001: Framing("良", (1021, 620), 535, 1.86, (2076, 1318), 625, .56),
+    403003: Framing("琪", (985, 649), 535, 1.82, (2050, 1338), 615, .59),
 }
 FORMATS = {"bar": (1036, 520), "vertical": (384, 1436), "face": (512, 512)}
 RESTORE = {102003, 202003, 302001}
@@ -55,12 +70,23 @@ def portrait_crop(image, size, face, source_width, anchor):
     return image.crop((left, top, left + source_width, top + source_height)).resize(size, RESAMPLE)
 
 
-def horizontal_card(image, face, width):
+def profile_sprite(image, face, scale, target):
+    bounds = image.getchannel("A").getbbox()
+    figure = image.crop(bounds)
+    figure = figure.resize((round(figure.width * scale), round(figure.height * scale)), RESAMPLE)
+    origin = (round(target[0] - (face[0] - bounds[0]) * scale),
+              round(target[1] - (face[1] - bounds[1]) * scale))
+    canvas = Image.new("RGBA", (4096, 4096))
+    canvas.alpha_composite(figure, origin)
+    return canvas
+
+
+def horizontal_card(image, face, width, eye_height):
     # The retail 518×260 sprite draws inside x=14..503, y=2..233.
     # The remaining logical pixels are reserved for its rounded edge and shadow.
     box = (28, 4, 1008, 468)
     size = (box[2] - box[0], box[3] - box[1])
-    art = portrait_crop(image, size, face, width, (.68, .39))
+    art = portrait_crop(image, size, face, width, (.68, eye_height))
     paper = Image.new("RGBA", size, (249, 249, 249, 255))
     paper.alpha_composite(art)
     mask = Image.new("L", size)
@@ -84,30 +110,22 @@ def prepare(source, output, executable):
         weights = executable.parent / "models" / (MODEL + suffix)
         if hashlib.sha256(weights.read_bytes()).hexdigest() != digest:
             raise ValueError("Unexpected restoration model: " + weights.name)
-    for actor, (name, x, y, width) in ART.items():
+    for actor, frame in ART.items():
         folder = output / str(actor)
         folder.mkdir(exist_ok=True, parents=True)
-        with Image.open(source / (name + "立绘.png")) as original:
+        with Image.open(source / (frame.name + "立绘.png")) as original:
             image = original.convert("RGBA")
+        original_width = image.width
         if actor in RESTORE:
             with tempfile.TemporaryDirectory() as temporary:
                 image = restore_print(image, executable, Path(temporary))
-            x, y, width = x * 2, y * 2, width * 2
-        if image.width == image.height and actor != 102004:
-            full = image.resize((4096, 4096), RESAMPLE)
-        else:
-            # The retail full-figure sprites use a 4096² canvas. Dove, Flavoure
-            # and El occupy roughly 2700–2920 px vertically, ending near y=3600.
-            # The story cutout for Panen has much larger transparent margins.
-            figure = image.crop(image.getchannel("A").getbbox())
-            scale = min(3200 / figure.width, 2820 / figure.height)
-            figure = figure.resize((round(figure.width * scale), round(figure.height * scale)), RESAMPLE)
-            full = Image.new("RGBA", (4096, 4096))
-            full.alpha_composite(figure, ((full.width - figure.width) // 2, 3600 - figure.height))
-        full.save(folder / "full.png")
-        horizontal_card(image, (x, y), width).save(folder / "bar.png")
+        density = image.width / original_width
+        face = tuple(v * density for v in frame.source_face)
+        profile_sprite(image, face, frame.profile_scale / density, frame.profile_face).save(folder / "full.png")
+        horizontal_card(image, face, round(frame.card_width * density), frame.card_face_height).save(folder / "bar.png")
         for key, scale, anchor in (("face", .45, (.5, .47)), ("vertical", .44, (.5, .22))):
-            portrait_crop(image, FORMATS[key], (x, y), round(width * scale), anchor).save(folder / (key + ".png"))
+            crop = portrait_crop(image, FORMATS[key], face, round(frame.closeup_width * density * scale), anchor)
+            crop.save(folder / (key + ".png"))
 
 
 if __name__ == "__main__":

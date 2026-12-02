@@ -196,6 +196,28 @@ class PublicDiscovery(unittest.TestCase):
             (root / (name + ".hash")).write_text(hashlib.md5(b"changed").hexdigest())
             self.assertFalse(_issued_manifest(version, root, stock))
 
+    def test_issued_calendars_reopen_for_every_stock_edition(self):
+        from client_build_catalog import RESOURCE_SERIES, private_package_version
+        from game_dispatch import _stock_patch
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stock = root / "issued"
+            stock.mkdir()
+            blob = b"issued manifest"
+            for series in RESOURCE_SERIES.values():
+                for patch in series.patches:
+                    for digest in ("0" * 64, "f" * 64):
+                        version = private_package_version(digest, patch)
+                        name = PREFIX + "_" + version
+                        (root / (name + ".bytes")).write_bytes(blob)
+                        (root / (name + ".hash")).write_text(hashlib.md5(blob).hexdigest())
+                        (stock / (name + ".sha256")).write_text(hashlib.sha256(blob).hexdigest())
+                        (stock / (name + ".base")).write_text(patch)
+                        self.assertEqual(_stock_patch(version.encode(), root, stock, True, series), patch)
+                        (stock / (name + ".sha256")).write_text("0" * 64)
+                        with self.assertRaises(ValueError):
+                            _stock_patch(version.encode(), root, stock, True, series)
+
     def test_invalid_private_origin(self):
         for value in ("https://8.8.8.8","http://0.0.0.0","file://localhost","http://127.0.0.1/other","http://test@127.0.0.1"):
             with self.subTest(origin=value), self.assertRaises(ValueError):

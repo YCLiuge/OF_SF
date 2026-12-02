@@ -14,7 +14,7 @@ from channel_policy import for_build
 from local_picker import LABEL as PICKER_LABEL, LocalPicker
 
 
-from client_build_catalog import BUILD, PATCH, NOVEMBER_PATCH, EVENING_PATCH, TAPTAP_RESOURCES, RESOURCE_SERIES
+from client_build_catalog import BUILD, PATCH, NOVEMBER_PATCH, EVENING_PATCH, TAPTAP_RESOURCES, RESOURCE_SERIES, source_edition
 
 PATCH_BUNDLES = {version: data.plaza_bundle for version, data in TAPTAP_RESOURCES.patches.items()}
 MANIFEST_SHA = {BUILD: TAPTAP_RESOURCES.base_digest, **{v: data.digest for v, data in TAPTAP_RESOURCES.patches.items()}}
@@ -54,9 +54,14 @@ def _hash(path, algorithm):
 
 
 def _issued_manifest(version, manifests, stock):
-    if not re.fullmatch(rb"[2-4]\d{3}(-\d{2}){5}", version):
+    if not re.fullmatch(rb"[0-9]{4}(?:-[0-9]{2}){5}", version):
         return False
-    name = f"{PREFIX}_{version.decode('ascii')}"
+    stamp = version.decode("ascii")
+    # Previously issued calendars used years 2000–4999. New calendars partition
+    # their four-digit years by source edition, including the later Steam ranges.
+    if not 2000 <= int(stamp[:4]) < 5000 and source_edition(stamp) == stamp:
+        return False
+    name = f"{PREFIX}_{stamp}"
     try:
         expected = (stock / (name + ".sha256")).read_bytes().strip()
         if not re.fullmatch(rb"[0-9a-f]{64}", expected):
