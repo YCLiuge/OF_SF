@@ -45,6 +45,17 @@ py -3 tools/package_server.py --base "OverField-OnlineServer-1.1.12-Linux-x86_64
   ```powershell
   py -3 tools/export_reward_names.py String_Simplified.json --items OverField-Server/resources/data/Item.json
   ```
+- **隐藏角色立绘**。按 `tools/hidden-portrait-sources.json` 的文件名准备七张源图。草芥使用 2025 年 PC 版的 4096 × 4096 角色原画，潘恩使用原版剧情透明图，另外五人使用清单所列的公开图片。工具会核对原图和模型指纹，为每人分别输出全身、编队、头像和竖卡。仅威和卡的公开图在制作时使用插画模型恢复线条。[制作工具及模型](https://github.com/xinntao/Real-ESRGAN/releases/tag/v0.2.5.0)
+  ```powershell
+  py -3 tools/prepare_hidden_portraits.py "<原图目录>" "<原生卡图输出目录>" --restorer "<Real-ESRGAN 20220424 目录>/realesrgan-ncnn-vulkan.exe"
+  py -3 tools/build_role_portraits.py "<Character_15 原版素材包>" "<原生卡图输出目录>" OverField-Server/resources/operator/role-portraits.bundle
+  ```
+
+  打包工具读回所有角色贴图后会输出字节数、SHA256 和 Unity CRC。换图时同步更新 `resource-sources.json` 的大小和 SHA256，以及 `app/hidden_character_assets.py` 的 SHA256 和 Unity CRC，再用原版客户端的热更新流程验收。
+
+  原版「鸽」的角色资源将全身图、编队横卡、头像和竖卡分别存储。全身画布为 4096×4096，横卡为 518×260，头像为 256×256，竖卡为 192×718。制图时可以保留较大的母图，打包时各槽使用对应的原版纹理大小。编队界面按实际纹理尺寸排图，直接把双倍横卡放进包会盖住相邻角色。
+
+  校对详情页时，在 4096×4096 画布上预览从约 (636, 1018) 开始的 1920×1080 区域。这个取景范围来自原版格和七位探索员的游戏截图。以格的双眼中心约 (2030, 1304) 为参考，按角色的发型、帽子和姿势调整画面。横卡另有自己的取景范围，需在 518×260 下复核发顶和左侧文字区。
 
 ## 4. 常用回归与性能基准脚本
 

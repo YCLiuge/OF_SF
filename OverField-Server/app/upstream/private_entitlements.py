@@ -423,6 +423,58 @@ def grant_new_roster(player):
             db.set_item_detail(player, make_item(template, 1, player).SerializeToString(), template)
 
 
+def restore_unfinished_roster(player):
+    """Backfill the seven restored roles on first login, including previously imported saves."""
+    from hidden_characters import ROLES
+    from private_field_gathering import upgrade_tools
+    from utils import db
+    from utils.pb_create import make_item
+
+    if not db.conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) "
+                           "VALUES(?,'private_entitlements','restored-roster-v1')", (player,)).rowcount:
+        return
+    db.conn.execute("""INSERT INTO instance(player_id,instance_id)
+        SELECT ?,coalesce(max(instance_id),0) FROM items_s WHERE player_id=?
+        ON CONFLICT(player_id) DO UPDATE SET instance_id=max(instance_id,excluded.instance_id)""", (player, player))
+    added = []
+    for key in ROLES:
+        existing = db.get_characters(player, key)
+        if not existing:
+            added.append(db.add_character(player, key))
+            continue
+        # Some imported builds already let the player own the role. Preserve
+        # their levels, chosen equipment, dyes and presets, filling only holes.
+        actor = pb.Character.FromString(existing[0])
+        cfg = res.index("Character", "character")[key]
+        for ix, skill in enumerate([*cfg["spell_i_ds"][:2], cfg["ex_spell_i_ds"][0]]):
+            if len(actor.character_skill_list) <= ix:
+                actor.character_skill_list.add()
+            slot = actor.character_skill_list[ix]
+            if not slot.skill_id:
+                slot.skill_id = skill
+                slot.skill_level = max(slot.skill_level, 1)
+        if not actor.equipment_presets:
+            actor.equipment_presets.add(preset_index=0)
+        if not actor.equipment_presets[0].weapon:
+            item = make_item(cfg["default_weapon_i_d"], 1, player)
+            weapon = item.main_item.weapon
+            weapon.wearer_id = key
+            db.set_item_detail(player, item.SerializeToString(), instance_id=weapon.instance_id)
+            actor.equipment_presets[0].weapon = weapon.instance_id
+        if not actor.outfit_presets:
+            for ix in range(3):
+                actor.outfit_presets.add(preset_index=ix)
+        for preset in actor.outfit_presets:
+            if not preset.clothes:
+                preset.clothes = cfg["cloth_i_d"]
+            if not preset.hair:
+                preset.hair = cfg["hair_i_d"]
+        blob = actor.SerializeToString()
+        if blob != existing[0]:
+            db.set_character(player, key, blob)
+    upgrade_tools(player, added)
+
+
 def grant_weapon_templates(conn, player, templates):
     from private_collection_queries import remember_item
     from private_field_gathering import restore_legacy_rod_wear

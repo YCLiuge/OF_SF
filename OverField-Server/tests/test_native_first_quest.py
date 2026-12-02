@@ -18,7 +18,7 @@ def run(root, resources):
     game = LocalGameService(identity, root, resources, port=0)
 
     def connect(profile):
-        sock, _, player_id = login(game.port, identity.issue_ticket(*profile))
+        sock, _, player_id = login(game.port, identity.issue_ticket(*profile),resource_version="5000-01-01-00-00-00")
         main, _ = join_after_intro(sock)
         states = {r.quest_id:r.status for r in main.quest_detail.quests}
         return sock, player_id, states
@@ -57,7 +57,7 @@ def run(root, resources):
         with c:
             assert 100011 not in progress
             assert accept(c).quest_id == 100011
-            assert call(c,"UpdateTeam",char1=102003)[0].status==pb.StatusCode_CharNotExist
+            assert call(c,"UpdateTeam",char1=999999)[0].status==pb.StatusCode_CharNotExist
             assert 2000 in {g.gacha_id for g in call(c,"GachaList")[0].gachas}
             assert call(c,"ClaimQuestReward",quest_id=1000001,quest_type=pb.EQuestType_MainQuest)[0].status==pb.StatusCode_BAD_REQ
             assert call(c,"NpcTalk",id=11000111)[0].status == pb.StatusCode_BAD_REQ
@@ -148,17 +148,46 @@ def run(root, resources):
             assert call(c,"Tutorial",tutorial_id=25)[0].status==pb.StatusCode_BAD_REQ
             assert call(c,"ClaimQuestReward",quest_id=1000001,quest_type=pb.EQuestType_MainQuest)[0].status==pb.StatusCode_REPEAT_GET_REWARD
             assert {k:owned(k,pid) for k in obtained}==post_claim
-        other, _, states = connect(two)
+        other, older, states = connect(two)
         with other:
             assert not any(k in states for k in (100011,100012,100013))
             assert call(other,"Tutorial",tutorial_id=23)[0].status==pb.StatusCode_BAD_REQ
-            assert call(other,"UpdateTeam",char1=102003)[0].status==pb.StatusCode_CharNotExist
+            assert call(other,"UpdateTeam",char1=999999)[0].status==pb.StatusCode_CharNotExist
+            from hidden_characters import ROLES, BODY_DONORS
+            for key in (*ROLES, *BODY_DONORS):
+                assert call(other,"UpdateTeam",char1=key)[0].status==pb.StatusCode_OK
             assert not call(other,"GachaRecord",gacha_id=2000,page=1)[0].records
             assert call(other,"ClaimQuestReward",quest_id=1000001,quest_type=pb.EQuestType_MainQuest)[0].status==pb.StatusCode_BAD_REQ
         # A full service restart restores the roster, equipment, story claim and recruitment history.
         game.stop()
+        with closing(sqlite3.connect(root/"game.sqlite")) as saved, saved:
+            saved.execute("DELETE FROM claimed_rewards WHERE player_id=? AND key='restored-roster-v1'", (older,))
+            saved.execute("DELETE FROM characters WHERE player_id=? AND character_id=102003", (older,))
+            role = pb.Character.FromString(saved.execute("SELECT character_blob FROM characters "
+                "WHERE player_id=? AND character_id=202003", (older,)).fetchone()[0])
+            role.level = 19
+            role.character_skill_list[0].ClearField("skill_id")
+            role.character_skill_list[0].skill_level = 4
+            saved.execute("UPDATE characters SET character_blob=? WHERE player_id=? AND character_id=202003",
+                          (role.SerializeToString(),older))
         game.start()
-        c, _, same = login(game.port,identity.issue_ticket(*one))
+        # An unversioned older relay neither loads a restored leader nor changes
+        # the saved formation. On an upgraded client this same save resumes it.
+        legacy, _, _ = login(game.port, identity.issue_ticket(*two), resource_version="")
+        with legacy:
+            old_main, old_scene = join_after_intro(legacy)
+            assert not {r.character_id for r in old_main.characters}.intersection((*ROLES,*BODY_DONORS))
+            assert old_main.team.char1 == 101001 and old_scene.data.players[0].team.char1.char_id == 101001
+            assert call(legacy,"UpdateTeam",char1=202003)[0].status == pb.StatusCode_CharNotExist
+        resumed, _, _ = login(game.port, identity.issue_ticket(*two),resource_version="5000-01-01-00-00-00")
+        with resumed:
+            fresh, scene = join_after_intro(resumed)
+            assert fresh.team.char1 == 403004 and scene.data.players[0].team.char1.char_id == 403004
+            restored = {c.character_id:c for c in fresh.characters}
+            assert ROLES.keys() <= restored.keys()
+            assert restored[202003].level == 19 and restored[202003].character_skill_list[0].skill_level == 4
+            assert all(s.skill_id for s in restored[202003].character_skill_list)
+        c, _, same = login(game.port,identity.issue_ticket(*one),resource_version="5000-01-01-00-00-00")
         with c:
             main,_=join_after_intro(c)
             for phase,label in reports:

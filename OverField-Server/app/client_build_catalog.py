@@ -1,5 +1,6 @@
 """Verified Windows client build and resource identities shared by the player and asset mirror."""
 from functools import lru_cache
+from datetime import datetime, timedelta
 import json
 from pathlib import Path
 import re
@@ -23,6 +24,32 @@ BUILD = "2026-10-21-14-05-50"
 PATCH = "2026-11-07-22-39-35"
 NOVEMBER_PATCH = "2026-11-25-10-44-03"
 EVENING_PATCH = "2026-11-25-19-54-41"
+STEAM_BASE = "2026-10-24-12-00-58"
+STEAM_NOVEMBER = "2026-11-25-17-28-12"
+
+# All generated calendars use the retail date format. Each edition has room for
+# a full 32-bit content fingerprint without overlapping an adjacent edition.
+PRIVATE_RESOURCE_YEARS = {PATCH:4600, NOVEMBER_PATCH:4800, EVENING_PATCH:5000,
+                          STEAM_BASE:6000, STEAM_NOVEMBER:6200}
+BILIBILI_EVENING = "2026-11-25-19-54-31"  # Shares the national evening configuration bundle.
+
+
+def private_package_version(digest, edition=PATCH):
+    if edition == BILIBILI_EVENING:
+        edition = EVENING_PATCH
+    return (datetime(PRIVATE_RESOURCE_YEARS[edition], 1, 1) +
+            timedelta(seconds=int(digest[:8], 16))).strftime("%Y-%m-%d-%H-%M-%S")
+
+
+def source_edition(version):
+    if version == BILIBILI_EVENING:
+        return EVENING_PATCH
+    if re.fullmatch(r"[0-9]{4}(?:-[0-9]{2}){5}", version):
+        year = int(version[:4])
+        for edition, start in PRIVATE_RESOURCE_YEARS.items():
+            if start <= year <= start + 136:
+                return edition
+    return version
 TAPTAP_RESOURCES = ResourceSeries(
     BUILD, "cb7dd3bb6e9ed0702ceb3c1ca96f43998d4af904327ba4c349224947d976f8be",
     {

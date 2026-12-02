@@ -578,6 +578,12 @@
       "source": "TapTap PC 1.1.12",
       "detail": "Recruit names, editions and reduced character/poster previews; tools/export_gacha_cards.py"
     },
+    "resources/operator/role-portraits.bundle": {
+      "sha256": "1c7e1bcbee23c8ccaa5d692f105a396919ebbbbdc1d5ad2510e466259d862670",
+      "bytes": 15158019,
+      "source": "Retail PC 2025 Sagel illustration, five BWIKI 开放空间 illustrations, and the original Panen bustshot and sprite geometry from TapTap PC 1.1.12",
+      "detail": "tools/hidden-portrait-sources.json, tools/prepare_hidden_portraits.py and tools/build_role_portraits.py"
+    },
     "resources/operator/phone-case-previews.bundle": {
       "sha256": "9508ac9fbe1ff05185bc44112b7da48a2ef537a911033e6f62d6913e039bbe88",
       "bytes": 321250,

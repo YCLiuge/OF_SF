@@ -90,6 +90,11 @@ class Handler(PacketHandler):
         make_ScenePlayer(session)
         # Cross-server publication is disabled.
 
+        if not session.restored_roster:
+            from hidden_characters import REQUIRES_RESOURCES, compatible_team
+            characters = [r for r in characters if r.character_id not in REQUIRES_RESOURCES]
+            rsp.team.char1, rsp.team.char2, rsp.team.char3 = compatible_team(
+                (rsp.team.char1, rsp.team.char2, rsp.team.char3))
         rsp.characters.extend(characters)
 
         rsp.scene_id = session.scene_id

@@ -1,5 +1,4 @@
 """Build a private, content-addressed YooAsset data package for the PC 1.1.12 plaza."""
-from datetime import datetime, timedelta
 import hashlib
 import struct
 import zlib
@@ -392,6 +391,8 @@ def updated_bundle(blob, config):
         from realm_blessings import dates
         edit_dates(node,layout[0],"BlessingTree",1,2,{row["id"]:dates(row) if row["enabled"] else (OFF_START,OFF_END)
                     for row in config["blessings"]})
+    from hidden_character_assets import apply as restore_characters
+    restore_characters(node)
     blocks = []
     offset = 0
     for i,(size,raw) in enumerate(chunks):
@@ -400,6 +401,15 @@ def updated_bundle(blob, config):
             struct.pack_into(">IIH",info,20+10*i,size,size,0)
         blocks.append(raw)
         offset += size
+    if offset < len(node):
+        directory = 20 + 10*n
+        if struct.unpack_from(">IQQ", info, directory) != (1, 0, offset):
+            raise ValueError("Unexpected UnityFS serialized file directory")
+        struct.pack_into(">Q", info, directory+12, len(node))
+        extra = node[offset:]
+        info[directory:directory] = struct.pack(">IIH", len(extra), len(extra), 0)
+        struct.pack_into(">I", info, 16, n+1)
+        blocks.append(extra)
     # Retain compressed payload blocks outside the edited TextAssets.
     start_data = (start_info+len(info)+15)&~15
     output = bytearray(blob[:start_info])
@@ -411,14 +421,17 @@ def updated_bundle(blob, config):
 
 
 def build(manifest, blob, config, patch, prefix):
+    from hidden_character_assets import portrait_bundle
+    from sprite_manifest import add_bundles
     bundle, unity_crc = updated_bundle(blob, config)
-    manifest, preview_name, previews = phone_case_assets.add_to_manifest(manifest, patch)
+    manifest, sprites = add_bundles(manifest, patch, (phone_case_assets.sprite_bundle(), portrait_bundle()))
     digest = hashlib.md5(bundle).hexdigest()
     # The release client uses date-shaped package versions. Keep the native format.
     revision = hashlib.sha256(bundle)
     revision.update(manifest)
     key = revision.hexdigest()
-    version = (datetime(2100,1,1)+timedelta(seconds=int(key[:9],16))).strftime("%Y-%m-%d-%H-%M-%S")
+    from hidden_characters import package_version
+    version = package_version(key, patch)
     name = f"{prefix}_{version}"
     base_digest=hashlib.md5(blob).hexdigest()
     _,crc,stock_unity_crc=KNOWN_BUNDLES[base_digest]
@@ -434,4 +447,4 @@ def build(manifest, blob, config, patch, prefix):
     changed[p+34:p+42] = struct.pack("<I",zlib.crc32(bundle)).hex().encode()
     struct.pack_into("<Q",changed,p+42,len(bundle))
     return version, {name+".bytes":bytes(changed),name+".hash":hashlib.md5(changed).hexdigest().encode(),
-                     digest+".bundle":bundle, preview_name:previews}
+                     digest+".bundle":bundle, **sprites}

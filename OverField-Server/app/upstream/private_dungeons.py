@@ -151,7 +151,10 @@ def enter(session, req, rsp, restart=False):
         return pb.StatusCode_DungeonUnlock
     team = [req.char1, req.char2, req.char3]
     members = [cid for cid in team if cid]
-    if not req.char1 or len(members) != len(set(members)) or any(not db.get_characters(pid, cid) for cid in members):
+    from hidden_characters import REQUIRES_RESOURCES
+    if (not req.char1 or len(members) != len(set(members)) or
+            (not session.restored_roster and REQUIRES_RESOURCES.intersection(members)) or
+            any(not db.get_characters(pid, cid) for cid in members)):
         return pb.StatusCode_BAD_REQ
     data = load(pid, did)
     if not session.dungeon[0] or restart:

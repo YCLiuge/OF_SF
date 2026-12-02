@@ -196,6 +196,28 @@ class PublicDiscovery(unittest.TestCase):
             (root / (name + ".hash")).write_text(hashlib.md5(b"changed").hexdigest())
             self.assertFalse(_issued_manifest(version, root, stock))
 
+    def test_issued_calendars_reopen_for_every_stock_edition(self):
+        from client_build_catalog import RESOURCE_SERIES, private_package_version
+        from game_dispatch import _stock_patch
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stock = root / "issued"
+            stock.mkdir()
+            blob = b"issued manifest"
+            for series in RESOURCE_SERIES.values():
+                for patch in series.patches:
+                    for digest in ("0" * 64, "f" * 64):
+                        version = private_package_version(digest, patch)
+                        name = PREFIX + "_" + version
+                        (root / (name + ".bytes")).write_bytes(blob)
+                        (root / (name + ".hash")).write_text(hashlib.md5(blob).hexdigest())
+                        (stock / (name + ".sha256")).write_text(hashlib.sha256(blob).hexdigest())
+                        (stock / (name + ".base")).write_text(patch)
+                        self.assertEqual(_stock_patch(version.encode(), root, stock, True, series), patch)
+                        (stock / (name + ".sha256")).write_text("0" * 64)
+                        with self.assertRaises(ValueError):
+                            _stock_patch(version.encode(), root, stock, True, series)
+
     def test_invalid_private_origin(self):
         for value in ("https://8.8.8.8","http://0.0.0.0","file://localhost","http://127.0.0.1/other","http://test@127.0.0.1"):
             with self.subTest(origin=value), self.assertRaises(ValueError):
@@ -304,6 +326,8 @@ class MountedClient(unittest.TestCase):
     def test_item_icon_paths_from_stock_package(self):
         from copy import copy
         from plaza_assets import ABYSS_SHEETS, ITEM_ICON_SHEETS, _fields, item_icon_replacements
+        from hidden_character_assets import portrait_bundle, text_asset
+        from hidden_characters import ROLES, artwork, supports_roster
         from test_native_blessing_calendar import inspect_bundle
         assets = copy(self.dispatch.assets)
         assets.plaza_config = None
@@ -320,16 +344,20 @@ class MountedClient(unittest.TestCase):
         files = assets.plaza_versions[version]
         updated = inspect_bundle(next(data for name, data in files.items() if name.endswith(".bundle")))
         start, size = ITEM_ICON_SHEETS[digest]
-        end = start + size
         abyss_sheets = ABYSS_SHEETS.get(digest, ())
         untouched = 0
         limit_row = b"\x08\x0b\x12\x13Player_Friend_Count\x1a\x03"
         limit_at = original.index(limit_row) + len(limit_row)
         self.assertEqual((original[limit_at:limit_at+3],updated[limit_at:limit_at+3]),(b"200",b"500"))
-        for offset, length in sorted(((start,size), (limit_at,3), *abyss_sheets)):
+        self.assertTrue(supports_roster(version))
+        allowed = [(24,8), (limit_at,3), *abyss_sheets]
+        for sheet in ("Character", "UI"):
+            meta, obj, length, _, _ = text_asset(original, sheet)
+            allowed.extend(((meta+8,12), (obj,length)))
+        for offset, length in sorted(allowed):
             self.assertEqual(original[untouched:offset],updated[untouched:offset])
             untouched = offset + length
-        self.assertEqual(original[untouched:],updated[untouched:])
+        self.assertEqual(original[untouched:],updated[untouched:len(original)])
 
         def records(data, span):
             offset, length = span
@@ -349,8 +377,9 @@ class MountedClient(unittest.TestCase):
                 else:
                     self.assertIn(2,old)  # Scheduled season, with both dates preserved.
 
-        def rows(data):
-            left, right = next((a, b) for number, a, b in _fields(data, start, end) if number == 1)
+        def rows(data, group=1):
+            _, _, _, start, size = text_asset(data, "UI")
+            left, right = next((a, b) for number, a, b in _fields(data, start, start+size) if number == group)
             return {next(_fields(data, a, b))[1]: tuple(data[i:j] for field, i, j in _fields(data, a, b)
                                                        if field == 2)
                     for field, a, b in _fields(data, left, right) if field == 1}
@@ -374,7 +403,17 @@ class MountedClient(unittest.TestCase):
             for path in (set(after) - set(before)) - {b""}:
                 self.assertIn(art_root + path.lower() + b".png", folded_paths)
             expected[item] = after
-        self.assertEqual(rows(updated), expected)
+        restored = {key: tuple(s.encode() for s in artwork(key, 1)) for key in ROLES}
+        self.assertEqual(rows(updated), expected | restored)
+        party = rows(original, 2)
+        party.update({key: tuple(s.encode() for s in artwork(key, 2)) for key in ROLES})
+        self.assertEqual(rows(updated, 2), party)
+        _, _, portraits, paths = portrait_bundle()
+        self.assertEqual(files[hashlib.md5(portraits).hexdigest()+".bundle"], portraits)
+        for path in paths:
+            full = ART_ROOT + path + b".png"
+            record = bytes(2) + struct.pack("<H", len(full)) + full + bytes(4)
+            self.assertIn(record + struct.pack("<I", self.series.patches[assets.patch].bundle_count+1), manifest)
         self.assertEqual(assets.select_plaza({}, instant=before_replay), version)
 
     def test_scheduled_plaza_package(self):

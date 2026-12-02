@@ -224,9 +224,16 @@ def run(root,resources):
                     c.sendall(encode(MsgId.VerifyLoginTokenReq,pb.VerifyLoginTokenReq(sdk_uid="development-uid",login_token="development-proof").SerializeToString(),1))
                     h,b=receive(c)
                     assert pb.VerifyLoginTokenRsp.FromString(b).user_id==1000000+index
-                    c.sendall(encode(MsgId.PlayerLoginReq,pb.PlayerLoginReq().SerializeToString(),2))
+                    from client_build_catalog import private_package_version
+                    version = private_package_version("1"*64) if index == 1 else "unknown-player-version"
+                    login = pb.PlayerLoginReq(resource_version=version, client_version="local-client-metadata")
+                    begin = len(seen)
+                    c.sendall(encode(MsgId.PlayerLoginReq,login.SerializeToString(),2))
                     h,b=receive(c)
                     assert pb.PlayerLoginRsp.FromString(b).player_name==payload["nickname"]
+                    forwarded = pb.PlayerLoginReq(resource_version=version).SerializeToString() if index == 1 else b""
+                    assert encode(MsgId.PlayerLoginReq,forwarded,2) in seen[begin:]
+                    assert b"local-client-metadata" not in b"".join(seen[begin:])
                     main,scene=join(c)
                     assert main.player_name==payload["nickname"] and main.player_id==1000000+index
                     if index==1:
