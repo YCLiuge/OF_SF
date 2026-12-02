@@ -201,8 +201,10 @@ class RemotePlayer:
         from hidden_characters import supports_roster
         from client_build_catalog import BUILD, BILIBILI_EVENING, PRIVATE_RESOURCE_YEARS
         forward = pb.PlayerLoginReq()
-        if supports_roster(request.resource_version) or request.resource_version in (*PRIVATE_RESOURCE_YEARS, BUILD, BILIBILI_EVENING):
-            forward.resource_version = request.resource_version
+        resource_version = request.resource_version
+        if (supports_roster(resource_version) or resource_version in PRIVATE_RESOURCE_YEARS
+                or resource_version in (BUILD, BILIBILI_EVENING)):
+            forward.resource_version = resource_version
         elif request.client_version in PRIVATE_RESOURCE_YEARS:
             forward.resource_version = request.client_version
         stream.sendall(encode(MsgId.PlayerLoginReq,forward.SerializeToString(),head.packet_id))

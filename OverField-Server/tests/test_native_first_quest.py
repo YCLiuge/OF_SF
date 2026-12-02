@@ -12,13 +12,15 @@ from test_game_realm import join_after_intro, login, next_msg
 
 
 def run(root, resources):
+    from client_build_catalog import private_package_version
+    restored_version = private_package_version("1" * 64)
     identity = LocalIdentity(root / "identity.sqlite3")
     one = identity.create_profile("主线测试甲")
     two = identity.create_profile("主线测试乙")
     game = LocalGameService(identity, root, resources, port=0)
 
     def connect(profile):
-        sock, _, player_id = login(game.port, identity.issue_ticket(*profile))
+        sock, _, player_id = login(game.port, identity.issue_ticket(*profile), resource_version=restored_version)
         main, _ = join_after_intro(sock)
         states = {r.quest_id:r.status for r in main.quest_detail.quests}
         return sock, player_id, states
@@ -179,7 +181,7 @@ def run(root, resources):
             assert not {r.character_id for r in old_main.characters}.intersection((*ROLES,*BODY_DONORS))
             assert old_main.team.char1 == 101001 and old_scene.data.players[0].team.char1.char_id == 101001
             assert call(legacy,"UpdateTeam",char1=202003)[0].status == pb.StatusCode_CharNotExist
-        resumed, _, _ = login(game.port, identity.issue_ticket(*two))
+        resumed, _, _ = login(game.port, identity.issue_ticket(*two), resource_version=restored_version)
         with resumed:
             fresh, scene = join_after_intro(resumed)
             assert fresh.team.char1 == 403004 and scene.data.players[0].team.char1.char_id == 403004
@@ -187,7 +189,7 @@ def run(root, resources):
             assert ROLES.keys() <= restored.keys()
             assert restored[202003].level == 19 and restored[202003].character_skill_list[0].skill_level == 4
             assert all(s.skill_id for s in restored[202003].character_skill_list)
-        c, _, same = login(game.port,identity.issue_ticket(*one))
+        c, _, same = login(game.port,identity.issue_ticket(*one), resource_version=restored_version)
         with c:
             main,_=join_after_intro(c)
             for phase,label in reports:
