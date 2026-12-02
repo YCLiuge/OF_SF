@@ -89,6 +89,16 @@ def tick(session):
         session.send(MsgId.GatherSceneLimitRecoveryNotice,out,0)
 
 
+def restore_legacy_rod_wear(conn, player, weapon):
+    template = STARTER["fishing_rod_instance_id"]
+    if weapon.weapon_id != template:
+        return
+    wear = conn.execute("SELECT v FROM player_kv WHERE player_id=? AND ns='fishing_rod_wear' AND k=?",
+                        (player, str(template))).fetchone()
+    if wear:
+        weapon.durability = max(0, weapon.durability - max(0, int(wear[0])))
+
+
 def upgrade_tools(player, chars, new_items=None):
     """The old realm wrote starter templates into equipment slots without issuing weapon instances."""
     starters = {slot:template for slot,template in STARTER.items() if slot in TOOLS}
@@ -118,11 +128,7 @@ def upgrade_tools(player, chars, new_items=None):
     for actor,slot,template in missing:
         if template not in owned:
             detail = make_item(template,1,player)
-            if slot == "fishing_rod_instance_id":
-                # A cast with a template-only rod used to save its wear outside the inventory.
-                wear = db.conn.execute("SELECT v FROM player_kv WHERE player_id=? AND ns='fishing_rod_wear' AND k=?",
-                                       (player,str(template))).fetchone()
-                detail.main_item.weapon.durability = max(0,weapons[template]["durability"]-(int(wear[0]) if wear else 0))
+            restore_legacy_rod_wear(db.conn, player, detail.main_item.weapon)
             key = detail.main_item.weapon.instance_id
             # Older clients and saves already reference this number as a UUID. Reserve it only if
             # the player's normal allocator has never reached it and no equipment owns the slot.

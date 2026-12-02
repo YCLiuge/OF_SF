@@ -310,6 +310,7 @@ def grant_new_roster(player):
 
 def grant_weapon_templates(conn, player, templates):
     from private_collection_queries import remember_item
+    from private_field_gathering import restore_legacy_rod_wear
     from utils.pb_create import make_item
 
     wanted = set(templates)
@@ -322,6 +323,7 @@ def grant_weapon_templates(conn, player, templates):
     largest, = conn.execute("SELECT COALESCE(MAX(instance_id),0) FROM items_s WHERE player_id=?", (player,)).fetchone()
     for template in sorted(wanted):
         detail = make_item(template, 1, player, connection=conn, minimum_instance_id=largest+1)
+        restore_legacy_rod_wear(conn, player, detail.main_item.weapon)
         raw = detail.SerializeToString()
         conn.execute("INSERT INTO items_s(player_id,instance_id,item_detail_blob) VALUES(?,?,?)",
                      (player, detail.main_item.weapon.instance_id, raw))

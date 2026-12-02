@@ -74,6 +74,16 @@ def legacy_rod_login(host, roles, ask):
     sock, _, player = login(host.port, roles.issue_ticket(*ident))
     with sock:
         with host.lock, db.conn:
+            # Simulate the old format: the starter rod is only referenced by its template.
+            raw = db.get_characters(player, hero)[0]
+            main_actor = pb.Character.FromString(raw)
+            main_actor.gather_weapon = main_actor.character_appearance.fishing_rod_instance_id = template
+            db.set_character(player, hero, main_actor.SerializeToString())
+            for blob in db.get_item_detail(player, table="items_s"):
+                item = pb.ItemDetail.FromString(blob).main_item
+                if item.HasField("weapon") and item.weapon.weapon_id == template:
+                    db.conn.execute("DELETE FROM items_s WHERE player_id=? AND instance_id=?",
+                                    (player, item.weapon.instance_id))
             unequipped = db.add_character(player, empty)
             unequipped.character_appearance.fishing_rod_instance_id = 0
             db.set_character(player, empty, unequipped.SerializeToString())
@@ -110,6 +120,7 @@ def legacy_rod_login(host, roles, ask):
             # A subsequent character award must resolve to a usable shared rod in that same packet.
             from private_gacha import award
             delta, notice = pb.ItemDetail(), pb.PackNotice()
+            db.conn.execute("DELETE FROM characters WHERE player_id=? AND character_id=?", (player, recruited))
             award(player, recruited, delta, notice)
             assert delta.main_item.character.character_appearance.fishing_rod_instance_id == rod_id
             assert sum(pb.ItemDetail.FromString(b).main_item.weapon.weapon_id == template

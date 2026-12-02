@@ -106,6 +106,11 @@ def run(directory,resources):
         conn.execute("DELETE FROM claimed_rewards WHERE player_id=? AND key=?", (a,PHONE_VERSION))
         conn.execute("DELETE FROM claimed_rewards WHERE player_id=? AND key=?", (a,APPEARANCE_VERSION))
         conn.execute("DELETE FROM items WHERE player_id=? AND item_id IN (5001,4000)", (a,))
+        for instance, raw in conn.execute("SELECT instance_id,item_detail_blob FROM items_s WHERE player_id=?", (a,)).fetchall():
+            gear = pb.ItemDetail.FromString(raw).main_item
+            if gear.HasField("weapon") and gear.weapon.weapon_id == 1006001:
+                conn.execute("DELETE FROM items_s WHERE player_id=? AND instance_id=?", (a, instance))
+        conn.execute("INSERT INTO player_kv VALUES(?,'fishing_rod_wear','1006001',17)", (a,))
         conn.execute("DELETE FROM items WHERE player_id=? AND item_id=7001", (a,))
         set_amount(conn,a,8001,0)
         set_amount(conn,a,8002,9)
@@ -129,6 +134,10 @@ def run(directory,resources):
             assert item(conn,a,101).main_item.base_item.num==7
             assert [item(conn,a,k).main_item.base_item.num for k in (7001,8001,8002)] == [1,1,9]
             assert [item(conn,a,k).main_item.base_item.num for k in (5001,4000)] == [1,1]
+            rods = [pb.ItemDetail.FromString(raw).main_item.weapon
+                    for raw, in conn.execute("SELECT item_detail_blob FROM items_s WHERE player_id=?", (a,))]
+            expected_wear = res.index("Weapon", "weapon")[1006001]["durability"] - 17
+            assert [w.durability for w in rods if w.weapon_id == 1006001] == [expected_wear]
             assert all(item(conn,b,k).main_item.base_item.num==INITIAL_BALANCE for k in CURRENCY_IDS)
             assert item(conn,b,10).main_item.base_item.num==43
             assert item(conn,b,clothing).SerializeToString()==raw_outfit

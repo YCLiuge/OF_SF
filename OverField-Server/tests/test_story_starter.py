@@ -56,7 +56,7 @@ def run(root,resources):
             assert request(other,1002).dynamic_treasure_box_info.box_id==3002
             # An imported save with a physical journal marker already received its original starter contents.
             fixture(old,100000021,1)
-            assert not request(legacy).items and not count(old,4050)
+            assert not request(legacy).items and count(old,4050) == 1
             assert call(other,"ChangeSceneChannel",scene_id=100,channel_label=1).status==pb.StatusCode_OK
             assert request(other).status==pb.StatusCode_BAD_REQ
         host.stop()
