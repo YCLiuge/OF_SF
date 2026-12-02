@@ -88,7 +88,7 @@ OPERATIONS = {
     "accounts.profile.update": operation("any", "修改指定账号的角色昵称、等级或世界等级。",
         {"account_ref": STRING, "nickname": STRING,
          "level": {"type": "integer", "minimum": 1, "maximum": 100},
-         "world_level": {"type": "integer", "minimum": 0, "maximum": 10}},
+         "world_level": {"type": "integer", "minimum": 0, "maximum": 5}},
         ("account_ref",), 2),
     "accounts.items.mutate": operation("any", "向指定角色背包直接发放物品、修改堆叠物品数量或移除背包物品与实例装备。",
         {"account_ref": STRING,

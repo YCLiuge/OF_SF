@@ -109,7 +109,8 @@ def run(root, resources):
             assert request(sock,"NpcTalk",id=11000311).status==pb.StatusCode_BAD_REQ
             movement(sock,-2538,-2614,278)
             assert request(sock,"NpcTalk",id=11000311).status==pb.StatusCode_OK
-            assert accept(sock,1000003).quest.quest_id==100032
+            # The realm's unlocked star tree already satisfies the double-jump step.
+            assert accept(sock,1000003).quest.quest_id==100033
             assert request(sock,"AbilityBadgePageBoxActive",page=1,box_id=31).status==pb.StatusCode_OK
             assert accept(sock,1000003).quest.quest_id==100033
             assert interact(sock,1000341).status==pb.StatusCode_BAD_REQ

@@ -43,9 +43,9 @@ def run(root, resources):
         for row in _table("Flag","flag").values():
             for part in row["flag_group_info"]:
                 kind=part.get("new_mission_type",normal)
-                if (row.get("icon_i_d"),kind) in ((1,normal),(3,scenic)) and part["index"]==1 and part.get("is_item_unlock"):
+                if (row.get("icon_i_d"),kind) in ((1,normal),(2,normal),(4,normal),(3,scenic)) and part["index"]==1 and part.get("is_item_unlock"):
                     published.setdefault(row["scene_i_d"],[]).append((kind,part["relation_i_d"]))
-        assert Counter(k for entries in published.values() for k,_ in entries)=={normal:58,scenic:42}
+        assert Counter(k for entries in published.values() for k,_ in entries)=={normal:203,scenic:42}
         c,pid=connect(roles[0])
         with c:
             assert flag(c,normal,110210,pb.Start).status==pb.StatusCode_BAD_REQ
@@ -105,7 +105,7 @@ def run(root, resources):
             assert not any(stack(other,k) for k in range(10701005,10701009))
     finally:
         realm.stop()
-    print("PASS all 58 published normal flags and 42 scenic spots, reward deltas, retry after a new match, prior completion, role isolation and restart.")
+    print("PASS all 203 normal battles and 42 scenic spots, reward deltas, retry after a new match, prior completion, role isolation and restart.")
 
 
 if __name__=="__main__":

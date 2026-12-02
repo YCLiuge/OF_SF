@@ -106,7 +106,7 @@ def run(root,resources):
                 assert equip(a,actor,"logging_axe_instance_id").status==pb.StatusCode_OK
                 with realm.lock,db.conn:
                     filler=make_item(20200002,99999,pid)
-                    replace_slots(pid,{i:filler for i in range(1,capacity()+1)})
+                    replace_slots(pid,{i:filler for i in range(1,capacity(pid)+1)})
                 assert gather(a,point).status==pb.StatusCode_Temp_Pack_Is_Full
                 with realm.lock,db.conn:
                     assert not db.conn.execute("SELECT 1 FROM field_gather_counts WHERE player=? AND scope=0 AND place=10301",(pid,)).fetchone()

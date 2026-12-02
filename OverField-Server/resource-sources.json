@@ -577,6 +577,18 @@
       "bytes": 967733,
       "source": "TapTap PC 1.1.12",
       "detail": "Recruit names, editions and reduced character/poster previews; tools/export_gacha_cards.py"
+    },
+    "resources/data/NormalMonsterNodes.json": {
+      "sha256": "b499db592de9823100d9a0d7955c6583eb7175bba9b1790241d7978ae78306c1",
+      "bytes": 7694,
+      "source": "TapTap PC 1.1.12",
+      "detail": "BattleNormal.asset_full_name -> 203 NormalBattle prefabs > MonsterNode.UnitConfigs (UnitID, Index)"
+    },
+    "resources/data/PlayerAbility.json": {
+      "sha256": "ae59523182705d09aa7bbe460f2f3783246f9c71c088952f2be26e46bfa7dc17",
+      "bytes": 63422,
+      "source": "TapTap PC 1.1.12",
+      "detail": "PlayerAbility.json"
     }
   }
 }

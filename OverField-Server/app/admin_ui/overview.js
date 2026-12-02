@@ -371,7 +371,7 @@ export async function renderOverview(host, ctx) {
                       : h('small', 'mono muted-note', '待进图')
                   ),
                   h('td', 'mono', p.username),
-                  h('td', 'mono', p.level ? `Lv.${p.level} / W${p.world_level ?? 1}` : '—'),
+                  h('td', 'mono', p.level ? `Lv.${p.level} / W${p.world_level ?? 0}` : '—'),
                   h('td', 'mono muted-note', fmtPlayerActivity(p)),
                   h('td', null,
                     h('div', 'row-actions',

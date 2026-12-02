@@ -77,35 +77,35 @@ def refresh_seconds(template):
     return (rule.get("refresh_time") or [0])[0]
 
 
-def level_reward(pool, world, level):
+def level_reward(pool, grade, level):
     # These retail pools contain one initial level curve followed by a row for
     # each of the five higher world tiers. The mapping to chests is a realm rule.
     rows = res.index("Reward","reward_item_pool")[pool]["reward_item_pool_group"]
-    if world > 1:
-        return rows[min(world,6)-7]
-    return next((r for r in rows[:-5] if level <= r["max_level_limit"]),rows[-6])
+    higher_tiers = len(res.index("Level", "world_level")) - 1
+    curve_size = len(rows) - higher_tiers
+    if grade > 1:
+        return rows[curve_size + grade - 2]
+    return next((r for r in rows[:curve_size] if level <= r["max_level_limit"]), rows[curve_size - 1])
 
 
 def field_chest_loot(session, supply):
-    from private_ground_loot import drop_pools, equipment_level
+    from private_ground_loot import drop_pools, equipment_level, loot_limits
     pid = session.player_id
-    level,world = db.get_players_info(pid,"level,world_level")
-    world = max(1,world)
-    max_level = min(max(1,level),res.index("Level","world_level")[min(world,6)]["monster_level"])
-    coins = level_reward(1000001,world,level)["item_max_count"]
+    level, grade, max_level = loot_limits(pid)
+    coins = level_reward(1000001,grade,level)["item_max_count"]
     if supply:
         # The official sample contains 76 coins; its exact variance/fatigue
         # is not in the client. Keep this provisional band local to supply boxes.
         coins = random.randint(max(1,coins*4//5),coins)
     rewards = [make_item(101,coins,pid)]
-    gear = drop_pools(world)
+    gear = drop_pools(grade)
     tags = [tag for tag in (2,3) if gear[tag]]
     for _ in range(random.randint(1,2) if tags else 0):
         tag = random.choice(tags)
         item = random.choice(gear[tag])
         rewards.append(make_item(item,1,pid,equipment_level=equipment_level(item,tag,max_level)))
     if supply:
-        stone = level_reward(1000011,world,level)
+        stone = level_reward(1000011,grade,level)
         rewards.append(make_item(stone["item_i_d"],random.randint(stone["item_min_count"],stone["item_max_count"]),pid))
         if random.random() < 0.5:
             materials = res.index("Reward","reward_item_pool")[1000041]["reward_item_pool_group"]
@@ -129,12 +129,14 @@ def loot(session, box, dynamic):
         if not dynamic and refresh_seconds(box):
             return field_chest_loot(session,True)
     items = [make_item(101,10,pid)]
-    world = max(1, db.get_players_info(pid, "world_level")[0])
+    from private_ground_loot import equipment_level, loot_limits
+    _, grade, maximum = loot_limits(pid)
+    items_by_id = res.index("Item", "item")
     eligible = set(res["ReleasedEquipment"]["equipment_ids"])
-    equipment = [r["i_d"] for r in res["Item"]["item"]["datas"] if r["i_d"] in eligible
-                 and 0 < r.get("quality",0) <= world]
+    equipment = [key for key, row in items_by_id.items() if key in eligible and 0 < row.get("quality", 0) <= grade]
     for template in random.sample(equipment, min(len(equipment), random.randint(1,2))):
-        instance = make_item(template,1,pid)
+        tag = items_by_id[template]["new_bag_item_tag"]
+        instance = make_item(template,1,pid,equipment_level=equipment_level(template,tag,maximum))
         if instance and instance.main_item.WhichOneof("item") in ("armor","weapon"):
             items.append(instance)
     return items

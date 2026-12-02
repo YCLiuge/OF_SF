@@ -88,8 +88,12 @@ def test_migrated_history(game, a, player, b, peer):
     assert {row.achieve_id: row.count for row in restored.character_achievement_lst} == goals
     assert list(restored.rewarded_id_lst) == list(goals) and list(restored.has_rewarded_ids) == list(range(1, 11))
     assert not restored.is_unlocked_payment
-    assert call(a, "GetCharacterAchievementBadgeAward", 36, character_id=blue, achievement_id=44010037).status == pb.StatusCode_REPEAT_GET_REWARD
-    assert call(a, "GetCharacterAchievementAward", 37, character_id=blue, reward_index=8).status == pb.StatusCode_REPEAT_GET_REWARD
+    retry = call(a, "GetCharacterAchievementBadgeAward", 36, character_id=blue, achievement_id=44010037)
+    assert retry.status == pb.StatusCode_OK and not retry.update_items
+    assert list(retry.rewarded_achievement_id_lst) == list(goals)
+    assert {row.achieve_id: row.count for row in retry.achieves} == goals
+    retry = call(a, "GetCharacterAchievementAward", 37, character_id=blue, reward_index=8)
+    assert retry.status == pb.StatusCode_OK and not retry.items
 
     with game.lock, db.conn:
         db.add_character(peer, blue)
@@ -103,7 +107,8 @@ def test_migrated_history(game, a, player, b, peer):
     assert {row.achieve_id: row.count for row in legacy.character_achievement_lst} == goals
     assert list(legacy.rewarded_id_lst) == list(goals) and not legacy.has_rewarded_ids
     assert call(b, "GetCharacterAchievementAward", 37, character_id=blue, reward_index=8).status == pb.StatusCode_OK
-    assert call(b, "GetCharacterAchievementAward", 37, character_id=blue, reward_index=8).status == pb.StatusCode_REPEAT_GET_REWARD
+    retry = call(b, "GetCharacterAchievementAward", 37, character_id=blue, reward_index=8)
+    assert retry.status == pb.StatusCode_OK and not retry.items
 
     messages = []
     session = SimpleNamespace(player_id=player, send=lambda message, data, _seq: messages.append((message, data)))
@@ -139,8 +144,8 @@ def run(root, resources):
 
     def connect(profile):
         sock, _, pid = login(game.port, accounts.issue_ticket(*profile))
-        join(sock)
-        return sock, pid
+        main, _ = join(sock)
+        return sock, pid, main
 
     def character(sock,char=hero):
         return call(sock,"GetCharacterAchievementList",20,character_id=char)
@@ -153,8 +158,8 @@ def run(root, resources):
 
     game.start()
     try:
-        a, pid = connect(profiles[0])
-        b, peer = connect(profiles[1])
+        a, pid, _ = connect(profiles[0])
+        b, peer, _ = connect(profiles[1])
         with a, b:
             first = character(a)
             initial = values(first.character_achievement_lst)
@@ -209,10 +214,15 @@ def run(root, resources):
         game.stop()
     game.start()
     try:
-        a, _=connect(profiles[0])
-        b, _=connect(profiles[1])
+        a, _, roster=connect(profiles[0])
+        b, _, peer_roster=connect(profiles[1])
         with a,b:
             assert character(a)==got and values(area(a,1001).achieves)==stage2
+            heroes = {actor.character_id: actor for actor in roster.characters}
+            assert list(heroes[hero].reward_index_lst) == [1,2]
+            assert list(heroes[hero].rewarded_achievement_id_lst) == list(got.rewarded_id_lst)
+            assert heroes[401003].rewarded_achievement_id_lst == character(a,401003).rewarded_id_lst
+            assert next(c for c in peer_roster.characters if c.character_id==401003).rewarded_achievement_id_lst == character(b,401003).rewarded_id_lst
             assert values(character(b).character_achievement_lst)==initial and area(b,1001)==default
             assert call(a, "GetAchieveOneGroup", 34, group_id=60010000).current_group_achieve_info == book
     finally:

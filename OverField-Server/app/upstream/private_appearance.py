@@ -84,13 +84,28 @@ def publish(session,change):
     broadcast(session, change)
 
 
-def broadcast(session, change, outfit_update=None):
+def broadcast(session, change, outfits=None):
     notice=pb.ServerSceneSyncDataNotice(status=pb.StatusCode_OK)
     record=notice.data.add(player_id=session.player_id).server_data.add(action_type=change)
     record.player.CopyFrom(session.scene_player)
-    if outfit_update is not None:
-        slot,outfit=outfit_update
-        getattr(record.player.team,slot).outfit_preset.CopyFrom(outfit)
+    if outfits is not None:
+        from private_consumables import fill_scene, states
+        fill_scene(record.player, states(session.player_id))
+        if session.dungeon[0]:
+            from private_character_life import context
+            from utils.pb_create import make_SceneTeam
+            scope, visit, party = context(session)
+            if not any(actor in outfits for actor in party):
+                return
+            record.player.team.CopyFrom(make_SceneTeam(session.player_id, party, life_scope=(scope, visit)))
+        else:
+            visible = False
+            for _, member in record.player.team.ListFields():
+                if member.char_id in outfits:
+                    member.outfit_preset.CopyFrom(outfits[member.char_id])
+                    visible = True
+            if not visible:
+                return
     if session.dungeon[0]:
         # Each player owns a separate visit, even when the dungeon template matches.
         session.send(MsgId.ServerSceneSyncDataNotice,notice,0)
@@ -103,9 +118,23 @@ WEAR_SLOTS=("hat","hair","clothes","ornament","pend_top","pend_chest","pend_pelv
             "pend_left_hand","pend_right_hand","pend_left_foot","pend_right_foot")
 
 
+def publish_outfits(session, characters):
+    from utils.pb_create import make_SceneCharacterOutfitPreset
+    outfits = {char.character_id: make_SceneCharacterOutfitPreset(session.player_id, char) for char in characters}
+    for slot, member in session.scene_player.team.ListFields():
+        if member.char_id in outfits:
+            session.commit_callbacks.append((member.outfit_preset.CopyFrom, (outfits[member.char_id],)))
+            if slot.name == "char1" and session.fashion_rider and not session.dungeon[0]:
+                from private_chairs import refresh_fashion
+                session.commit_callbacks.append((refresh_fashion, (session,)))
+    broadcast(session, pb.SceneActionType_UPDATE_FASHION, outfits)
+
+
 def valid_preset(player,char_id,preset):
+    from private_consumables import can_cross_dress
     sex=res.index("Character","character").get(char_id,{}).get("new_sex_type")
     fashion=res.index("Fashion","fashion_info")
+    can_cross = can_cross_dress(player, sex)
     for part,slot in enumerate(WEAR_SLOTS):
         key=getattr(preset,slot)
         index=getattr(preset,slot+"_dye_scheme_index")
@@ -114,8 +143,9 @@ def valid_preset(player,char_id,preset):
             continue
         row=fashion.get(key,{})
         category=row.get("new_fashion_type",0)
-        if (not row.get("asset_full_name") or row.get("only_character_i_d") not in (None,0,char_id)
-                or row.get("new_sex_type") not in (None,0,sex)
+        opposite = row.get("new_sex_type") not in (None, 0, sex)
+        if (not row.get("asset_full_name") or (opposite and not can_cross)
+                or (row.get("only_character_i_d") not in (None,0,char_id) and not (opposite and can_cross and slot == "hair"))
                 or (category<3 if slot=="ornament" else category!=part)):
             return False
         raw=db.get_item_detail(player,key)
@@ -125,6 +155,34 @@ def valid_preset(player,char_id,preset):
                 or not data.outfit.dye_schemes[index].is_un_lock):
             return False
     return True
+
+
+def remove_expired_outfits(session, expired, notify):
+    from private_consumables import CROSS_DRESS
+    fashion = res.index("Fashion", "fashion_info")
+    catalog = res.index("Character", "character")
+    result = pb.OutfitPresetUpdateNotice(status=pb.StatusCode_OK)
+    for raw in db.get_characters(session.player_id):
+        char = pb.Character.FromString(raw)
+        spec = catalog.get(char.character_id, {})
+        sex = spec.get("new_sex_type")
+        if CROSS_DRESS.get(sex) not in expired:
+            continue
+        changed = False
+        fallback = {"hair": spec.get("hair_i_d", 0), "clothes": spec.get("cloth_i_d", 0)}
+        for preset in char.outfit_presets:
+            for slot in WEAR_SLOTS:
+                row = fashion.get(getattr(preset, slot), {})
+                if row.get("new_sex_type") not in (None, 0, sex):
+                    setattr(preset, slot, fallback.get(slot, 0))
+                    setattr(preset, slot + "_dye_scheme_index", 0)
+                    changed = True
+        if changed:
+            db.set_character(session.player_id, char.character_id, char.SerializeToString())
+            result.chars.add().CopyFrom(char)
+    if notify and result.chars:
+        session.send(MsgId.OutfitPresetUpdateNotice, result, 0)
+        publish_outfits(session, result.chars)
 
 
 def modify_outfit(session,req,rsp):
@@ -161,16 +219,5 @@ def modify_outfit(session,req,rsp):
     if worn() != before:
         from private_newcomer import record
         record(session, 127)
-    # The team snapshot also carries live poses, equipment and active buffs.
-    for slot in ("char1","char2","char3"):
-        member=getattr(session.scene_player.team,slot)
-        if member.char_id==req.char_id:
-            from utils.pb_create import make_SceneCharacterOutfitPreset
-            outfit=make_SceneCharacterOutfitPreset(player,character)
-            session.commit_callbacks.append((member.outfit_preset.CopyFrom,(outfit,)))
-            if slot=="char1" and session.fashion_rider:
-                from private_chairs import refresh_fashion
-                session.commit_callbacks.append((refresh_fashion,(session,)))
-            broadcast(session,pb.SceneActionType_UPDATE_FASHION,(slot,outfit))
-            break
+    publish_outfits(session, (character,))
     return pb.StatusCode_OK

@@ -522,8 +522,11 @@ def update_profile(state, data: dict, *, live_game=None) -> dict:
             conn.execute("UPDATE players SET level=? WHERE player_id=?", (int(new_level), pid))
             changes["level"] = int(new_level)
         if new_wlevel is not None:
-            conn.execute("UPDATE players SET world_level=? WHERE player_id=?", (int(new_wlevel), pid))
-            changes["world_level"] = int(new_wlevel)
+            from private_world_levels import select_level, tiers
+            if type(new_wlevel) is not int or new_wlevel not in tiers():
+                raise ValueError("世界等级须为 0–5。")
+            select_level(conn, pid, new_wlevel)
+            changes["world_level"] = new_wlevel
 
         realm_gm.setup(conn)
         realm_gm.audit(

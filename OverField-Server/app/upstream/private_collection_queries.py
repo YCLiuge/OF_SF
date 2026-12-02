@@ -43,12 +43,13 @@ def moon_scene(mid, kind):
     config=res.index("CollectionItem","collection_item").get(mid)
     if not config or config.get("new_collection_type")!=kind:
         return None
-    # The original 11001xxx–11005xxx world families are verified by of-ps and the PC table.
-    family=mid//1000
-    if kind==10 and 11001<=family<=11005:
-        return family-11000
-    if kind==11 and family//100 in (111,112) and 1<=family%100<=5:
-        return family%100
+    # The two map digits are shared with each scene's other CollectionItem markers.
+    # Concert, Christmas, hotpot and school use 50..53 for scenes 1000..1003.
+    area = mid // 1000 % 100
+    if 1 <= area <= 5:
+        return area
+    if 50 <= area <= 53:
+        return 1000 + area - 50
     return None
 
 
@@ -61,9 +62,11 @@ def collect_moon(session,req,rsp):
     mid=req.moon_id
     rsp.moon_id=mid
     if session.dungeon[0] or moon_scene(mid,10)!=session.scene_id:
-        return pb.StatusCode_BAD_REQ
+        # CollectMoon's client treats BAD_REQ as "already collected" and removes
+        # the local moon even if the player has never received its reward.
+        return pb.StatusCode_COLLECT_MOON_NOT_MATCH
     if mid in moon_ids(session.player_id,"collected_moons") or not mark(session,"collected_moons",mid):
-        return pb.StatusCode_BAD_REQ
+        return pb.StatusCode_OK
     # Of-ps' national PC collection result is five of template 124.
     from private_shop import award
     delivery=pb.ShopBuyRsp()

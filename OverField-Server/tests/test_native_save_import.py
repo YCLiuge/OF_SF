@@ -41,7 +41,8 @@ def synthetic():
         "pack":packet("PackNotice",{"items":[{"main_item":{"item_id":5012011,"base_item":{"item_id":5012011,"num":53}}},
             {"main_item":{"item_id":101,"base_item":{"item_id":101,"num":43584}}},
             {"main_item":{"item_id":101,"weapon":{"weapon_id":1101104,"instance_id":986654321,"level":11,"star":2}}}]}),
-        "ach":packet("WorldLevelAchieveListRsp",{"achieves":[{"achieve_id":16000201,"count":22}]}),
+        "ach":packet("WorldLevelAchieveListRsp",{"unlock_world_levels":[0,1,2,3,4,5,6],
+                    "achieves":[{"achieve_id":16000201,"count":22}]}),
         "chat":packet("PlayerChatNotice",{"name":"DO-NOT-COPY"})},
         "customisation":{"dye":{"outfitsData":[{"outfit_id":4011013,"schemes":[{"scheme_index":0,"is_un_lock":True,
                      "colors":[{"pos":1,"r":50,"g":60,"b":70}]},{"scheme_index":1,"is_un_lock":True,
@@ -210,7 +211,12 @@ def run(root,resources):
         assert call("import-preview",{**auth,"data":{**data,"gm":999}})[0]==400
         older=deepcopy(data)
         older["heroes"][0][6]=[[0,4011012,4011013,0,0,0,0,0]]
+        older["player"][2]=6
         assert call("import-preview",{**auth,"data":older})[0]==200
+        stored_preview=db.conn.execute("SELECT plan FROM private_import_preview WHERE slot=?",(a["slot"],)).fetchone()[0]
+        assert json.loads(stored_preview)["player"][2] == 5
+        older["player"][2]=7
+        assert call("import-preview",{**auth,"data":older})[0]==400
         duplicate=deepcopy(data)
         duplicate["heroes"][0][6][1][0]=2
         assert call("import-preview",{**auth,"data":duplicate})[0]==400
@@ -238,6 +244,8 @@ def run(root,resources):
         assert call("import-apply",{**auth,**key})[0]==200
         assert call("import-undo",wrong)[0]==409
         pid=db.conn.execute("SELECT player_id FROM private_slots WHERE slot=?",(a["slot"],)).fetchone()[0]
+        from private_world_levels import state as world_levels
+        assert world_levels(pid)[1:] == (2, 5)
         assert db.conn.execute("SELECT sign,hide_value&2 FROM players WHERE player_id=?",(pid,)).fetchone()==(sig,2)
         from private_pets import capacity,owned_pets
         equipped_pet,=db.get_players_info(pid,"pet_instance_id")
@@ -293,12 +301,21 @@ def run(root,resources):
         assert pb.Achieve.FromString(db.get_achieve(pid,16000201)).count>=22
         with db.conn:db.conn.execute("UPDATE private_import_tickets SET expires=0 WHERE hash=?",(hashlib.sha256(a["import_ticket"].encode()).digest(),))
         assert call("import-undo",auth)[0]==401
+        # Simulate an unsealed legacy import which applied rank 6 before the server update.
+        with db.conn:
+            db.conn.execute("UPDATE players SET world_level=6 WHERE player_id=?", (pid,))
+            saved = db.conn.execute("SELECT applied FROM private_import_delta WHERE slot=? AND kind='level'", (a["slot"],)).fetchone()[0]
+            old_values = json.loads(saved)
+            old_values[2] = 6
+            db.conn.execute("UPDATE private_import_delta SET applied=? WHERE slot=? AND kind='level'",
+                            (json.dumps(old_values), a["slot"]))
     with world(state,resources) as (port,game):
         new=call("login",credentials)[1];auth={"import_ticket":new["import_ticket"]}
         assert call("import-apply",{**auth,**key})[0]==200
         # Roll back just signature visibility, not independently changed privacy flags.
         with db.conn:db.conn.execute("UPDATE players SET hide_value=hide_value|4 WHERE player_id=?",(pid,))
         assert call("import-undo",auth)[0]==200 and call("import-undo",auth)[0]==200
+        assert world_levels(pid)[1:] == (0, 0)
         assert not db.get_furniture(9999,4444444)
         assert db.conn.execute("SELECT furniture_num FROM garden_info WHERE player_id=?",(pid,)).fetchone()==(0,)
         assert pb.ItemDetail.FromString(db.get_item_detail(pid,chair)).main_item.base_item.num==1

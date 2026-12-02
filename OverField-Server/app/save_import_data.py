@@ -457,6 +457,10 @@ def project(snapshot):
     achievements={}
     for msg in ("WorldLevelAchieveListRsp","GetAchieveOneGroupRsp"):
         for d in documents(snapshot,msg):
+            if msg == "WorldLevelAchieveListRsp" and isinstance(d.get("unlock_world_levels"), list):
+                unlocked = [integer(tier, 6) for tier in d["unlock_world_levels"]]
+                if unlocked:
+                    data["highest_world_level"] = max(data.get("highest_world_level", 0), *unlocked)
             group=d.get("current_group_achieve_info",{})
             for obj in d.get("achieves",[])+group.get("achieve_lst",[]):
                 key,count=numbers(obj,("achieve_id","count"))

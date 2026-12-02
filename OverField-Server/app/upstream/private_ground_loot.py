@@ -1,4 +1,4 @@
-"""Native personal ground loot from monsters placed in the client's encounter prefabs."""
+"""Personal ground loot from monsters placed in native field battles and encounters."""
 import random
 
 from private_inventory import receive
@@ -30,6 +30,15 @@ def source(session, req):
     encounters = res.index("BattleEncounter","battle_encounter")
     stamp = int(now().timestamp())
     signature = [req.monster_id, req.monster_index]
+    flag = getattr(session, "active_flag", None)
+    if flag and flag[0] == session.scene_id:
+        battle = flag[1]
+        if signature in res["NormalMonsterNodes"]["normal_battles"].get(str(battle), ()):
+            # A failed/restarted normal battle reuses the same kill ledger. Its next
+            # completed victory opens a new round, independently of encounter timers.
+            row = db.conn.execute("SELECT v FROM player_kv WHERE player_id=? AND ns=? AND k=?",
+                                  (session.player_id, f"flag_wins:{session.scene_id}", str(battle))).fetchone()
+            return battle, int(row[0]) + 1 if row else 1, 1, None
     candidates = [(key,started,encounters[key]["c_d"],cycle) for key,started,cycle in db.conn.execute(
         "SELECT id,started,available FROM realm_field_activities WHERE player=? AND scene=? AND kind=? "
         "AND state=? AND started<>0", (session.player_id,session.scene_id,ENCOUNTER,pb.Start))
@@ -40,7 +49,15 @@ def source(session, req):
 _pool_cache = None
 
 
-def drop_pools(world):
+def loot_limits(player):
+    from private_world_levels import tiers
+    captain, selected = db.get_players_info(player, "level,world_level")
+    levels = tiers()
+    tier = min(max(selected, min(levels)), max(levels))
+    return captain, tier + 1, min(max(1, captain), levels[tier]["monster_level"])
+
+
+def drop_pools(grade):
     global _pool_cache
     items = res.index("Item","item")
     if _pool_cache is None or _pool_cache[0] is not items:
@@ -55,10 +72,10 @@ def drop_pools(world):
                 pools[tag].append((item_id,row.get("quality",0)))
         _pool_cache = (items, pools, {})
     _, pools, levels = _pool_cache
-    if world not in levels:
-        levels[world] = {tag:[key for key,quality in values if tag==8 or quality <= world]
+    if grade not in levels:
+        levels[grade] = {tag:[key for key,quality in values if tag==8 or quality <= grade]
                          for tag,values in pools.items()}
-    return levels[world]
+    return levels[grade]
 
 
 def equipment_level(item, tag, maximum):
@@ -80,10 +97,8 @@ def roll(session):
     if random.randrange(100) >= session.realm_rules.ordinary_ground_drop_percent:
         return []
     player = session.player_id
-    level,world = db.conn.execute("SELECT level,world_level FROM players WHERE player_id=?", (player,)).fetchone()
-    world = max(1,world)
-    pools = drop_pools(world)
-    maximum = max(1,min(level,res.index("Level","world_level").get(world,{}).get("monster_level",level)))
+    _, grade, maximum = loot_limits(player)
+    pools = drop_pools(grade)
     categories = [(tag,weight) for tag,weight in ((2,1),(3,4),(8,2)) if pools[tag]]
     if not categories:
         return []
@@ -102,6 +117,9 @@ def roll(session):
 def monster(session,req,rsp):
     origin = source(session,req)
     if origin is None:
+        scene = res.index("Scene", "scene").get(session.scene_id, {})
+        if scene.get("new_scene_type") in (1, 3):
+            return pb.StatusCode_BAD_REQ
         return pb.StatusCode_PlayerNotInDungeon
     encounter,started,cooldown,cycle = origin
     rsp.monster_index = req.monster_index
@@ -124,7 +142,7 @@ def monster(session,req,rsp):
     if not session.realm_rules.ordinary_ground_drop_percent:
         return pb.StatusCode_OK
     from private_encounter_gifts import for_battle
-    if for_battle(session,encounter,cycle,started):
+    if cycle is not None and for_battle(session,encounter,cycle,started):
         return pb.StatusCode_OK
     items = roll(session)
     if items:

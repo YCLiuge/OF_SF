@@ -32,7 +32,11 @@ def receive(session, req, rsp, badge):
         return pb.StatusCode_CFG_NOT_FOUND
     if key in claimed:
         output.extend(sorted(claimed))
-        return pb.StatusCode_REPEAT_GET_REWARD
+        if badge:
+            # The client only applies reward flags to the progress rows in this
+            # success response. A stale button must converge without another grant.
+            rsp.achieves.extend(info.character_achievement_lst)
+        return pb.StatusCode_OK
     if badge:
         goal = res.index("Achieve", "achieve")[key]["count_param"]
         progress = next(a for a in info.character_achievement_lst if a.achieve_id == key)
@@ -59,7 +63,7 @@ def receive(session, req, rsp, badge):
     db.set_character(session.player_id, cid, char.SerializeToString())
     output.extend(sorted(claimed | {key}))
     if badge:
-        rsp.achieves.add().CopyFrom(progress)
+        rsp.achieves.extend(info.character_achievement_lst)
     return pb.StatusCode_OK
 
 

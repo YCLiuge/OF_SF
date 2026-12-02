@@ -78,6 +78,8 @@ def open_game_database(identity, data_dir):
         CREATE TABLE IF NOT EXISTS private_locations (
             player_id INTEGER PRIMARY KEY, scene INTEGER NOT NULL);
     """)
+    from private_world_levels import normalize_saved_levels
+    normalize_saved_levels(db.conn)
     import realm_mail
     realm_mail.schema(db.conn, attached=True)
     db.conn.execute("""CREATE TABLE IF NOT EXISTS realm_mail_cursor (

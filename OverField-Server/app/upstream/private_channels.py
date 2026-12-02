@@ -74,15 +74,22 @@ def setup(rules):
 
 def selected(s,r):
     target=r.channel_label
+    # The player menu sends just the target's public label when the two
+    # characters are not already loaded in the same room.
+    if not r.scene_id and not target and r.target_player_label:
+        from private_scene_travel import follow_channel
+        return follow_channel(s, r)
+    if r.scene_id not in s.valid_scenes:
+        return None, pb.StatusCode_BAD_REQ
     if r.target_player_label:
         if r.scene_id != HOME or (target and target != r.target_player_label):
             from private_scene_travel import follow_channel
             return follow_channel(s, r)
         target=r.target_player_label
-        if is_public(s.realm_rules,target):return 0,pb.StatusCode_SCENE_CHANNEL_NOT_EXIST
+        if is_public(s.realm_rules,target):return None,pb.StatusCode_SCENE_CHANNEL_NOT_EXIST
     if not target:
         target=s.channel_id if is_public(s.realm_rules,s.channel_id) or r.scene_id==s.scene_id else s.realm_rules.public_min
-    return target, room_status(s, r.scene_id, target)
+    return (r.scene_id, target), room_status(s, r.scene_id, target)
 
 
 def room_status(s, scene, target):

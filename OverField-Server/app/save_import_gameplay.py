@@ -1,6 +1,7 @@
 """Validate the portable public-catalog projection and restore native gameplay rows."""
 from collections import defaultdict
 from private_dungeons import _table
+from private_world_levels import tiers, select_level
 from private_story_catalog import catalog as story_catalog
 from proto import net_pb2 as pb
 from utils import db
@@ -36,6 +37,16 @@ def numbers(value,size):
     return [number(v) for v in row(value,size)]
 
 
+def imported_world_level(value):
+    levels = tiers()
+    value = number(value)
+    if value == max(levels) + 1:
+        return max(levels)  # The prior server accepted the final table ID as its world level.
+    if value not in levels:
+        raise ValueError("unknown world level")
+    return value
+
+
 def looks_for_actor(looks):
     normalized=[]
     slots=set()
@@ -55,7 +66,7 @@ def looks_for_actor(looks):
 
 def validate(data, *, entitlements=None):
     from private_entitlements import CURRENCY_IDS
-    optional = {"team", "loadouts", "progress_location", "head", "gather_totals", "pets", "field_progress",
+    optional = {"team", "loadouts", "progress_location", "head", "gather_totals", "pets", "field_progress", "highest_world_level",
                 "fishing_rods", "profile_sign", "profile_birthday", "badge_tree", "character_achievements", "achievement_book",
                 "map_history", "achievements_observed_at", "home", "appearance"}
     if type(data) is not dict or set(data)-optional!={"format","player",*ARRAY_LIMITS} or data["format"]!=DATA_FORMAT:
@@ -65,8 +76,11 @@ def validate(data, *, entitlements=None):
     out={key:[] for key in ARRAY_LIMITS}
     level,xp,world=numbers(data["player"],3)
     player_levels=_table("Level","player_level")
-    if level not in player_levels or world not in {0,*_table("Level","world_level")}:
+    if level not in player_levels:
         raise ValueError("unknown level")
+    world = imported_world_level(world)
+    if "highest_world_level" in data:
+        out["highest_world_level"] = max(world, imported_world_level(data["highest_world_level"]))
     out["player"]=[level,min(xp,max(0,player_levels[level].get("need_exp",0)-1)) if level<max(player_levels) else min(xp,100000),world]
     if "profile_birthday" in data:
         from player_birthday import normalize
@@ -365,7 +379,8 @@ def restore(pid,plan, *, home_channel=None):
         db.conn.execute("""INSERT INTO field_gather_counts VALUES(?,0,?,?,?,'',0,0)
             ON CONFLICT(player,scope,place,kind) DO UPDATE SET total=max(total,excluded.total)""",
             (pid,scene,kind,count))
-    db.conn.execute("UPDATE players SET level=?,exp=?,world_level=? WHERE player_id=?",(level,exp,world,pid))
+    db.conn.execute("UPDATE players SET level=?,exp=? WHERE player_id=?",(level,exp,pid))
+    select_level(db.conn, pid, imported_world_level(world), unlocked=plan.get("highest_world_level"))
     if "profile_birthday" in plan:
         birthday = plan["profile_birthday"]
         db.conn.execute("UPDATE players SET birthday=?,is_hide_birthday=? WHERE player_id=?",

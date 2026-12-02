@@ -12,7 +12,6 @@ from proto.net_pb2 import (
     ChangeChatChannelRsp,
     QuestStatus,
     RandomQuestBonus,
-    PlayerBuff,
     PlayerQuestionnaireInfo,
     ServerSceneSyncDataNotice,
     SceneActionType,
@@ -128,8 +127,12 @@ class Handler(PacketHandler):
         from private_character_training import import_skills
         from private_field_gathering import upgrade_tools
         import_skills(player_id)
+        from private_consumables import login as load_consumables
+        load_consumables(session, rsp)
         characters = [Character.FromString(blob) for blob in db.get_characters(player_id)]
         upgrade_tools(player_id, characters)
+        from private_achievement_lists import fill_character_receipts
+        fill_character_receipts(player_id, characters)
         make_ScenePlayer(session)
         # Cross-server publication is disabled.
 
@@ -159,7 +162,6 @@ class Handler(PacketHandler):
         from private_panel_quests import show_unpaid_commissions
         show_unpaid_commissions(player_id, rsp.quest_detail.quests)
 
-        rsp.player_buffs.add().system_type = PlayerBuff.BuffSystemType_GLOBAL
         from private_outfit_dye import fill_login
         fill_login(player_id, rsp)
         # Normal account values in the 1.1.12 national profile snapshot.
@@ -196,8 +198,8 @@ class Handler(PacketHandler):
         for packet in inventory_notices(player_id, occupied=reserved):
             session.send(MsgId.PackNotice, packet, 0, inventory_snapshot=True)
 
-        from private_inventory import slots, publish
-        publish(session, slots(player_id).values(), clear=True)
+        from private_inventory import restore_pack
+        restore_pack(session)
 
         from private_activity_rewards import login as activity_sign_in
         activity_sign_in(session)

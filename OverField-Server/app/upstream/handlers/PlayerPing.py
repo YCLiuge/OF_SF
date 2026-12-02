@@ -4,6 +4,7 @@ from proto.net_pb2 import PlayerPingReq, PlayerPingRsp, PlayerUnlockFunctionNoti
 import private_arcade_wallet
 import private_abyss
 import private_bless_tasks
+import private_consumables
 import private_events
 import private_field_gathering
 import private_fireworks
@@ -39,6 +40,7 @@ class Handler(PacketHandler):
             private_fireworks.update(session, raw=raw)
             private_mail.poll(session, bounds=mail_bounds)
             private_bless_tasks.tick(session)
+            private_consumables.tick(session)
             private_field_gathering.tick(session)
             if getattr(session,"fishing_cast",None):
                 from private_fishing import tick as settle_cast

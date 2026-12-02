@@ -71,6 +71,7 @@ def snapshot(conn,pid):
         for identifier,blob in conn.execute(f"SELECT {key},{col} FROM {table} WHERE player_id=?",(pid,)):
             result[table,identifier]=blob
     for table,sql in (("level","SELECT level,exp,world_level,character_id FROM players WHERE player_id=?"),
+                      ("highest_world_level","SELECT v FROM player_kv WHERE player_id=? AND ns='world_level' AND k='highest'"),
                       ("head","SELECT head FROM players WHERE player_id=?"),
                       ("profile_birthday","SELECT birthday,is_hide_birthday FROM players WHERE player_id=?"),
                       ("profile_sign","SELECT sign,coalesce(hide_value,0)&2 FROM players WHERE player_id=?"),
@@ -94,8 +95,26 @@ def snapshot(conn,pid):
     return result
 
 
+def normalized_level_entry(value):
+    if value is None:
+        return None
+    from private_world_levels import tiers
+    parts = json.loads(value)
+    world = min(max(tiers()), max(0, parts[2] or 0))
+    if parts[2] == world:
+        return value
+    parts[2] = world
+    return json.dumps(parts)
+
+
 def restore_prior(conn,pid,table,key,value):
     from save_import_quests import HISTORY
+    if table == "highest_world_level":
+        if value is None:
+            conn.execute("DELETE FROM player_kv WHERE player_id=? AND ns='world_level' AND k='highest'", (pid,))
+        else:
+            conn.execute("INSERT OR REPLACE INTO player_kv VALUES(?,'world_level','highest',?)", (pid, *json.loads(value)))
+        return
     if table=="life_info" and key==0:
         conn.execute("UPDATE life_info SET life_blob=? WHERE player_id=?", (value,pid))
         return
@@ -333,6 +352,9 @@ class ImportService:
                 if conn.execute("SELECT 1 FROM claimed_rewards WHERE player_id=? AND system='private_entitlements' AND key=?",
                                 (pid,TREE_VERSION)).fetchone():
                     changes=[entry for entry in changes if entry[0]!="badge_nodes"]
+                # Unsealed journals written by the older server can still contain the old maximum.
+                changes=[(kind,key,normalized_level_entry(prior),normalized_level_entry(applied)) if kind=="level"
+                         else (kind,key,prior,applied) for kind,key,prior,applied in changes]
                 if any(current.get((kind,key))!=applied for kind,key,_,applied in changes):error(409,"import_progress_changed")
                 for kind,key,prior,_ in changes:restore_prior(conn,pid,kind,key,prior)
                 # Historical imports can predate permanent collection grants.

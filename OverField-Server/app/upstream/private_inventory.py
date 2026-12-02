@@ -24,8 +24,38 @@ def initialize():
         db.conn.execute("DROP TABLE private_temp_pack_zero_based")
 
 
-def capacity():
-    return int(res.index("GlobalConfig", "config", "key")["Player_BattleBag_Max_Count"]["values"][0])
+_bag_abilities = None
+
+
+def capacity(player):
+    global _bag_abilities
+    base = int(res.index("GlobalConfig", "config", "key")["Player_BattleBag_Max_Count"]["values"][0])
+    abilities = res.index("PlayerAbility", "player_ability")
+    if _bag_abilities is None or _bag_abilities[0] is not abilities:
+        bonuses = {key: int(row["para"]) for key, row in abilities.items()
+                   if row.get("new_unlock_ability_type") == 103}
+        _bag_abilities = (abilities, bonuses, ",".join("?" for _ in bonuses))
+    _, bonuses, placeholders = _bag_abilities
+    for key, blob in db.conn.execute(
+        f"SELECT item_id,item_detail_blob FROM items WHERE player_id=? AND item_id IN ({placeholders})",
+        (player, *bonuses)):
+        copies = pb.ItemDetail.FromString(blob).main_item.base_item.num
+        base += bonuses[key] * max(0, copies)
+
+    from private_equipment import load
+    equipped, = db.get_players_info(player, "pet_instance_id")
+    item = load(player, equipped, "pet")
+    if item:
+        pet = item.main_item.pet
+        nature = res.index("Pet", "nature").get(pet.nature_id, {})
+        integrity = res.index("Pet", "completeness").get(pet.integrity_id, {})
+        if nature.get("new_skilled_buff_type") == 5:
+            bonus = nature["skilled_buff_value"][0] * (10000 + integrity.get("positive_effect", 0))
+            base += base * bonus // 100000000
+        elif nature.get("new_lack_buff_type") == 5:
+            penalty = nature["lack_buff_value"][0] * (20000 - integrity.get("reverse_effect", 0))
+            base -= base * penalty // 100000000
+    return min(2**31 - 1, base)
 
 
 def slots(player):
@@ -39,8 +69,8 @@ def replace_slots(player, held):
                         ((player,index,item.SerializeToString()) for index,item in held.items()))
 
 
-def fill_pack(pack, held):
-    pack.max_size = capacity()
+def fill_pack(pack, held, player):
+    pack.max_size = capacity(player)
     for index in sorted(held):
         pack.item_infos.add().CopyFrom(held[index].main_item)
 
@@ -115,10 +145,20 @@ def deposit(player, source):
     return item
 
 
-def publish(session, items, clear=False):
-    notice = pb.PackNotice(status=pb.StatusCode_OK, temp_pack_max_size=capacity(), is_clear_temp_pack=clear)
+def publish(session, items, clear=False, *, limit=None):
+    notice = pb.PackNotice(status=pb.StatusCode_OK, temp_pack_max_size=limit if limit is not None else capacity(session.player_id),
+                           is_clear_temp_pack=clear)
     notice.items.extend(items)
     session.send(MsgId.PackNotice, notice, 0)
+
+
+def restore_pack(session):
+    held = slots(session.player_id)
+    limit = capacity(session.player_id)
+    # The native client clears the bag after applying the items in a notice.
+    publish(session, (), clear=True, limit=limit)
+    if held:
+        publish(session, held.values(), limit=limit)
 
 
 def receive(session, items, response_items):
@@ -127,13 +167,14 @@ def receive(session, items, response_items):
     pid = session.player_id
     outside = session.dungeon[0] or session.scene_id != 9999
     held = slots(pid)
+    limit = capacity(pid)
     direct, acquired = [], []
     changed_slots = set()
     for item in items:
         copy = pb.ItemDetail()
         copy.CopyFrom(item)
         if outside and tags.get(copy.main_item.item_tag, {}).get("in_battle_bag"):
-            placed = append_slots(held, copy, capacity())
+            placed = append_slots(held, copy, limit)
             if placed is None:
                 return pb.StatusCode_Temp_Pack_Is_Full
             acquired.extend(placed)
@@ -148,10 +189,10 @@ def receive(session, items, response_items):
         # of each touched slot once, including repeated awards to the same stack.
         db.conn.executemany("INSERT OR REPLACE INTO private_temp_pack(player_id,slot,detail) VALUES(?,?,?)",
                             ((pid, index, held[index].SerializeToString()) for index in sorted(changed_slots)))
-        notice.extend(held.values())
+        notice.extend(held[index] for index in sorted(changed_slots))
     response_items.extend(acquired)
     if notice:
-        publish(session, notice, clear=bool(changed_slots))
+        publish(session, notice, limit=limit)
     return pb.StatusCode_OK
 
 
@@ -180,18 +221,18 @@ def sort(session, req, rsp):
            for index, item in enumerate(ordered, 1)):
         held = compact(ordered)
         replace_slots(session.player_id, held)
-    fill_pack(rsp.temp_pack, held)
+    fill_pack(rsp.temp_pack, held, session.player_id)
     return pb.StatusCode_OK
 
 
 def drop(session, req, rsp):
     held=slots(session.player_id)
     if held.pop(req.index,None) is None:
-        fill_pack(rsp.temp_pack,held)
+        fill_pack(rsp.temp_pack,held,session.player_id)
         return pb.StatusCode_BAD_REQ
     held=compact(held.values())
     replace_slots(session.player_id,held)
-    fill_pack(rsp.temp_pack,held)
+    fill_pack(rsp.temp_pack,held,session.player_id)
     return pb.StatusCode_OK
 
 
@@ -238,7 +279,7 @@ def wear(session, req, rsp):
     del held[req.index]
     held=compact(held.values())
     replace_slots(pid,held)
-    fill_pack(rsp.temp_pack,held)
+    fill_pack(rsp.temp_pack,held,pid)
     publish(session,changed)
     from private_equipment_presets import sync_scene_equipment
     sync_scene_equipment(session, characters={req.char_id:char})

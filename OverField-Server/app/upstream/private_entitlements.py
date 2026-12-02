@@ -11,6 +11,7 @@ VERSION = "national-1.1.12-v1"
 HEAD_VERSION = "national-1.1.12-heads-v1"
 PHONE_VERSION = "national-1.1.12-phone-v1"
 APPEARANCE_VERSION = "national-1.1.12-appearance-v1"
+WARDROBE_VERSION = "national-1.1.12-wardrobe-v1"
 TREE_VERSION = "national-1.1.12-tree-complete-v1"
 FURNITURE_UNLOCK = 100000040
 # These Item rows have no wallpaper image in either November PC manifest.
@@ -51,6 +52,7 @@ def _rows(table, section):
 @dataclass(frozen=True)
 class Catalog:
     items: object
+    fashion: frozenset
     furniture: frozenset
     animations: frozenset
     menu_actions: frozenset
@@ -155,7 +157,7 @@ def catalog(starter_teachable_actions=True):
             appearance_items[key] = detail.SerializeToString()
         else:
             templates[key] = detail.SerializeToString()
-    return Catalog(MappingProxyType(templates),frozenset(furniture),frozenset(animations),
+    return Catalog(MappingProxyType(templates),frozenset(fashion),frozenset(furniture),frozenset(animations),
                    frozenset(actions),frozenset(emoji),MappingProxyType(requirements),MappingProxyType(head_stickers),
                    MappingProxyType(phone_items), MappingProxyType(appearance_items), appearance_tools,
                    starter_teachable_actions)
@@ -192,9 +194,40 @@ def fill_collection(conn,player,templates):
                      "ON CONFLICT(player_id,item_id) DO UPDATE SET item_detail_blob=excluded.item_detail_blob",updates)
 
 
+def grant_wardrobe(conn, player, definitions):
+    added = conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,'private_entitlements',?)",
+                         (player, WARDROBE_VERSION))
+    if not added.rowcount:
+        return False
+    slots = ",".join("?" for _ in definitions.fashion)
+    owned = dict(conn.execute(f"SELECT item_id,item_detail_blob FROM items WHERE player_id=? AND item_id IN ({slots})",
+                              (player, *definitions.fashion)))
+    changes = []
+    for key in definitions.fashion:
+        raw = owned.get(key)
+        if raw is None:
+            changes.append((player, key, definitions.items[key]))
+            continue
+        detail = pb.ItemDetail.FromString(raw)
+        item = detail.main_item
+        if (item.item_tag == pb.EBagItemTag_Fashion and item.item_id == item.outfit.outfit_id == key
+                and item.outfit.dye_schemes and item.outfit.dye_schemes[0].is_un_lock):
+            continue
+        item.item_tag = pb.EBagItemTag_Fashion
+        item.item_id = item.outfit.outfit_id = key
+        if not item.outfit.dye_schemes:
+            item.outfit.dye_schemes.add()
+        item.outfit.dye_schemes[0].is_un_lock = True
+        changes.append((player, key, detail.SerializeToString()))
+    conn.executemany("INSERT INTO items(player_id,item_id,item_detail_blob) VALUES(?,?,?) "
+                     "ON CONFLICT(player_id,item_id) DO UPDATE SET item_detail_blob=excluded.item_detail_blob", changes)
+    return True
+
+
 def grant(conn, player, definitions):
     """The caller owns the SQLite transaction. The receipt and every grant commit together."""
     new_heads=grant_collection(conn,player,HEAD_VERSION,definitions.head_stickers)
+    wardrobe = grant_wardrobe(conn, player, definitions)
     new_phone=grant_collection(conn,player,PHONE_VERSION,definitions.phone_items)
     new_appearance = grant_collection(conn, player, APPEARANCE_VERSION, definitions.appearance_items)
     if new_appearance:
@@ -207,7 +240,7 @@ def grant(conn, player, definitions):
     acquired=conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?, 'private_entitlements', ?)",
                           (player,VERSION))
     if not acquired.rowcount:
-        return bool(new_heads or new_phone or new_appearance or tree)
+        return bool(new_heads or wardrobe or new_phone or new_appearance or tree)
     starter_key = "study-all-v1" if definitions.starter_teachable_actions else "study-manual-v1"
     conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,'private_entitlements',?)",(player,starter_key))
     placed = {pb.FurnitureDetailsInfo.FromString(raw).furniture_item_id for raw, in conn.execute(
@@ -216,6 +249,8 @@ def grant(conn, player, definitions):
     existing = dict(conn.execute("SELECT item_id,item_detail_blob FROM items WHERE player_id=?",(player,)))
     changes = []
     for key,template in definitions.items.items():
+        if key in definitions.fashion:
+            continue  # The wardrobe has its own additive repair.
         prior = existing.get(key)
         if key in placed:
             continue
@@ -263,8 +298,9 @@ def migrate(conn, definitions):
             OR NOT EXISTS (SELECT 1 FROM claimed_rewards c WHERE c.player_id=p.player_id AND c.system='private_entitlements' AND c.key=?)
             OR NOT EXISTS (SELECT 1 FROM claimed_rewards c WHERE c.player_id=p.player_id AND c.system='private_entitlements' AND c.key=?)
             OR NOT EXISTS (SELECT 1 FROM claimed_rewards c WHERE c.player_id=p.player_id AND c.system='private_entitlements' AND c.key=?)
+            OR NOT EXISTS (SELECT 1 FROM claimed_rewards c WHERE c.player_id=p.player_id AND c.system='private_entitlements' AND c.key=?)
             OR NOT EXISTS (SELECT 1 FROM claimed_rewards c WHERE c.player_id=p.player_id AND c.system='private_entitlements' AND c.key=?)""",
-            (VERSION,HEAD_VERSION,PHONE_VERSION,APPEARANCE_VERSION,TREE_VERSION)).fetchall()
+            (VERSION,HEAD_VERSION,PHONE_VERSION,APPEARANCE_VERSION,TREE_VERSION,WARDROBE_VERSION)).fetchall()
     for player, in players:
         with conn:
             grant(conn,player,definitions)

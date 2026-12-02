@@ -8,10 +8,11 @@ from utils.pb_create import make_QuestNotice
 
 def public_battles(scene):
     return {stage["relation_i_d"] for row in res.index("Flag","flag").values()
-            if row.get("scene_i_d")==scene and row.get("icon_i_d")==1
+            if row.get("scene_i_d")==scene
             for stage in row["flag_group_info"]
             if stage.get("new_mission_type",0)==pb.EMissionType_NormalBattle
-            and stage["index"]==1 and stage.get("is_item_unlock")}
+            and stage["index"]==1 and stage.get("is_item_unlock")
+            and str(stage["relation_i_d"]) in res["NormalMonsterNodes"]["normal_battles"]}
 
 
 def scenic_spots(scene):

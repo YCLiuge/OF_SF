@@ -171,6 +171,17 @@ def main():
             prof = call_admin("accounts.profile.update", {"account_ref": slot, "nickname": "新樱庭队长", "level": 45, "world_level": 3})
             assert prof["account"]["nickname"] == "新樱庭队长"
             assert prof["account"]["level"] == 45 and prof["account"]["world_level"] == 3
+            lowered = call_admin("accounts.profile.update", {"account_ref": slot, "world_level": 0})
+            assert lowered["account"]["world_level"] == 0
+            with game.lock:
+                from private_world_levels import state as world_levels
+                assert world_levels(pid)[1:] == (0, 3)
+            try:
+                call_admin("accounts.profile.update", {"account_ref": slot, "world_level": 6})
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("World level 6 must not be selectable in the console")
 
             # Reconnect player online, grant GM, then delete account while player is ONLINE!
             call_admin("gm.grant", {"username": "bili_tester"})

@@ -66,8 +66,12 @@ def run(root, resources):
                     response = badge(a,cid,aid)
                     assert response.status == pb.StatusCode_OK and list(response.rewarded_achievement_id_lst).count(aid) == 1
                     assert response.update_items[0].main_item.item_id == record["item_i_d"]
-                    assert response.achieves[0].count == goals[aid]["count_param"]
-                    assert badge(a,cid,aid).status == pb.StatusCode_REPEAT_GET_REWARD
+                    counts = {entry.achieve_id: entry.count for entry in response.achieves}
+                    assert counts[aid] == goals[aid]["count_param"]
+                    retry = badge(a,cid,aid)
+                    assert retry.status == pb.StatusCode_OK and not retry.update_items
+                    assert retry.rewarded_achievement_id_lst == response.rewarded_achievement_id_lst
+                    assert retry.achieves == response.achieves
                     totals["medals"] += 1
                 medal_id = badges[0]["item_i_d"]
                 with host.lock:
@@ -84,7 +88,8 @@ def run(root, resources):
                     assert response.status == pb.StatusCode_OK, (cid,idx,response.status)
                     assert response.items[0].main_item.item_id == row["reward_item_i_d"]
                     assert idx in response.rewarded_index_lst
-                    assert tier(a,cid,idx).status == pb.StatusCode_REPEAT_GET_REWARD
+                    retry = tier(a,cid,idx)
+                    assert retry.status == pb.StatusCode_OK and not retry.items and retry.rewarded_index_lst == response.rewarded_index_lst
                     totals["tiers"] += 1
                 with host.lock:
                     assert amount(pid,medal_id) == before
@@ -98,7 +103,8 @@ def run(root, resources):
         b, _ = connect(1)
         with a,b:
             assert len(query(a,hero).rewarded_id_lst) == 8 and len(query(a,hero).has_rewarded_ids) == 16
-            assert tier(a,hero,1).status == pb.StatusCode_REPEAT_GET_REWARD
+            retry = tier(a,hero,1)
+            assert retry.status == pb.StatusCode_OK and not retry.items
             assert not query(b,hero).rewarded_id_lst
     finally:
         host.stop()

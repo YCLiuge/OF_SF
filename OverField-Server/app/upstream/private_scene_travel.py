@@ -31,14 +31,14 @@ def _route(session, other, *, require_friend=False):
 def follow_channel(session, request):
     other = local_uid(request.target_player_label)
     if other == INVALID:
-        return 0, pb.StatusCode_SCENE_CHANNEL_NOT_EXIST
+        return None, pb.StatusCode_SCENE_CHANNEL_NOT_EXIST
     route, status = _route(session, other)
     if status != pb.StatusCode_OK:
-        return 0, status
+        return None, status
     scene, channel = route
-    if request.scene_id != scene or request.channel_label not in (0, channel, wire_channel_id(channel)):
-        return 0, pb.StatusCode_CANT_JOIN_PLAYER_CURRENT_SCENE_CHANNEL
-    return channel, pb.StatusCode_OK
+    if request.scene_id not in (0, scene) or request.channel_label not in (0, channel, wire_channel_id(channel)):
+        return None, pb.StatusCode_CANT_JOIN_PLAYER_CURRENT_SCENE_CHANNEL
+    return route, pb.StatusCode_OK
 
 
 def destination(session, other, reply, *, require_friend):

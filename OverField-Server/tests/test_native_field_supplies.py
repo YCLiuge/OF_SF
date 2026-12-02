@@ -38,7 +38,7 @@ def run(root,resources):
             lead=next(c for c in main.characters if c.character_id==main.team.char1)
             travel(sock,next(seq))
             with realm.lock,db.conn:
-                db.conn.execute("UPDATE players SET level=100,world_level=6 WHERE player_id=?",(pid,))
+                db.conn.execute("UPDATE players SET level=100,world_level=5 WHERE player_id=?",(pid,))
             # A seeded roll only controls material selection in this fixture;
             # 76 coins / 3005 / 192 / 2112004 was one retail opening, not a recipe.
             with patch("private_boxes.random.random",return_value=0):

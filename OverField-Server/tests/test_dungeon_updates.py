@@ -45,8 +45,8 @@ def run(root, resources):
                 return list(rows[:count])
             with service.lock, db.conn, patch("private_boxes.random.sample", side_effect=sample):
                 fake = SimpleNamespace(player_id=pid, scene_id=9999, dungeon=(0,))
-                for level in range(1, 6):
-                    with patch("private_boxes.db.get_players_info", return_value=[level]):
+                for level in range(6):
+                    with patch("private_boxes.db.get_players_info", return_value=[100, level]):
                         assert loot(fake, 0, False)
             by_quality = {r["i_d"] for r in res["Item"]["item"]["datas"] if 0 < r.get("quality", 0) <= 5}
             assert sampled == allowed & by_quality and 1402202 in sampled

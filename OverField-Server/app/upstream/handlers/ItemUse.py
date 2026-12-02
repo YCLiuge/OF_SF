@@ -25,6 +25,9 @@ class Handler(PacketHandler):
             session.send(MsgId.ItemUseRsp,rsp,packet_id)
             return
         tag = res.index("Item", "item").get(req.item_id, {}).get("new_bag_item_tag")
+        if tag in (pb.EBagItemTag_Food, pb.EBagItemTag_Agentia):
+            from private_consumables import use
+            return cached_mutation(session, "ItemUse", data, packet_id, use)
         if tag in (pb.EBagItemTag_MonthlyCard, pb.EBagItemTag_BattlePassCard):
             from private_activation_cards import activate
             return cached_mutation(session, "ItemUse", data, packet_id, activate)
@@ -61,10 +64,6 @@ class Handler(PacketHandler):
                 rsp.status = StatusCode.StatusCode_ITEM_NOT_ENOUGH
                 session.send(MsgId.ItemUseRsp, rsp, packet_id)
                 return
-
-        if req.num and item_use.main_item.item_tag==10:
-            from private_bless_tasks import record as prayer
-            prayer(session,75)
 
         for data in res.get("Reward", {}).get("reward_pool", {}).get("datas", []):
             if data["i_d"] == req.item_id:  # TODO 如果含有武器, 可能引起严重错误

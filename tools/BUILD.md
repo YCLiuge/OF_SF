@@ -29,6 +29,10 @@ py -3 tools/package_server.py --base "OverField-OnlineServer-1.1.12-Linux-x86_64
 
 ## 3. 维护辅助资源导出
 
+- **普通战怪物索引和探索背包能力表**。旧便携包缺少这两份资源时，可在干净检出中先执行下列命令，再按第 1 节恢复其余资源。需要原版 TapTap PC 1.1.12 客户端和 11 月 7 日清单、Python 的 `UnityPy` 与 `protobuf` 包，以及可从命令行调用的 `protoc`。工具从本机游戏读取原表和战斗预制体，并在写入前核对两份输出的 SHA-256。
+  ```powershell
+  py -3 tools/export_exploration_resources.py --client "<含 launcher_Data 的原版客户端目录>"
+  ```
 - **管理台招募卡池预览图**（依赖 `Pillow`、`UnityPy`）：
   ```powershell
   py -3 tools/export_gacha_cards.py --help

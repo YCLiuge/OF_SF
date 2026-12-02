@@ -24,11 +24,11 @@ class Handler(PacketHandler):
         req.ParseFromString(data)
 
         from private_channels import change, selected
-        channel,status=(selected(session,req) if req.scene_id in session.valid_scenes
-                        else (0,StatusCode.StatusCode_BAD_REQ))
+        route, status = selected(session, req)
         if status!=StatusCode.StatusCode_OK:
             session.send(MsgId.ChangeSceneChannelRsp,ChangeSceneChannelRsp(status=status),packet_id)
             return
+        scene, channel = route
         # 向其他玩家广播离开事件
         notice = ServerSceneSyncDataNotice()
         notice.status = StatusCode.StatusCode_OK
@@ -39,19 +39,19 @@ class Handler(PacketHandler):
         scene_data.up_scene_action(session.scene_id, session.channel_id, notice)
 
         from private_bottle_intro import SCENE, PLAZA, departed
-        if session.scene_id == SCENE and req.scene_id == PLAZA:
+        if session.scene_id == SCENE and scene == PLAZA:
             departed(session)
-        if (session.scene_id,session.channel_id)!=(req.scene_id,channel):
+        if (session.scene_id, session.channel_id) != route:
             session.active_flag = None
             from private_field_activities import depart
             depart(session)
         previous_scene = session.scene_id
-        change(session,req.scene_id,channel)
+        change(session, scene, channel)
 
         rsp = ChangeSceneChannelRsp()
         rsp.status = StatusCode.StatusCode_OK
 
-        rsp.scene_id = req.scene_id
+        rsp.scene_id = scene
         rsp.channel_id = session.channel_id
         rsp.channel_label = session.channel_id
         # rsp.password_allow_time = 0
@@ -66,12 +66,12 @@ class Handler(PacketHandler):
         session.send(MsgId.SceneDataNotice, rsp, 0)
 
         from private_story_entry import scene_entered
-        scene_entered(session, req.scene_id)
+        scene_entered(session, scene)
 
         from private_chat import nearby_history
         nearby_history(session)
 
-        if req.scene_id == 9999:
+        if scene == PLAZA:
             from private_inventory import store
             store(session)
 

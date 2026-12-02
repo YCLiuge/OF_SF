@@ -47,11 +47,8 @@ def make_ScenePlayer(session):
     player.phone_case=phone_case(session.player_id)
     from private_pets import update_scene
     update_scene(session)
-    player.ClearField("food_buff_ids")
-    player.ClearField("global_buff_ids")
-
-    player.food_buff_ids.extend([5013073])  # 食物buff ID
-    player.global_buff_ids.extend([481, 491])  # 全局buff ID buff未实现
+    from private_consumables import fill_scene, states
+    fill_scene(player, states(session.player_id))
 
     char_ids, = db.get_players_info(session.player_id, "team")
     update_birthday(session)

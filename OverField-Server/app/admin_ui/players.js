@@ -158,7 +158,7 @@ export async function renderPlayers(host, ctx, opts = {}) {
           ),
           h('div', 'acct-hero-meta',
             h('span', 'mono', `登录账号：${acct.username}`),
-            acct.level && h('span', 'mono', `Lv.${acct.level} · 世界 W${acct.world_level ?? 1}`),
+            acct.level && h('span', 'mono', `Lv.${acct.level} · 世界 W${acct.world_level ?? 0}`),
             acct.birthday && h('span', null, `生日：${acct.birthday}`),
             h('span', null, `最后活跃 ${fmtPlayerActivity(acct)}`)
           )
@@ -553,8 +553,8 @@ export async function renderPlayers(host, ctx, opts = {}) {
           'aria-label': '修改角色等级',
         });
         const wlevelInput = h('input', {
-          type: 'number', min: '0', max: '10', step: '1',
-          value: String(acct.world_level ?? 1), disabled: !acct.has_character,
+          type: 'number', min: '0', max: '5', step: '1',
+          value: String(acct.world_level ?? 0), disabled: !acct.has_character,
           'aria-label': '修改世界等级',
         });
         const saveProfileBtn = h('button', { type: 'submit', class: 'solid-btn sm' }, '保存角色资料');
@@ -567,7 +567,7 @@ export async function renderPlayers(host, ctx, opts = {}) {
             h('div', 'field-grid',
               h('label', 'field', h('span', null, '角色昵称（全服查重）'), nickInput),
               h('label', 'field', h('span', null, '队长等级 (1–100)'), levelInput),
-              h('label', 'field', h('span', null, '世界等级 (0–10)'), wlevelInput),
+              h('label', 'field', h('span', null, '世界等级 (0–5)'), wlevelInput),
               h('div', 'field',
                 h('span', null, '个性签名 / 获赞'),
                 h('p', 'muted-note', `签名：${acct.sign || '（未填写）'} · 家园获赞：${fmtNum(acct.garden_likes)}`)
@@ -817,7 +817,7 @@ export async function renderPlayers(host, ctx, opts = {}) {
                       : h('small', 'muted-note', '尚未进图建角')
                   ),
                   h('td', 'mono', r.username),
-                  h('td', 'mono', r.level ? `Lv.${r.level} · W${r.world_level ?? 1}` : '—'),
+                  h('td', 'mono', r.level ? `Lv.${r.level} · W${r.world_level ?? 0}` : '—'),
                   h('td', 'mono', r.garden_likes ? fmtNum(r.garden_likes) : '0'),
                   h('td', null,
                     r.is_online ? h('span', 'tag ok', '● 在线') : h('span', 'tag', '离线'),

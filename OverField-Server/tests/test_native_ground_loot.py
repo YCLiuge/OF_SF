@@ -5,12 +5,14 @@ from random import Random
 from datetime import timedelta
 from private_shop import now
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from local_game_service import LocalGameService, MsgId, pb
 from local_identity import LocalIdentity
 from private_inventory import capacity, replace_slots, slots
-from private_ground_loot import equipment_level
+from private_boxes import field_chest_loot, level_reward, loot
+from private_ground_loot import equipment_level, loot_limits, roll
 from realm_rules import configure
 from test_game_realm import join, login, next_msg
 from test_native_gacha import call
@@ -38,6 +40,39 @@ def encounter(sock,seq,phase=pb.Start,key=1001):
     return call(sock,"BattleEncounterStateUpdate",seq,encounter_id=key,battle_state=phase)
 
 
+def check_world_loot(player, rules):
+    session = SimpleNamespace(player_id=player, realm_rules=rules, scene_id=1, dungeon=(0, 0))
+    before = db.get_players_info(player, "level,world_level")
+    try:
+        for tier, cap, coins, stone in ((0,39,40,190), (1,49,50,191), (2,59,60,191),
+                                      (3,75,70,191), (4,89,80,192), (5,100,90,192)):
+            db.set_players_info(player, "world_level", tier)
+            db.set_players_info(player, "level", 100)
+            assert loot_limits(player) == (100, tier+1, cap)
+            with patch("private_ground_loot.equipment_level", wraps=equipment_level) as levels:
+                with patch("private_ground_loot.random.choices", return_value=[3]):
+                    monster = roll(session)
+                chest = field_chest_loot(session, supply=False)
+                supply = field_chest_loot(session, supply=True)
+                other = loot(session, 2001, dynamic=True)
+            gear = [item for item in (*monster, *chest, *supply, *other)
+                    if item.main_item.WhichOneof("item") in ("weapon", "armor")]
+            assert len(levels.call_args_list) == len(gear) and len(gear) >= 4
+            assert all(call.args[-1] == cap for call in levels.call_args_list)
+            assert all(item.extra_quality <= tier+1 for item in gear)
+            assert all(1 <= getattr(item.main_item, item.main_item.WhichOneof("item")).level <= cap for item in gear)
+            purse = chest[0].main_item.base_item
+            assert (purse.item_id, purse.num) == (101, coins)
+            assert coins*4//5 <= supply[0].main_item.base_item.num <= coins
+            assert any(item.main_item.item_id == stone for item in supply)
+        assert [level_reward(1000001, 1, level)["item_max_count"] for level in (10,11,16,21)] == [10,20,30,40]
+        db.set_players_info(player, "level", 10)
+        assert loot_limits(player)[2] == 10
+    finally:
+        db.set_players_info(player, "level", before[0])
+        db.set_players_info(player, "world_level", before[1])
+
+
 def run(root,resources):
     identity = LocalIdentity(root/"identity.sqlite3")
     accounts = [identity.create_profile(name) for name in ("掉落甲","掉落乙")]
@@ -54,9 +89,32 @@ def run(root,resources):
         a,pid,_ = connect(0)
         b,_,_ = connect(1)
         with a,b:
+            with host.lock, db.conn:
+                check_world_loot(pid, host.realm_rules)
             travel(a,10)
             travel(b,10)
             assert kill(a,11).status!=OK
+            # This type-2 map icon is a normal overworld battle. It has no
+            # dungeon ID and no encounter record, including on subsequent runs.
+            def flag(state, seq):
+                return call(a, "FlagBattleStateUpdate", seq, battle_id=110020,
+                            mission_type=pb.EMissionType_NormalBattle, battle_state=state)
+            assert flag(pb.Start, 110).status == OK
+            drops = kill(a, 111, 1006)
+            assert drops.status == OK and drops.drop_item.items
+            assert not kill(a, 112, 1006).HasField("drop_item")
+            assert kill(a, 113, 9007).status != OK
+            assert kill(b, 113, 1006).status != OK
+            assert pick(a, 114, drops.drop_item.index).status == OK
+            assert call(a, "TempPackItemStore", 115).status == OK
+            assert flag(pb.Fail, 116).status == OK and flag(pb.Start, 117).status == OK
+            assert not kill(a, 118, 1006).HasField("drop_item")
+            assert flag(pb.Finish, 119).status == OK and flag(pb.Start, 120).status == OK
+            again = kill(a, 121, 1006)
+            assert again.drop_item.index > drops.drop_item.index
+            assert pick(a, 122, again.drop_item.index).status == OK
+            assert call(a, "TempPackItemStore", 123).status == OK
+            assert flag(pb.Finish, 124).status == OK
             assert encounter(a,12).status==OK
             assert kill(a,13,9007).status!=OK
             assert kill(a,14,index=1).status!=OK
@@ -80,7 +138,7 @@ def run(root,resources):
                 assert pick(a,seq,gift.index,index).status!=OK
             with host.lock,db.conn:
                 assert not slots(pid)
-                maximum = capacity()
+                maximum = capacity(pid)
                 replace_slots(pid,{slot:make_item(1101104,1,pid) for slot in range(1,maximum+1)})
             blocked = pick(a,28,gift.index)
             assert blocked.status==pb.StatusCode_Temp_Pack_Is_Full and not blocked.items

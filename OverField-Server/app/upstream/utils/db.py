@@ -137,7 +137,7 @@ def init():
             level INTEGER DEFAULT 10,
             exp INTEGER DEFAULT 200,
             sex INTEGER DEFAULT 0,
-            world_level INTEGER DEFAULT 1,
+            world_level INTEGER DEFAULT 0,
             head INTEGER DEFAULT 41101,
             team_leader_badge INTEGER DEFAULT 5000,
             is_online INTEGER DEFAULT 0,
@@ -411,8 +411,8 @@ def init_player(player_id):
 
     db.execute(
         """INSERT OR IGNORE INTO players 
-        (player_id, player_name, register_time, create_time, unlock_functions, team, birthday)
-        VALUES (?, ?, ?, ?, ?, ?, '')""",
+        (player_id, player_name, register_time, create_time, unlock_functions, team, birthday, world_level)
+        VALUES (?, ?, ?, ?, ?, ?, '', 0)""",
         (player_id, player_name, cur_time, cur_time, unlock_funcs, team),
     )
     """
