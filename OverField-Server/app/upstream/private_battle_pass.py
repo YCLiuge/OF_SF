@@ -111,6 +111,16 @@ def _period(instant):
     return day.isoformat(), (day - timedelta(days=day.weekday())).isoformat()
 
 
+def record_goal(session, condition, amount, *, instant=None):
+    # Keep daily clears and weekly spending in their own period, even before
+    # the player opens the pass or when an achievement counter has capped.
+    period = _period(instant or shop.now())[0 if condition == 116 else 1]
+    key = f"{condition}:{period}"
+    db.conn.execute("""INSERT INTO player_kv VALUES(?,'pass_period_count',?,?)
+        ON CONFLICT(player_id,ns,k) DO UPDATE SET v=CAST(v AS INTEGER)+excluded.v""",
+                    (session.player_id, key, amount))
+
+
 def _goals(template, instant):
     day, week = _period(instant)
     groups = res.index("BattlePass", "battle_pass_queset")
@@ -141,12 +151,10 @@ def _progress(player, row, goal, period, instant, season_draws=None):
         if season_draws is None:
             return _season_draws(player, row, instant, limit)
         return min(limit, season_draws)
+    if condition in (85, 116):
+        return min(limit, _read(player, "pass_period_count", f"{condition}:{period}"))
     raw = db.get_achieve(player, key)
     count = pb.Achieve.FromString(raw).count if raw else 0
-    if condition == 116:  # Count verified finishes even on realms without a generic achievement tracker.
-        finishes = sum(pb.DungeonData.FromString(blob).finish_times for (blob,) in db.conn.execute(
-            "SELECT dungeon_blob FROM dungeons WHERE player_id=?", (player,)))
-        count = max(count, finishes)
     baseline_key = f"{aid}:{key}:{period}"
     baseline = _read(player, "pass_goal_base", baseline_key, None)
     if baseline is None:

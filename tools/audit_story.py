@@ -22,7 +22,8 @@ CONDITIONS = {4: "完成任务", 6: "秘境通关", 37: "任务对话", 38: "招
 TESTS = ("test_bottle_intro.py", "test_story_starter.py", "test_native_first_quest.py", "test_story_entry.py",
          "test_native_badge_tree.py", "test_native_story_catalog.py", "test_native_story_dialogues.py",
          "test_native_story_scene.py", "test_native_story_map_progress.py", "test_native_story_objectives.py",
-         "test_native_panel_quests.py", "test_native_extra_story_rewards.py", "test_native_field_flags.py")
+         "test_native_panel_quests.py", "test_native_extra_story_rewards.py", "test_native_field_flags.py",
+         "test_native_story_battle_progress.py")
 
 # Each entry names the assertions that justify it. Rendering and dialogue timing need a client run.
 # Keys refer to the original concrete Quest, not a story number or a whole handler category.
@@ -172,13 +173,15 @@ def build(server, client):
             evidence = "test_native_story_scene.py"
             accept,interaction,settle = "测试预置本步在途", "原生切入所需场景", "完成次数与后续步骤已核对"
             reload = "回归含一个重启样例，未逐目标重登"
-        if group in extra_tails and qid==extra_tails[group]:
-            evidence="test_native_extra_story_rewards.py"
-            accept="测试预置接取首步" if qid==220012 else "前序测试预置已完成，末步在途"
-            interaction,settle,reward="原生对话或机关完成末步", "已完成待领取2→领取后3", "原生末步ID和类型9结算，记录与实际库存已核对"
-            reload="已覆盖代表故事重启，未逐项单独重启"
-        elif qid==220011:
-            evidence,accept,interaction,settle="test_native_extra_story_rewards.py","测试预置本步在途","原生对话","自动接续220012"
+        if group in extra_tails:
+            evidence = "test_native_extra_story_rewards.py"
+            accept = "预置解锁前置后原生接取" if qid == group else "前步在原生流程中自动接续"
+            interaction = "原生对话、机关或旗帜战"
+            if qid == extra_tails[group]:
+                settle, reward = "已完成待领取2→领取后3", "原生末步ID和类型9结算，已核对记录和库存"
+            else:
+                settle = "原生完成并接续下一步"
+            reload = "已覆盖代表故事重启"
         elif qid in commissions:
             accept="委托表的接取规则，未逐项实测"
             if qid in sample_commissions:
@@ -202,7 +205,8 @@ def build(server, client):
     extra_details = [dict(group=ch["i_d"],first=r["quest_i_d"],prerequisite_quest=r.get("quest_unlock"),level=r.get("lv_unlock"),
                           time=r.get("time_unlock"),review=r.get("review_i_d"),
                           quests=[q["quest"] for q in rows if q["group"]==r["quest_i_d"]],
-                          verified_terminal=extra_tails[r["quest_i_d"]],settlement_test="test_native_extra_story_rewards.py",natural_full_chain=False)
+                          verified_terminal=extra_tails[r["quest_i_d"]],settlement_test="test_native_extra_story_rewards.py",
+                          natural_full_chain=True, acceptance_fixture="预置解锁前置，原生接取并完成全部步骤")
                      for ch in extra for r in ch["extra_quest"]]
     optional={}
     if client:
@@ -233,7 +237,8 @@ def summary(report):
                 catalog_main_conditions=sum(ch["conditions"] for ch in cat),main_definitions=len(report["stories"]),
                 unlisted_main_ids=[s["story"] for s in report["stories"] if s["chapter"] is None],
                 catalog_extra_stories=sum(ch["stories"] for ch in ex),catalog_extra_steps=sum(ch["tasks"] for ch in ex),
-                verified_extra_terminals=len(report["extra"]),natural_full_extra=0,
+                verified_extra_terminals=len(report["extra"]),
+                natural_full_extra=sum(entry["natural_full_chain"] for entry in report["extra"]),
                 all_quest_records=len(report["quests"]),native_finished_main=sorted(COMPLETE))
 
 

@@ -680,16 +680,24 @@ def set_character(player_id, character_id, character_blob):
     )
 
 
-def get_item_detail(player_id, item_id=None, instance_id=None, table=None) -> list:
+def reserve_inventory_write():
+    # Reserve only the game database. BEGIN IMMEDIATE also locks the attached identity database.
+    fresh = not conn.in_transaction
+    conn.execute("UPDATE main.items SET item_id=item_id WHERE 0")
+    return fresh
+
+
+def get_item_detail(player_id, item_id=None, instance_id=None, table=None, *, settle_recovery=True) -> list:
     """
     获取物品详情
     :param player_id: 玩家ID
     :param item_id: 物品ID（可选）
     :param instance_id: 实例ID（可选）
     :param table: 表名（"items" 或 "items_s"，默认为None表示两个表都查）
+    :param settle_recovery: 读取体力时是否结算自然恢复
     :return: 物品详情列表或单个物品详情
     """
-    if item_id == 10:
+    if item_id == 10 and settle_recovery:
         from private_recovery import settle_vitality
         settle_vitality(player_id)
     if item_id:

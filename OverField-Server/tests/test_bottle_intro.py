@@ -48,7 +48,9 @@ def run(root, resources):
                 assert signin.player_name == registered["nickname"] and signin.scene_id == 100
                 assert call(sock,"ChangeNickName",4,nick_name="风车队长").status == pb.StatusCode_OK
                 main, notice = join(sock)
-                assert main.scene_id == notice.data.scene_id == 100 and not main.quest_detail.quests
+                assert main.scene_id == notice.data.scene_id == 100
+                from private_part_time import TASK_IDS
+                assert {quest.quest_id for quest in main.quest_detail.quests} == set(TASK_IDS)
                 actor = notice.data.players[0].team.char1
                 assert (actor.pos.x, actor.pos.y, actor.pos.z, actor.rot.y) == (-22,916,982,18630)
                 assert call(sock,"AcceptQuest",75,quest_type=pb.EQuestType_MainQuest,quest_id=1000001).status == pb.StatusCode_BAD_REQ
@@ -89,7 +91,7 @@ def run(root, resources):
             game.start()
             code, signed = post("login",first)
             assert code == 200
-            sock, info, again = login(game.port,signed["ticket"])
+            sock, info, again = login(game.port, signed["ticket"], reconnect=True)
             with sock:
                 main, scene = join(sock)
                 assert info.scene_id == main.scene_id == scene.data.scene_id == 100 and again == pid

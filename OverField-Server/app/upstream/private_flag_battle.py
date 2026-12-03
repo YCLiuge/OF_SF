@@ -6,13 +6,37 @@ from utils.res_loader import res
 from utils import db
 from utils.pb_create import make_QuestNotice
 
-def public_battles(scene):
-    return {stage["relation_i_d"] for row in res.index("Flag","flag").values()
-            if row.get("scene_i_d")==scene
-            for stage in row["flag_group_info"]
-            if stage.get("new_mission_type",0)==pb.EMissionType_NormalBattle
-            and stage["index"]==1 and stage.get("is_item_unlock")
-            and str(stage["relation_i_d"]) in res["NormalMonsterNodes"]["normal_battles"]}
+_NORMAL = pb.EMissionType_NormalBattle
+_SPECIAL = frozenset((pb.EMissionType_DefenderBattle, pb.EMissionType_GatherBattle))
+_MISSION_TYPES = _SPECIAL | {_NORMAL}
+_flag_cache = None
+
+
+def battle_flags(scene):
+    """Map the scene's authored battle IDs to their mission type and flag ID."""
+    global _flag_cache
+    rows = res.index("Flag", "flag")
+    normal_nodes = res["NormalMonsterNodes"]["normal_battles"]
+    if _flag_cache is None or _flag_cache[0] is not rows or _flag_cache[1] is not normal_nodes:
+        maps = {}
+        for row in rows.values():
+            for stage in row["flag_group_info"]:
+                kind = stage.get("new_mission_type", _NORMAL)
+                battle = stage["relation_i_d"]
+                if (kind not in _MISSION_TYPES or stage["index"] != 1
+                        or not stage.get("is_item_unlock")
+                        or kind == _NORMAL and str(battle) not in normal_nodes):
+                    continue
+                maps.setdefault(row.get("scene_i_d"), {})[battle] = (kind, row["i_d"])
+        special_scenes = {battle: scene for scene, flags in maps.items()
+                          for battle, (kind, _) in flags.items() if kind in _SPECIAL}
+        _flag_cache = rows, normal_nodes, maps, special_scenes
+    return _flag_cache[2].get(scene, {})
+
+
+def special_battles():
+    battle_flags(None)
+    return _flag_cache[3]
 
 
 def scenic_spots(scene):
@@ -52,20 +76,6 @@ def open_scenic(session,req,rsp):
     return pb.StatusCode_OK
 
 
-def prior_completion(session, quest):
-    # A scenic point only sends its open request once. Existing field progress also
-    # counts when joining the associated quest after its first victory.
-    lookup = {100053:("flag_wins:1","110210",11000531), 100064:("flag_wins:1","110300",11000641),
-              100074:("scenic_spots:1","1002",11000741)}
-    required = lookup.get(quest.quest_id)
-    if required:
-        ns, key, condition = required
-        row = db.conn.execute("SELECT v FROM player_kv WHERE player_id=? AND ns=? AND k=?",
-                              (session.player_id,ns,key)).fetchone()
-        if row and int(row[0])>0:
-            return condition
-
-
 def rows(pid, scene):
     return db.conn.execute("SELECT k,v FROM player_kv WHERE player_id=? AND ns=?",
                            (pid,f"flag_wins:{scene}"))
@@ -77,18 +87,31 @@ def fill(session, data):
         cfg = res.index("Scenic","scenic")[int(key)]
         data.flags.add(battle_id=int(key), type=pb.EMissionType_ScenicSpot, state=pb.Finish, finish_times=1,
                        voice_id=cfg.get("guide_voice",0))
-    for key, amount in rows(session.player_id,session.scene_id):
-        data.flags.add(battle_id=int(key), type=pb.EMissionType_NormalBattle,
-                       state=pb.Finish, finish_times=int(amount))
+    flags = battle_flags(session.scene_id)
+    for key, amount in rows(session.player_id, session.scene_id):
+        battle = int(key)
+        kind = flags.get(battle, (_NORMAL, 0))[0]
+        data.flags.add(battle_id=battle, type=kind, state=pb.Finish, finish_times=int(amount))
+
+
+def first_special_reward(session, flag_id, rsp):
+    from private_encounter_gifts import TEMPLATE
+    from private_field_activities import ENCOUNTER, create_chest, show_chest
+
+    index = create_chest(session, ENCOUNTER, TEMPLATE)
+    show_chest(session, index, rsp.dynamic_treasure_box_base_info)
+    session.send(MsgId.FlagUnLockRemoveNotice,
+                 pb.FlagUnLockRemoveNotice(status=pb.StatusCode_OK, flag_ids=[flag_id]), 0)
 
 
 def update(session, req, rsp, packet_id):
     scene, pid = session.scene_id, session.player_id
     if req.mission_type==pb.EMissionType_ScenicSpot:
         return open_scenic(session,req,rsp)
-    if req.mission_type!=pb.EMissionType_NormalBattle:
+    if req.mission_type not in _MISSION_TYPES:
         return pb.StatusCode_MODULE_CLOSE
-    if session.dungeon[0] or req.battle_id not in public_battles(scene):
+    configured = battle_flags(scene).get(req.battle_id)
+    if session.dungeon[0] or configured is None or req.mission_type != configured[0]:
         return pb.StatusCode_BAD_REQ
     key = (scene,req.battle_id)
     active = getattr(session,"active_flag",None)
@@ -97,7 +120,9 @@ def update(session, req, rsp, packet_id):
     if packet_id and receipts is not None and receipt in receipts:
         rsp.ParseFromString(receipts[receipt])
         return pb.StatusCode_OK
-    amount = int(dict(rows(pid,scene)).get(str(req.battle_id),0))
+    wins = db.conn.execute("SELECT v FROM player_kv WHERE player_id=? AND ns=? AND k=?",
+                           (pid, f"flag_wins:{scene}", str(req.battle_id))).fetchone()
+    amount = int(wins[0]) if wins else 0
     if req.battle_state == pb.Start:
         if active not in (None,key):
             return pb.StatusCode_BAD_REQ
@@ -111,7 +136,9 @@ def update(session, req, rsp, packet_id):
             db.conn.execute("INSERT OR REPLACE INTO player_kv(player_id,ns,k,v) VALUES(?,?,?,?)",
                             (pid,f"flag_wins:{scene}",str(req.battle_id),str(amount)))
             # The national quest conditions for a cleared flag use its battle ID.
-            finish_objectives(session,req.battle_id)
+            finish_objectives(session, req.battle_id)
+            if amount == 1 and req.mission_type in _SPECIAL:
+                first_special_reward(session, configured[1], rsp)
     else:
         return pb.StatusCode_BAD_REQ
     rsp.battle_data.battle_id = req.battle_id

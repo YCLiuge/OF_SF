@@ -50,30 +50,44 @@ def note_vitality_write(pid, blob):
         clock_set(pid,seconds())
 
 
-def settle_vitality(pid):
-    data=read_vitality(pid)
-    if not data or data.main_item.WhichOneof("item")!="base_item":
-        return
-    cap=level_cap(pid,"Vitality")
+def vitality_update(pid, instant):
+    data = read_vitality(pid)
+    if not data or not data.main_item.HasField("base_item"):
+        return None
+    cap = level_cap(pid, "Vitality")
     if not cap:
-        return
-    anchor=clock_value(pid)
-    current=data.main_item.base_item.num
-    if current>=cap:
-        if anchor!=0:
-            clock_set(pid,0)
-        return
-    instant=seconds()
+        return None
+    anchor = clock_value(pid)
+    current = data.main_item.base_item.num
+    if current >= cap:
+        return (None, 0) if anchor != 0 else None
     if not anchor:
         # Legacy saves have no trustworthy recovery anchor. Preserve the stored inventory.
-        clock_set(pid,instant)
+        return None, instant
+    interval = int(res.index("GlobalConfig", "config", "key")["Player_Recover_Vitality_Second"]["values"][0])
+    ticks = (instant - anchor) // interval
+    if ticks <= 0:
+        return None
+    data.main_item.base_item.num = min(cap, current + ticks)
+    return data, 0 if data.main_item.base_item.num == cap else anchor + ticks * interval
+
+
+def settle_vitality(pid):
+    instant = seconds()
+    update = vitality_update(pid, instant)
+    if update is None:
         return
-    interval=int(res.index("GlobalConfig","config","key")["Player_Recover_Vitality_Second"]["values"][0])
-    ticks=(instant-anchor)//interval
-    if ticks>0:
-        data.main_item.base_item.num=min(cap,current+ticks)
-        db.conn.execute("UPDATE items SET item_detail_blob=? WHERE player_id=? AND item_id=10",(data.SerializeToString(),pid))
-        clock_set(pid,0 if data.main_item.base_item.num==cap else anchor+ticks*interval)
+    if db.reserve_inventory_write():
+        # A timer read without a transaction may race an operator or reward
+        # write. Recalculate the tick after taking the game database write lock.
+        update = vitality_update(pid, instant)
+        if update is None:
+            return
+    data, anchor = update
+    if data is not None:
+        db.conn.execute("UPDATE items SET item_detail_blob=? WHERE player_id=? AND item_id=10",
+                        (data.SerializeToString(), pid))
+    clock_set(pid, anchor)
 
 
 def daily_count(pid, key, instant):
@@ -99,6 +113,8 @@ def handle(session, name, raw, packet_id):
     item = 10 if vitality else 11
     counter = key+"_buy_num"
     pid = session.player_id
+    if buying:
+        db.reserve_inventory_write()
     day,count = daily_count(pid,key,now())
     setattr(rsp,counter,count)
     current = stack(pid,item)

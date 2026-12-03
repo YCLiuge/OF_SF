@@ -86,6 +86,8 @@ def open_game_database(identity, data_dir):
         player_id INTEGER PRIMARY KEY, last_batch INTEGER NOT NULL)""")
     from private_activity_fragments import setup as setup_activity_fragments
     setup_activity_fragments(db.conn)
+    from private_boxes import setup_material_schema
+    setup_material_schema(db.conn)
     import private_abyss
     private_abyss.setup()
     from private_secondary_password import setup as setup_secondary_password

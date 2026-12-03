@@ -84,9 +84,9 @@ def _complete_boxes(player, zone, scene):
 
 def _field_records(player):
     from private_field_activities import RIDDLE, map_of_riddle
-    from private_flag_battle import public_battles, scenic_spots
+    from private_flag_battle import battle_flags, scenic_spots
     for scene, config in res.index("ScenesConfigAsset", "Scenes", "ID").items():
-        for ns, keys in (("scenic_spots", scenic_spots(scene)), ("flag_wins", public_battles(scene))):
+        for ns, keys in (("scenic_spots", scenic_spots(scene)), ("flag_wins", battle_flags(scene))):
             db.conn.executemany("INSERT INTO player_kv VALUES(?,?,?,1) ON CONFLICT(player_id,ns,k) "
                                 "DO UPDATE SET v=1 WHERE CAST(v AS INTEGER)<1",
                                 ((player, f"{ns}:{scene}", str(key)) for key in keys))

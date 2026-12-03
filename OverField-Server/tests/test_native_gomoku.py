@@ -154,6 +154,25 @@ def test(root,resources):
             disconnected=message(c,"GomokuOnlinePlayerRemoveNotice")
             assert disconnected.over_reason==pb.EGomokuOverReason_Leave and disconnected.winner_id==aid
             assert action(c,"Leave").status==OK
+
+            # Bulk deletion and scheme changes must discard the board and seats.
+            visit(a,aid)
+            assert ask(a,"SwitchGardenStatus",is_open=True).status==OK
+            b,_=connect(1)
+            with b:
+                visit(b,aid)
+                assert ask(a,"GardenFurnitureSave",scheme_id=1).status==OK
+                for operation,fields in (("GardenFurnitureRemoveAll",{}),("GardenFurnitureApplyScheme",{"scheme_id":1})):
+                    assert ask(a,"PlaceFurniture",furniture_item_id=TABLE,furniture_id=fid,pos={"x":3}).status==OK
+                    assert not board(b).chest_players
+                    assert action(a,"Ready").status==OK and action(b,"Ready").status==OK
+                    assert action(a,"StartPlay").status==OK
+                    assert ask(a,operation,**fields).status==OK
+                    removed=message(b,"GomokuOnlinePlayerRemoveNotice")
+                    assert removed.over_reason==pb.EGomokuOverReason_Furniture
+                    assert board(b).status==pb.StatusCode_FURNITURE_NOT_EXIST
+                assert ask(a,"PlaceFurniture",furniture_item_id=TABLE,furniture_id=fid,pos={"x":3}).status==OK
+                assert board(b).boardState==pb.EGomokuChessBoardStatus_None and not board(b).chest_players
         host.stop()
         host.start()
         a,same=connect(0)

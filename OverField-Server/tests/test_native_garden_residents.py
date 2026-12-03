@@ -22,8 +22,8 @@ def run(root,resources):
         nonlocal sequence
         sequence+=1
         return call(s,n,sequence,**fields)
-    def connect(stack,index):
-        sock,_,uid=login(service.port,identity.issue_ticket(*profiles[index]))
+    def connect(stack,index, *, reconnect=False):
+        sock,_,uid=login(service.port,identity.issue_ticket(*profiles[index]), reconnect=reconnect)
         stack.enter_context(sock)
         main,scene=join(sock)
         return sock,uid,main,scene.data
@@ -105,7 +105,7 @@ def run(root,resources):
     service.start()
     try:
         with ExitStack() as group:
-            a,uid,main,scene=connect(group,0)
+            a,uid,main,scene=connect(group,0,reconnect=True)
             assert list(main.placed_characters)==[h1]
             assert [(x.character_id,x.seat_id) for x in scene.placed_characters]==[(h1,2)]
             b,bid,_,_=connect(group,1)

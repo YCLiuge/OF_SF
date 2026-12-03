@@ -118,14 +118,23 @@ def track(session, data):
 def finish_achievements(session, did):
     mission = config(did).get("new_mission_type")
     generic = {5: 116, 12: 117}.get(mission)
-    counts = []
+    counts, quest_conditions = [], []
     for row in _table("Achieve", "achieve").values():
         kind, params = row.get("new_achieve_condition"), row.get("param", [])
         matched = (kind in (6, 7, 32) and params == [did]) or (generic and kind == generic and not params)
         if matched and row.get("count_param"):
             aid = row["i_d"]
             counts.append((aid, min(row["count_param"], progress(session.player_id, aid) + 1)))
+            if kind == 6:
+                quest_conditions.append(aid)
     report(session, counts)
+    from utils.pb_create import make_QuestNotice
+    notice = make_QuestNotice(session, quest_conditions)
+    if notice:
+        session.send(MsgId.QuestNotice, notice, 0)
+    if mission == 5:
+        from private_battle_pass import record_goal
+        record_goal(session, 116, 1)
 
 
 def enter(session, req, rsp, restart=False):
@@ -157,6 +166,7 @@ def enter(session, req, rsp, restart=False):
             any(not db.get_characters(pid, cid) for cid in members)):
         return pb.StatusCode_BAD_REQ
     data = load(pid, did)
+    is_material = cfg.get("new_mission_type") == pb.EMissionType_ResourceDungeon
     if not session.dungeon[0] or restart:
         data.enter_times += 1
         data.last_enter_time = int(time.time())
@@ -169,6 +179,9 @@ def enter(session, req, rsp, restart=False):
         session.dungeon = [did, 0, 0, -1]
         from private_character_life import start_visit
         start_visit(pid,did,data.enter_times)
+        if is_material:
+            from private_boxes import reset_material_visit
+            reset_material_visit(pid, did, data.enter_times)
     from private_character_life import members as active_members
     make_SceneTeam(pid,active_members(pid,did,data),rsp.team,life_scope=(did,data.enter_times))
     born = scene(did).get("Born", ())
@@ -199,7 +212,11 @@ def enter(session, req, rsp, restart=False):
     session.dungeon_lead.CopyFrom(lead)
     from private_field_gathering import fill as fill_gather
     fill_gather(session,rsp)
-    opened = {idx for kind, idx, _ in facts(pid,did) if kind=="box"}
+    if is_material:
+        from private_boxes import material_visit_opened
+        opened = material_visit_opened(pid, did, data.enter_times)
+    else:
+        opened = {idx for kind, idx, _ in facts(pid,did) if kind=="box"}
     for point in scene(did).get("CollectionTreasureInfos", ()):
         idx = point.get("Index", 0)
         box = box_config(did, idx)
@@ -287,9 +304,19 @@ def monster(session, req, rsp):
     points=scene(did).get("MonsterInfos", ())
     idx,unit=req.monster_index,req.monster_id
     configured = {r.get("UnitID") for r in points if r.get("Index",0)==idx}
-    if unit in configured and record(pid,did,"monster",idx,unit):
-        from private_bless_tasks import record as prayer
-        prayer(session,86)
+    if unit in configured:
+        if record(pid,did,"monster",idx,unit):
+            from private_bless_tasks import record as prayer
+            prayer(session,86)
+        # Permanent dungeon goals count each configured point once. Part-time cards
+        # count the same point again after a new visit, but never after a retry.
+        first_this_visit = db.conn.execute(
+            "INSERT INTO player_kv VALUES(?,?,?,?) ON CONFLICT(player_id,ns,k) "
+            "DO UPDATE SET v=excluded.v WHERE CAST(player_kv.v AS INTEGER)<>excluded.v",
+            (pid, f"dungeon_visit_kill:{did}", f"{idx}:{unit}", session.dungeon_visit)).rowcount
+        if first_this_visit:
+            from private_part_time import record as part_time
+            part_time(session,86)
     tags=_table("DungeonMonsterTags","monster_character_data")
     # Some bosses are spawned by dungeon scripts. Monster.json verifies the reported unit's tag.
     if tags.get(unit,{}).get("new_tag")==3 and (not configured or unit in configured):

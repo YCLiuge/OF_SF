@@ -107,6 +107,10 @@ class Handler(PacketHandler):
         from private_story_objectives import learned, explored
         learned(session,notify=False)
         explored(session,notify=False)
+        from private_story_progress import restore as restore_story_progress
+        from private_field_story import restore_missing_unlocks
+        restore_story_progress(session)
+        restore_missing_unlocks(session)
         from private_bless_tasks import ensure as prayer_tasks,catalog as prayer_catalog
         daily=prayer_tasks(session,repair_on_login=not session.logged_in)
         prayer_definitions=prayer_catalog()

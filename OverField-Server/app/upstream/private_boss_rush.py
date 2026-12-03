@@ -1,12 +1,16 @@
 """Seasonal Boss Rush using native stage/team records and the selected realm's saved progress."""
+from bisect import bisect_right
+from collections import Counter
+from datetime import datetime, timezone
 import hashlib
 import time
 
 from proto import net_pb2 as pb
 from private_activity_rewards import _reward
+from private_events import _day
 from private_dungeons import _table, reward_items
 from private_friends import state
-from private_shop import balance
+from private_shop import CN, balance
 from network.msg_id import MsgId
 from utils import db
 from utils.pb_create import make_PlayerBriefInfo
@@ -72,6 +76,96 @@ def load(player,sid):
     return read_season(player,sid,now_ms()//1000).info
 
 
+def rank_ratios(sid, clock):
+    """Use real scores and the configured population baseline without generating fake rows."""
+    season = season_row(sid)
+    if not season or clock < int(datetime.fromisoformat(season["show_rank_time"]).replace(tzinfo=CN).timestamp()) * 1000:
+        return {}
+    scores = {}
+    for pid, blob in db.conn.execute("SELECT player_id,info_blob FROM boss_rush_info WHERE season_id=?", (sid,)):
+        info = pb.BossRushInfo.FromString(blob)
+        score = info.best_total_score
+        if info.challenge_end_time and clock // 1000 >= info.challenge_end_time:
+            score = max(score, sum(max(stage.best_score, stage.total_score) for stage in info.stage_infos))
+        if score:
+            scores[pid] = score
+    if not scores:
+        return {}
+    baseline = Counter()
+    configured = _table("BossRush", "boss_rush_rank_stuff").get(season.get("season_rank_add"), {})
+    for row in configured.get("boss_rush_rank_stuff_info", ()):
+        baseline[row["score_min"], row["score_max"]] += row["num"]
+    population = len(scores) + sum(baseline.values())
+    ordered = sorted(scores.values())
+    ratios = {}
+    for score in set(ordered):
+        higher = len(ordered) - bisect_right(ordered, score)
+        for (low, high), count in baseline.items():
+            if score < low:
+                higher += count
+            elif score < high:
+                higher += count * (high - score) // (high - low)
+        ratios[score] = ((higher + 1) * 10_000 + population - 1) // population
+    return {pid: ratios[score] for pid, score in scores.items()}
+
+
+def recover_tickets(session, row, clock):
+    """Replenish the daily minimum while preserving granted or purchased extra tickets."""
+    pid = session.player_id
+    item_id = row.get("battle_cost_item")
+    minimum = row.get("cost_item_recover", 0)
+    if not item_id or not minimum:
+        return
+    day = _day(datetime.fromtimestamp(clock / 1000, CN))
+    receipt = db.conn.execute(
+        "INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,'boss_rush_ticket_day',?)",
+        (pid, f"{item_id}:{day}"),
+    )
+    if not receipt.rowcount:
+        return
+    from utils.pb_create import make_item
+    stock = balance(pid, item_id) or make_item(item_id, 0, pid)
+    if stock.main_item.base_item.num < minimum:
+        stock.main_item.base_item.num = minimum
+        db.set_item_detail(pid, stock.SerializeToString(), item_id)
+        session.send(MsgId.PackNotice, pb.PackNotice(status=pb.StatusCode_OK, items=[stock]), 0)
+
+
+def settle_rank_mail(session, *, notify=True, clock=None):
+    """Backfill ended seasons from their saved results, issuing each rank letter once."""
+    from handlers.BossRushInfo import timestamp
+    from private_wishes import send_mail
+    pid = session.player_id
+    clock = now_ms() if clock is None else clock
+    rows = db.conn.execute(
+        """SELECT b.season_id FROM boss_rush_info AS b WHERE b.player_id=?
+        AND NOT EXISTS (SELECT 1 FROM claimed_rewards AS c WHERE c.player_id=b.player_id
+            AND c.system='boss_rush_rank' AND c.key=CAST(b.season_id AS TEXT))""", (pid,)
+    ).fetchall()
+    for sid, in rows:
+        season = season_row(sid)
+        if not season or clock < timestamp(season["end_time"]) * 1000:
+            continue
+        ratio = rank_ratios(sid, clock).get(pid, 0)
+        ranges = _table("BossRush", "boss_rush_rank").get(season.get("season_rank_reward"), {})
+        tier = next((row for row in ranges.get("boss_rush_rank_group_info", ())
+                     if row["rank_range"][0] < ratio <= row["rank_range"][1]), None)
+        if not tier:
+            continue
+        rewards = reward_items(pid, tier["reward_i_d"])
+        if not rewards:
+            continue
+        receipt = db.conn.execute(
+            "INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,'boss_rush_rank',?)",
+            (pid, str(sid)),
+        )
+        if receipt.rowcount:
+            send_mail(pid, "联合演算赛季排名奖励",
+                      f"第 {sid} 期联合演算已结算。你的全服成绩位于前 {ratio / 100:.2f}%，排名奖励已随信附上。",
+                      rewards.items(), datetime.fromtimestamp(clock / 1000, timezone.utc),
+                      session if notify else None, model_id=25)
+
+
 def active(player,sid):
     if not season_row(sid):return None
     info=load(player,sid)
@@ -84,7 +178,7 @@ def start(session,req,rsp):
     if not row or not 0<=req.stage_index<len(stages(row)):return pb.StatusCode_CFG_NOT_FOUND
     info=load(pid,sid)
     clock=now_ms()
-    if not info.start_time<=clock<=info.end_time:return pb.StatusCode_Activity_Close
+    if not info.start_time <= clock < info.end_time:return pb.StatusCode_Activity_Close
     cfg=stages(row)[req.stage_index]
     # Begin-day gates use the date in the national calendar, inclusive of the opening day.
     day=(clock+8*3_600_000)//86_400_000-(info.start_time+8*3_600_000)//86_400_000+1
@@ -94,6 +188,7 @@ def start(session,req,rsp):
     if info.challenge_end_time:
         if info.current_stage_index!=req.stage_index:return pb.StatusCode_ChallengeNotEnd
     else:
+        recover_tickets(session, row, clock)
         cost=row.get("battle_cost_item")
         if cost:
             item=balance(pid,cost)
@@ -200,7 +295,7 @@ def leave(session,req,rsp):
         save(pid,info)
     rsp.stage_best_score=stage.best_score
     rsp.best_total_score=info.best_total_score
-    rsp.total_rank_ratio=info.total_rank_ratio
+    rsp.total_rank_ratio=rank_ratios(sid, now_ms()).get(pid, 0)
     put(pid,sid,"settlement",signature+rsp.SerializeToString())
     return pb.StatusCode_OK
 
@@ -227,12 +322,13 @@ def friend_rank(session,req,rsp):
             score=load(player,sid).best_total_score
             if score:board.append((score,player))
     rsp.season_id=sid
-    for position,(score,player) in enumerate(sorted(board,key=lambda row:(-row[0],row[1]))):
+    ratios = rank_ratios(sid, now_ms()) if board else {}
+    for score, player in sorted(board, key=lambda row: (-row[0], row[1])):
         row=rsp.rank_info.add()
         make_PlayerBriefInfo(player,row.player_info)
         row.rank_info.player_id=player
         row.rank_info.score=score
-        row.rank_info.rank_ratio=position*10_000//len(board)
+        row.rank_info.rank_ratio=ratios.get(player, 0)
     return pb.StatusCode_OK
 
 
@@ -246,7 +342,7 @@ def detail(session,req,rsp):
         if not db.get_boss_rush_info(target,sid):continue
         info=load(target,sid)
         if not info.best_total_score:continue
-        row=rsp.details.add(season_id=sid,score=info.best_total_score,rank_ratio=info.total_rank_ratio)
+        row=rsp.details.add(season_id=sid,score=info.best_total_score,rank_ratio=rank_ratios(sid, now_ms()).get(target, 0))
         for stage in info.stage_infos:
             public=row.stage.add(stage_index=stage.stage_index,best_score=stage.best_score,is_passed=stage.is_passed)
             best=entry(target,sid,f"best-{stage.stage_index}")

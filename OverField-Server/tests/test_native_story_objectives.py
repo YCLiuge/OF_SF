@@ -1,5 +1,6 @@
 """Confirmed story condition sources: saved ability, successful recipe, per-map ten-thousandths."""
 import argparse
+from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -76,8 +77,9 @@ def run(root, resources):
         with realm.lock:
             raw=db.get_quest(pid,qid)
             return pb.Quest.FromString(raw) if raw else None
+    packet_ids = count(48)
     def act(sock,cmd,**kw):
-        return call(sock,cmd,48,**kw)
+        return call(sock,cmd,next(packet_ids),**kw)
     try:
         a=identity.create_profile("已有章节条件")
         b=identity.create_profile("独立章节条件")
@@ -99,6 +101,7 @@ def run(root, resources):
         with sock:
             assert qs[100032].status==pb.QuestStatus_Finish and qs[100033].status==pb.QuestStatus_InProgress
             assert qs[100093].conditions[0].progress==45*10000//456 and 100094 not in qs
+            assert act(sock, "ChangeSceneChannel", scene_id=1).status == pb.StatusCode_OK
             assert act(sock,"Collecting",item_id=10801001).status==pb.StatusCode_OK
             assert current(aid,100093).conditions[0].progress==1000 and current(aid,100094)
             with realm.lock:
@@ -118,7 +121,7 @@ def run(root, resources):
             assert [i.main_item.item_id for i in success.life_common_result.result_items]==[5012001]
             assert current(aid,100086).status==pb.QuestStatus_Finish and current(aid,100087)
             with realm.lock:
-                assert pb.ItemDetail.FromString(db.get_item_detail(aid,5011004)).main_item.base_item.num==0
+                assert pb.ItemDetail.FromString(db.get_item_detail(aid,5011004)).main_item.base_item.num==2
                 assert pb.ItemDetail.FromString(db.get_item_detail(aid,11)).main_item.base_item.num==energy-6
                 assert int(db.conn.execute("SELECT v FROM player_kv WHERE player_id=? AND ns='life_book' AND k='1:5012001'",(aid,)).fetchone()[0])==1
         sock,_,qs=connect(b)
@@ -133,7 +136,8 @@ def run(root, resources):
         sock,_,qs=connect(a)
         with sock:
             assert all(qs[q].status==pb.QuestStatus_Finish for q in (100032,100086,100093))
-            assert all(qs[q].status==pb.QuestStatus_InProgress for q in (100033,100087,100094))
+            assert qs[100033].status == pb.QuestStatus_Finish
+            assert all(qs[q].status == pb.QuestStatus_InProgress for q in (100087, 100094))
             with realm.lock, db.conn:
                 verify_event_routing(next(s for s in realm.active.values() if s.player_id == aid))
     finally:

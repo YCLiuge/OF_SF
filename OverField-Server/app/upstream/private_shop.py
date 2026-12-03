@@ -1,5 +1,6 @@
 """PC ShopInfo/ShopBuy share the selected goods, price schedule and per-role purchase counter."""
 from collections import Counter
+import random
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -54,6 +55,30 @@ def count(player,key):
     return int(row[0]) if row else 0
 
 
+def goods_and_count(player, shop_id, board, grid, level, instant, *, season=None, activity_gift=False):
+    key = counter_key(grid, instant, season=season)
+    if shop_id != 20600 or grid["shop_pool_i_d"] != 20611:
+        goods = select_goods(grid, level, instant, season=season, activity_gift=activity_gift)
+        return goods, key, count(player, key)
+
+    pool = res.index("Shop", "pool")[20611]["items"]
+    eligible = [row for row in pool
+                if row.get("min_level", 1) <= level <= row.get("max_level", 100)
+                and in_window(row, instant)]
+    siblings = sorted(row["grid_i_d"] for row in board["items"] if row["shop_pool_i_d"] == 20611)
+    index = siblings.index(grid["grid_i_d"])
+    # Only the first of the old duplicate slots inherits the legacy counter.
+    # It keeps the old offer for the remainder of that period.
+    legacy = count(player, key)
+    selected = eligible[:1] if legacy else []
+    alternatives = eligible[len(selected):]
+    random.Random(f"{player}:{key}").shuffle(alternatives)
+    selected.extend(alternatives)
+    slot_key = f"{key}:slot{grid['grid_i_d']}"
+    bought = count(player, slot_key) + (legacy if index == 0 else 0)
+    return selected[index] if index < len(selected) else None, slot_key, bought
+
+
 def select_goods(grid, level, instant, *, season=None, pool_id=None, activity_gift=False):
     pool=res.index("Shop","pool").get(pool_id if pool_id is not None else grid["shop_pool_i_d"],{})
     if season:
@@ -97,9 +122,9 @@ def info(session,req,rsp):
     gift_owned = gift is not None and private_activity_gift.mode(session.player_id, gift) is not None
     level=db.get_players_info(session.player_id,"level")[0]
     for grid in cfg.get("items",()):
-        goods=select_goods(grid, level, instant, season=season, activity_gift=gift is not None)
+        goods, _, bought = goods_and_count(session.player_id, req.shop_id, cfg, grid, level, instant,
+                                           season=season, activity_gift=gift is not None)
         if goods:
-            bought = count(session.player_id, counter_key(grid, instant, season=season))
             grid_info(rsp.grids.add(),req.shop_id,grid,goods,max(bought, int(gift_owned)))
     return pb.StatusCode_OK
 
@@ -174,9 +199,9 @@ def award(player,amounts,rsp,notice, *, equipment_level=None, gift=False):
                 for _ in range(qty):
                     award_character(player, item, rsp.items.add(), notice,
                                     balances=balances, character_gift=True)
+                balances.flush(notice)
             except Rejected as error:
                 raise UnsupportedGoods from error
-            balances.flush(notice)
         elif tag in INSTANCE_TAGS:
             for _ in range(qty):
                 instance=make_item(item,1,player,equipment_level=equipment_level)
@@ -218,7 +243,8 @@ def buy(session,req,rsp):
     if grid.get("goods_i_d") or not in_window(res.index("Shop","info").get(req.shop_id,{}),instant):
         return pb.StatusCode_MODULE_CLOSE
     level=db.get_players_info(player,"level")[0]
-    goods=select_goods(grid,level,instant)
+    db.reserve_inventory_write()
+    goods, key, bought = goods_and_count(player, req.shop_id, board, grid, level, instant)
     if not goods or not goods.get("item_i_d"):
         return pb.StatusCode_CFG_NOT_FOUND
     item=goods["item_i_d"]
@@ -228,8 +254,6 @@ def buy(session,req,rsp):
     quantity=req.buy_times
     if not 1<=quantity<=int(params["ShopBuy_Item_MaxNum"][0]):
         return pb.StatusCode_SHOP_SINGLE_BUY_NUM_LIMIT
-    key=counter_key(grid,instant)
-    bought=count(player,key)
     limit=grid.get("buy_max_count",-1)
     if limit>=0 and bought+quantity>limit or bought+quantity>0xffffffff:
         return pb.StatusCode_SHOP_GRID_BUY_NUM_LIMIT
@@ -279,15 +303,13 @@ def buy(session,req,rsp):
             return pb.StatusCode_ITEM_NOT_ENOUGH
         purse.main_item.base_item.num-=price
         payments[currency]=purse
-    if not db.conn.in_transaction:
-        db.conn.execute("BEGIN")
     db.conn.execute("SAVEPOINT pc_shop_sale")
     try:
         for currency,purse in payments.items():
             db.set_item_detail(player,purse.SerializeToString(),currency)
             notice.items.add().CopyFrom(purse)
         award(player,amounts,rsp,notice)
-        db.conn.execute("INSERT OR REPLACE INTO player_kv VALUES(?,'shop_buy',?,?)",(player,key,bought+quantity))
+        db.conn.execute("INSERT OR REPLACE INTO player_kv VALUES(?,'shop_buy',?,?)",(player,key,count(player,key)+quantity))
     except UnsupportedGoods:
         db.conn.execute("ROLLBACK TO pc_shop_sale")
         del rsp.items[:]

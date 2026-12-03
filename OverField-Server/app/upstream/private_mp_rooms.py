@@ -257,13 +257,20 @@ def room_info(state,pid,target):
 
 
 def restore_member(s,row,notice):
-    beacon = beacon_for(row[0])
+    team = row[0]
+    beacon = beacon_for(team)
+    state = round_for(team)
+    admitted = state and s.player_id in state["active"]
+    if admitted and (s.start_at_plaza or beacon is None
+                     or (s.scene_id, s.channel_id) != (beacon.scene_id, beacon.channel_label)):
+        withdraw(s, team, state)
+        beacon = beacon_for(team)
+        admitted = False
     if beacon:
         notice.beacon.CopyFrom(beacon)
-        if beacon.mode_info.gameplay_id:
+        if admitted and beacon.mode_info.gameplay_id:
             notice.m_p_team.base.mode_info.CopyFrom(beacon.mode_info)
-    state = round_for(row[0])
-    if state and s.player_id in state["active"]:
+    if admitted:
         room_info(state,s.player_id,notice.m_p_room)
         s.commit_callbacks.append((setattr,(s,"mp_room_team",row[0])))
         if state["mode"] == pb.EMultiplayerPlayMode_Collapse:
@@ -580,7 +587,7 @@ def tick(s,stamp=None):
     if not team:return
     state=round_for(team)
     stamp=millis() if stamp is None else stamp
-    if not state:
+    if not state or s.player_id not in state["active"]:
         s.mp_room_team=0
         return
     if state["ended"]:
@@ -603,10 +610,17 @@ def tick(s,stamp=None):
 
 
 def leave(s,req,rsp):
-    import private_mp_teams as teams
     team,state=round_members(s)
     if not state:return pb.StatusCode_PLAYER_NOT_IN_MP_ROOM
     rsp.team_id=team
+    withdraw(s, team, state)
+    return pb.StatusCode_OK
+
+
+def withdraw(s, team, state):
+    from private_request import set_after_commit
+    import private_mp_teams as teams
+    set_after_commit(s, "mp_room_team", 0)
     state["active"].remove(s.player_id)
     if s.player_id in state["ready"]:state["ready"].remove(s.player_id)
     state["contacts"].pop(str(s.player_id),None)
@@ -622,18 +636,21 @@ def leave(s,req,rsp):
         if (state["mode"] == pb.EMultiplayerPlayMode_Collapse and not state["ended"] and
                 all(str(pid) in state["finish"] for pid in state["active"])):
             settle(team, state, millis())
-            return pb.StatusCode_OK
+            return
         write_round(team,state)
-    return pb.StatusCode_OK
 
 
-def scene_departed(s,previous):
+def scene_departed(s,previous, *, disconnected=False):
     import private_mp_teams as teams
     team=teams.team_for(s.player_id)
     beacon=beacon_for(team) if team else None
     if not beacon or (beacon.scene_id,beacon.channel_label)!=previous:return
     row=teams.team_row(team)
-    if not in_game(team):
+    state = round_for(team)
+    if state:
+        if not disconnected and s.player_id in state["active"]:
+            withdraw(s, team, state)
+    else:
         if row[2]==s.player_id:
             remove_beacon(s,row)
         elif beacon.members.get(s.player_id):
@@ -650,4 +667,4 @@ def disconnected(s, previous):
         # A player who drops while loading cannot complete this ready barrier.
         close(s, team)
     elif previous is not None:
-        scene_departed(s, previous)
+        scene_departed(s, previous, disconnected=True)

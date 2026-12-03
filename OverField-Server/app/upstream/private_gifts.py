@@ -88,6 +88,7 @@ def open_box(session, req, reply):
     player=session.player_id
     if not 1<=req.num<=999:
         return pb.StatusCode_BAD_REQ
+    db.reserve_inventory_write()
     stock=shop.balance(player,req.item_id)
     if not stock or stock.main_item.WhichOneof("item")!="base_item" or stock.main_item.base_item.num<req.num:
         return pb.StatusCode_ITEM_NOT_ENOUGH
@@ -107,8 +108,6 @@ def open_box(session, req, reply):
         amounts = gift_amounts(player, req.item_id, level, req.num, req.choose_item_id)
         if not amounts:
             return pb.StatusCode_BAD_REQ
-    if not db.conn.in_transaction:
-        db.conn.execute("BEGIN")
     db.conn.execute("SAVEPOINT private_open_gift")
     notice=pb.PackNotice(status=pb.StatusCode_OK)
     try:
@@ -138,6 +137,7 @@ def claim(player, shop_id, grid_id, request_id, *, pool=0):
     if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,100}", request_id):
         return failure(pb.StatusCode_BAD_REQ)
     setup()
+    db.reserve_inventory_write()
     old = db.conn.execute("SELECT shop,grid,result FROM private_gift_claims WHERE player=? AND request=?",
                           (player,request_id)).fetchone()
     if old:
@@ -211,9 +211,12 @@ def claim(player, shop_id, grid_id, request_id, *, pool=0):
                     totals[part]+=units*quantity
     if any(i not in item_table or n<=0 for i,n in totals.items()):
         return failure(pb.StatusCode_CFG_NOT_FOUND)
-    # BEGIN keeps releasing the nested savepoint from committing an enclosing HTTP/game operation.
-    if not db.conn.in_transaction:
-        db.conn.execute("BEGIN")
+    expiry = None
+    if shop_id == 200:
+        from private_activation_cards import extend_month, month_expiry
+        expiry = month_expiry(player, instant, 1)
+        if expiry is None:
+            return failure(pb.StatusCode_MOON_CARD_DAYS_LIMIT)
     db.conn.execute("SAVEPOINT private_gift")
     try:
         for item,qty in totals.items():
@@ -226,13 +229,8 @@ def claim(player, shop_id, grid_id, request_id, *, pool=0):
                             (player, activity["i_d"]))
             extra.append((MsgId.ActivityGiftDataNotice,
                           private_activity_gift.notice(player, [opened_gift], instant)))
-        if shop_id==200:
-            timestamp=int(instant.timestamp())
-            current=db.get_month_card_over_due_time(player) or 0
-            expiry=min(max(timestamp,current)+30*86400,timestamp+180*86400)
-            db.conn.execute("""INSERT INTO month_card(player_id,over_due_time) VALUES(?,?)
-                ON CONFLICT(player_id) DO UPDATE SET over_due_time=excluded.over_due_time""",(player,expiry))
-            extra.append((MsgId.MonthCardNotice,pb.MonthCardNotice(status=pb.StatusCode_OK,over_due_time=expiry)))
+        if expiry is not None:
+            extra.append(extend_month(player, instant, expiry))
         if battle_pass:
             db.conn.execute("INSERT INTO player_kv VALUES(?,'private_pass',?,?)",
                             (player, pass_key, LEVEL_GATED_PURCHASE))

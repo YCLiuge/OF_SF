@@ -10,26 +10,35 @@ from utils import db
 from utils.res_loader import res
 
 
+def month_expiry(player, instant, cards):
+    stamp = int(instant.timestamp())
+    limit = res.index("GlobalConfig", "config", "key")["MoonCard_MaxRemainingDay"]["values"][0]
+    current = db.get_month_card_over_due_time(player) or 0
+    expiry = max(stamp, current) + cards * 30 * 86400
+    return expiry if expiry <= stamp + int(limit) * 86400 else None
+
+
+def extend_month(player, instant, expiry):
+    db.conn.execute("""INSERT INTO month_card(player_id,over_due_time) VALUES(?,?)
+        ON CONFLICT(player_id) DO UPDATE SET over_due_time=excluded.over_due_time""", (player, expiry))
+    day = (instant - timedelta(hours=4)).date().isoformat()
+    claimed = db.conn.execute("SELECT 1 FROM player_kv WHERE player_id=? AND ns='private_month_day' AND k=?",
+                              (player, day)).fetchone()
+    return MsgId.MonthCardNotice, pb.MonthCardNotice(
+        status=pb.StatusCode_OK, over_due_time=expiry, is_reward_today=bool(claimed))
+
+
 def _activate(session, req, rsp, pending):
     if req.choose_item_id or not req.num:
         return pb.StatusCode_BAD_REQ
     player = session.player_id
     instant = shop.now()
     if req.item_id == 127:
-        stamp = int(instant.timestamp())
-        limit = next(row for row in res["GlobalConfig"]["config"]["datas"] if row.get("key") == "MoonCard_MaxRemainingDay")
-        old = db.get_month_card_over_due_time(player) or 0
-        expiry = max(stamp, old) + req.num * 30 * 86400
-        if expiry > stamp + int(limit["values"][0]) * 86400:
+        expiry = month_expiry(player, instant, req.num)
+        if expiry is None:
             return pb.StatusCode_MOON_CARD_DAYS_LIMIT
         pending.balances.change(req.item_id, -req.num)
-        db.conn.execute("""INSERT INTO month_card(player_id,over_due_time) VALUES(?,?)
-            ON CONFLICT(player_id) DO UPDATE SET over_due_time=excluded.over_due_time""", (player, expiry))
-        day = (instant - timedelta(hours=4)).date().isoformat()
-        claimed = db.conn.execute("SELECT 1 FROM player_kv WHERE player_id=? AND ns='private_month_day' AND k=?",
-                                  (player, day)).fetchone()
-        pending.notices.append((MsgId.MonthCardNotice, pb.MonthCardNotice(
-            status=pb.StatusCode_OK, over_due_time=expiry, is_reward_today=bool(claimed))))
+        pending.notices.append(extend_month(player, instant, expiry))
         return pb.StatusCode_OK
 
     if req.item_id != 128 or req.num != 1:

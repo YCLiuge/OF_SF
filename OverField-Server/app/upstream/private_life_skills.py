@@ -22,6 +22,12 @@ DISCIPLINES = {
 }
 
 
+CRAFT_SUCCESS_EFFECTS = {
+    pb.LIFE_TYPE_Cooking: 0, pb.LIFE_TYPE_Making: 18,
+    pb.LIFE_TYPE_Handicraft: 17, pb.LIFE_TYPE_Sewing: 7,
+}
+
+
 def clock():
     return int(time.time())
 
@@ -84,6 +90,23 @@ def refresh(session):
         session.send(MsgId.LifeSkillLevelUpNotice, notice, 0)
     session.life_study_due = db.conn.execute(
         "SELECT MIN(due) FROM realm_life_study WHERE player=? AND due>0", (player,)).fetchone()[0] or 0
+
+
+def crafting_probability(session, kind, base_chance):
+    """Apply completed success-rate training from the original profession table."""
+    refresh(session)
+    bonus = 0
+    for skill, level in db.conn.execute(
+        "SELECT skill,level FROM realm_life_study WHERE player=? AND kind=? AND level>0",
+        (session.player_id, kind),
+    ):
+        levels = tiers(kind, skill)
+        if level <= len(levels):
+            learned = levels[level - 1]
+            # Proto3 omits CookingSuccessRateAdd, whose enum value is zero.
+            if learned.get("new_life_spell_effect_type", 0) == CRAFT_SUCCESS_EFFECTS[kind]:
+                bonus += learned.get("spell_param1", 0)
+    return min(1, max(0, base_chance + bonus))
 
 
 def garden_like_bonus(session):

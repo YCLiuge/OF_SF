@@ -5,6 +5,7 @@ from private_first_quest import STEPS as FIRST, accept as accept_first, saved
 from private_story_entry import accept as accept_second
 from private_story_catalog import accept
 from private_panel_quests import accept as accept_panel
+from private_extra_story_rewards import accept as accept_extra, catalog as extra_catalog
 
 
 @packet_handler(MsgId.AcceptQuestReq)
@@ -18,6 +19,9 @@ class Handler(PacketHandler):
             if session.scene_id != 100 or saved(session.player_id,FIRST[0]):
                 return accept_first(session,packet_id)
             rsp.status = pb.StatusCode_BAD_REQ
+        elif req.quest_type == pb.EQuestType_ExtraQuest or (
+                req.quest_type == pb.EQuestType_None and req.quest_id in extra_catalog()[0]):
+            rsp.status = accept_extra(session, req, rsp)
         elif req.quest_type == pb.EQuestType_None:
             rsp.status = accept_panel(session, req, rsp)
         else:

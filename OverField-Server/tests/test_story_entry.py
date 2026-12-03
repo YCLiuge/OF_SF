@@ -30,8 +30,8 @@ def run(root, resources):
         point.x,point.y,point.z=x,y,z
         sock.sendall(encode(MsgId.PlayerSceneRecordReq, record.SerializeToString(),30))
         next_msg(sock,MsgId.PlayerSceneSyncDataNotice,pb.PlayerSceneSyncDataNotice)
-    def connect():
-        sock,*_=login(game.port,identity.issue_ticket(*profile))
+    def connect(reconnect=False):
+        sock,*_=login(game.port, identity.issue_ticket(*profile), reconnect=reconnect)
         data,_=join_after_intro(sock)
         return sock,{q.quest_id:q.status for q in data.quest_detail.quests}
     def accept(sock,story):
@@ -66,7 +66,7 @@ def run(root, resources):
             assert accept(sock,1000002).quest.quest_id==100023
         game.stop()
         game.start()
-        sock,quests=connect()
+        sock,quests=connect(reconnect=True)
         with sock:
             assert {k:quests[k] for k in (100021,100022,100023)}=={100021:3,100022:3,100023:1}
             assert 100024 not in quests

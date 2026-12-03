@@ -21,7 +21,7 @@ def read_season(player_id, requested, now):
     if requested:
         season = next((s for s in seasons if s["i_d"] == requested), None)
     else:
-        season = next((s for s in seasons if timestamp(s["start_time"]) <= now <= timestamp(s["end_time"])), None)
+        season = next((s for s in seasons if timestamp(s["start_time"]) <= now < timestamp(s["end_time"])), None)
     if season is None:
         return pb.BossRushInfoRsp(status=pb.StatusCode_CFG_NOT_FOUND if requested else pb.StatusCode_OK)
     result = pb.BossRushInfoRsp(status=pb.StatusCode_OK)
@@ -52,7 +52,15 @@ def read_season(player_id, requested, now):
 class Handler(PacketHandler):
     def handle(self, session, data, packet_id):
         req = pb.BossRushInfoReq.FromString(data)
-        from private_boss_rush import now_ms
-        rsp = read_season(session.player_id, req.season_id, now_ms()//1000)
+        from private_boss_rush import now_ms, rank_ratios, recover_tickets, season_row, settle_rank_mail
+        clock = now_ms()
+        rsp = read_season(session.player_id, req.season_id, clock // 1000)
+        if rsp.info.season_id:
+            info = rsp.info
+            info.total_rank_ratio = (rank_ratios(info.season_id, clock).get(session.player_id, 0)
+                                     if info.best_total_score else 0)
+            if info.start_time <= clock < info.end_time:
+                recover_tickets(session, season_row(info.season_id), clock)
+        settle_rank_mail(session, clock=clock)
         session.send(MsgId.BossRushInfoRsp, rsp, packet_id)
 

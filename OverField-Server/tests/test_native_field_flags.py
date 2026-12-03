@@ -78,7 +78,7 @@ def run(root, resources):
             scene(c,9999)
             scene(c,1)
             assert flag(c,normal,110210,pb.Finish).status==pb.StatusCode_BAD_REQ
-            assert flag(c,2,110210,pb.Start).status==pb.StatusCode_MODULE_CLOSE
+            assert flag(c,pb.EMissionType_DefenderBattle,110210,pb.Start).status==pb.StatusCode_BAD_REQ
             # A player can open the permanent waterwheel before accepting its story.
             # Seed only the preceding step, then complete three native valve interactions.
             with realm.lock,db.conn:

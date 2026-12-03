@@ -36,7 +36,9 @@ def heartbeat_settings(session):
 
 def deliver_published(session, *, notify=True, bounds=None):
     """Materialize eligible immutable campaigns and advance the durable cursor in one transaction."""
+    from private_boss_rush import settle_rank_mail
     from private_wishes import send_mail
+    settle_rank_mail(session, notify=notify)
     pid = session.player_id
     cursor, last = bounds if bounds is not None else db.conn.execute(MAIL_BOUNDS_QUERY, (pid,)).fetchone()
     if cursor >= last:
@@ -169,6 +171,11 @@ def claim(pid, mails, rsp):
                     receipt.items.extend(grant.items)
                     pack.items.extend(inventory.items)
                     gift_notices.extend(extra)
+                elif status == pb.StatusCode_MOON_CARD_DAYS_LIMIT:
+                    # Leave this offer claimable once enough subscription days have elapsed.
+                    if rsp.operate_type == CLAIM:
+                        rsp.status = status
+                    continue
                 elif status in (pb.StatusCode_SHOP_GRID_BUY_NUM_LIMIT, pb.StatusCode_Activity_Close,
                                 pb.StatusCode_MAIL_NO_REWARD, pb.StatusCode_BattlePass_HasBuy):
                     # A different entry point may have exhausted this offer, or its season may have ended.

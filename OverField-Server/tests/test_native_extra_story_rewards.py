@@ -1,15 +1,18 @@
 """Native extra-story rewards: authored final interactions, 24 configured settlements, two accounts."""
 import argparse
+from datetime import datetime
 from pathlib import Path
+from unittest.mock import patch
 from tempfile import TemporaryDirectory
 
 from local_game_service import LocalGameService, MsgId, pb
 from local_game_wire import encode, receive
 from local_identity import LocalIdentity
 from private_dungeons import _table
-from private_extra_story_rewards import terminals
+from private_extra_story_rewards import catalog, terminals
+from private_shop import CN
 from private_first_quest import saved
-from test_game_realm import join_after_intro, login
+from test_game_realm import join_after_intro, login, next_msg
 from test_native_gacha import call
 from utils import db
 from utils.pb_create import make_Quest
@@ -47,19 +50,31 @@ def run(root, resources):
         key = quest.conditions[0].condition_id
         goal = _table("Achieve","achieve")[key]
         kind = goal["new_achieve_condition"]
-        assert kind in (37,40)
-        if kind==37:
-            payload=pb.NpcTalkReq(talk_type=pb.NpcTalkReq.NpcTalkType_Npc,id=key)
+        assert kind in (4, 37, 40)
+        if kind == 4:
+            battle = goal["param"][0]
+            map_id, mission_type = next((flag["scene_i_d"], part.get("new_mission_type", pb.EMissionType_NormalBattle))
+                                        for flag in _table("Flag", "flag").values()
+                                        for part in flag["flag_group_info"] if part["relation_i_d"] == battle)
+            assert call(sock, "ChangeSceneChannel", 42, scene_id=map_id).status == pb.StatusCode_OK
+            next_msg(sock, MsgId.SceneDataNotice, pb.SceneDataNotice)
+            assert call(sock, "FlagBattleStateUpdate", qid * 2, battle_id=battle, mission_type=mission_type,
+                        battle_state=pb.Start).status == pb.StatusCode_OK
+            payload = pb.FlagBattleStateUpdateReq(battle_id=battle, mission_type=mission_type, battle_state=pb.Finish)
+            request, response, response_class = MsgId.FlagBattleStateUpdateReq, MsgId.FlagBattleStateUpdateRsp, pb.FlagBattleStateUpdateRsp
         else:
-            payload=pb.NpcTalkReq(talk_type=pb.NpcTalkReq.NpcTalkType_Mechanism,id=goal["param"][0])
-        sock.sendall(encode(MsgId.NpcTalkReq,payload.SerializeToString(),44))
+            talk_type = pb.NpcTalkReq.NpcTalkType_Npc if kind == 37 else pb.NpcTalkReq.NpcTalkType_Mechanism
+            payload = pb.NpcTalkReq(talk_type=talk_type, id=key if kind == 37 else goal["param"][0])
+            request, response, response_class = MsgId.NpcTalkReq, MsgId.NpcTalkRsp, pb.NpcTalkRsp
+        serial = qid * 2 + 1
+        sock.sendall(encode(request, payload.SerializeToString(), serial))
         changes = {}
         for _ in range(200):
             h, data=receive(sock)
             if h.msg_id==MsgId.QuestNotice:
                 changes.update({q.quest_id:q for q in pb.QuestNotice.FromString(data).quests})
-            if h.msg_id==MsgId.NpcTalkRsp and h.packet_id==44:
-                assert pb.NpcTalkRsp.FromString(data).status == pb.StatusCode_OK
+            if h.msg_id == response and h.packet_id == serial:
+                assert response_class.FromString(data).status == pb.StatusCode_OK
                 break
         assert qid in changes
         return changes
@@ -92,19 +107,32 @@ def run(root, resources):
             for invalid in (0,200001,200031,987654321):
                 assert claim(a,invalid).status==pb.StatusCode_BAD_REQ
             initial=inventory(pid)
+            def accept(sock, head, kind=pb.EQuestType_ExtraQuest):
+                return call(sock, "AcceptQuest", 31, quest_type=kind, quest_id=head)
+            assert accept(b, 200001).status == pb.StatusCode_BAD_REQ
+            assert accept(a, 200007).status == pb.StatusCode_BAD_REQ
             for tail,(steps,_) in cfg.items():
                 assert claim(a,tail).status==pb.StatusCode_Quest_Not_Finish
-                with game.lock,db.conn:
-                    if tail==220012:
-                        # Only acceptance is staged; the native NPC reports advance both original steps.
-                        stage(pid,steps[0],pb.QuestStatus_InProgress)
-                    else:
-                        for key in steps[:-1]:
-                            stage(pid,key,pb.QuestStatus_Finish)
-                        stage(pid,tail,pb.QuestStatus_InProgress)
-                if tail==220012:
-                    update=event(a,pid,steps[0])
-                    assert update[steps[0]].status==pb.QuestStatus_Finish and update[tail].status==pb.QuestStatus_InProgress
+                head = steps[0]
+                config, _ = catalog()[0][head]
+                previous = config.get("quest_unlock")
+                if previous:
+                    with game.lock, db.conn:
+                        if not saved(pid, previous):
+                            stage(pid, previous, pb.QuestStatus_Finish)
+                if config.get("time_unlock"):
+                    when = datetime.fromisoformat(config["time_unlock"]).replace(tzinfo=CN)
+                    with patch("private_shop.now", return_value=when.replace(year=when.year - 1)):
+                        assert accept(a, head).status == pb.StatusCode_BAD_REQ
+                kind = pb.EQuestType_None if head == 200001 else pb.EQuestType_ExtraQuest
+                accepted = accept(a, head, kind)
+                assert accepted.status == pb.StatusCode_OK and accepted.quest.quest_id == head
+                assert accepted.quest.status == pb.QuestStatus_InProgress
+                for key, following in zip(steps, steps[1:]):
+                    update = event(a, pid, key)
+                    assert update[key].status == pb.QuestStatus_Finish
+                    assert update[following].status == pb.QuestStatus_InProgress
+                    assert accept(a, head).quest == update[following]
                 assert claim(a,tail).status==pb.StatusCode_Quest_Not_Finish
                 ready=event(a,pid,tail)[tail]
                 assert ready.status==pb.QuestStatus_Completed and not ready.complete_count
@@ -132,7 +160,7 @@ def run(root, resources):
             assert db.conn.execute("SELECT COUNT(*) FROM claimed_rewards WHERE player_id=? AND system='extra_story'",(pid,)).fetchone()[0]==24
     finally:
         game.stop()
-    print("PASS all 24 extra-story final NPC/mechanism events, paid 2->3 transitions, prior/withdrawn/duplicate, saved ready state, balances and isolation.")
+    print("PASS all 24 extra-story native starts, 100 quest steps, authored gates, prior/withdrawn/duplicate, saved ready state, balances and isolation.")
 
 
 if __name__=="__main__":

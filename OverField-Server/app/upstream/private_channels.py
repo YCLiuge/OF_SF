@@ -97,7 +97,12 @@ def room_status(s, scene, target):
         return pb.StatusCode_OK
     owner=owner_for(target)
     if scene!=HOME or not owner:return pb.StatusCode_SCENE_CHANNEL_NOT_EXIST
-    if owner!=s.player_id and not db.get_garden_info(owner)[4]:return pb.StatusCode_SCENE_CHANNEL_PRIVATE
+    if owner != s.player_id:
+        from private_friends import state
+        if pb.FriendStatus_BLACK in (state(s.player_id, owner), state(owner, s.player_id)):
+            return pb.StatusCode_FRIEND_BLACK
+        if not db.get_garden_info(owner)[4]:
+            return pb.StatusCode_SCENE_CHANNEL_PRIVATE
     return pb.StatusCode_OK
 
 
@@ -106,8 +111,7 @@ def restore(s,saved,valid_scenes):
         s.channel_id=s.realm_rules.public_min
         return
     scene,ch=saved
-    owner=owner_for(ch)
-    if is_public(s.realm_rules,ch) or (scene==HOME and owner and (owner==s.player_id or db.get_garden_info(owner)[4])):
+    if room_status(s, scene, ch) == pb.StatusCode_OK:
         s.scene_id,s.channel_id=scene,ch
     else:
         s.scene_id,s.channel_id=HOME,s.realm_rules.public_min

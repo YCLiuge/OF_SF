@@ -3,7 +3,8 @@ from network.msg_id import MsgId
 from proto import net_pb2 as pb
 from private_dungeons import reward_items
 from private_first_quest import saved
-from private_shop import award
+from private_shop import already_owned, award
+from utils import db
 from utils.pb_create import make_QuestNotice
 
 # (quest, condition, position, half width, half height, object yaw). Button boxes use
@@ -35,15 +36,53 @@ DIALOGUES = {11000511:(100051,10005), 11000551:(100055,10005),
              11000841:(100084,10001), 11000851:(100085,10008), 11000871:(100087,10008),
              11000881:(100088,10005), 11000911:(100091,10005), 11000941:(100094,10005)}
 # Deterministic fixed rewards at these steps, including a rolled inventory instance in 654.
-STEP_REWARDS = {100051:665,100063:671,100064:654,100085:656,100098:667,100094:652}
+STEP_REWARDS = {100051: 665, 100063: 671, 100064: 654, 100085: 656, 100098: 667, 100094: 652,
+                101057: 664, 101066: 666, 101132: 653, 102141: 655}
+_RECOVER_UNLOCKS = {101066: 100000040, 101132: 100000030, 102141: 100000033}
+
+
+def _step_claim(player, step):
+    return db.conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) "
+                           "VALUES(?,'story_step_reward',?)", (player, str(step))).rowcount
 
 
 def step_reward(session, row):
-    if row["i_d"] not in STEP_REWARDS or row.get("reward") != STEP_REWARDS[row["i_d"]]:
+    step = row["i_d"]
+    if not row.get("reward") or row["reward"] != STEP_REWARDS.get(step):
+        return
+    player = session.player_id
+    amounts = reward_items(player, row["reward"])
+    if not amounts or not _step_claim(player, step):
         return
     pack = pb.PackNotice(status=pb.StatusCode_OK)
-    award(session.player_id, reward_items(session.player_id,row["reward"]), pb.ShopBuyRsp(), pack)
-    session.send(MsgId.PackNotice,pack,0)
+    award(player, amounts, pb.ShopBuyRsp(), pack)
+    session.send(MsgId.PackNotice, pack, 0)
+
+
+def restore_missing_unlocks(session):
+    """Repair missing, permanent unlock tokens earned before step settlement existed."""
+    from private_panel_quests import _imported
+
+    player = session.player_id
+    seen = db.conn.execute("SELECT 1 FROM claimed_rewards WHERE player_id=? AND "
+                           "((system='story_step_repair' AND key='v1') OR "
+                           "(system='reward_code' AND key='OFFULLSAVE'))", (player,)).fetchone()
+    if seen or _imported(player):
+        return
+    amounts = {}
+    for step, template in _RECOVER_UNLOCKS.items():
+        quest = saved(player, step)
+        if (quest is not None and quest.status == pb.QuestStatus_Finish
+                and quest.complete_count and quest.conditions
+                and all(c.status == pb.QuestStatus_Finish for c in quest.conditions)
+                and not already_owned(player, template, pb.EBagItemTag_UnlockItem)
+                and _step_claim(player, step)):
+            amounts[template] = 1
+    if amounts:
+        # The joining player's warehouse snapshot carries the corrected balances.
+        award(player, amounts, pb.ShopBuyRsp(), pb.PackNotice(status=pb.StatusCode_OK))
+    db.conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) "
+                    "VALUES(?,'story_step_repair','v1')", (player,))
 
 
 def inside(pos, center, half, half_height, yaw):

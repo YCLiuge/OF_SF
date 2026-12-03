@@ -23,8 +23,8 @@ def run(root, resources):
     points = {r["item_i_d"]:r.get("home_item_point_num",0)
               for r in json.loads((resources/"data/HomeItem.json").read_bytes())["home_item"]["datas"]}
 
-    def connect(profile):
-        sock,_,uid = login(game.port,ident.issue_ticket(*profile))
+    def connect(profile, *, reconnect=False):
+        sock,_,uid = login(game.port,ident.issue_ticket(*profile),reconnect=reconnect)
         join(sock)
         return sock,uid
 
@@ -117,7 +117,7 @@ def run(root, resources):
         configure(root,{"home_furniture_limit":2})
         game=LocalGameService(ident,root,resources,port=0)
         game.start()
-        owner,again=connect(profiles[0])
+        owner,again=connect(profiles[0],reconnect=True)
         with owner:
             assert again==pid and slots(owner).schemes[0]=="夜间"
             assert apply(owner,0).status==pb.StatusCode_FurnitureNumLimit

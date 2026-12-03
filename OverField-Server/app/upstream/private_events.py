@@ -284,23 +284,25 @@ def claim(session, req, rsp):
 
 
 def use_potion(session, req, rsp):
-    cfg = res.index("Item", "item")[req.item_id]
-    currency = 10 if cfg["new_bag_item_tag"] == pb.EBagItemTag_Vitality else 11
-    stock = shop.balance(session.player_id, req.item_id)
+    from private_gameplay_transaction import run
+
     if req.choose_item_id:
         return pb.StatusCode_BAD_REQ
-    if not stock or stock.main_item.base_item.num < req.num:
-        return pb.StatusCode_ITEM_NOT_ENOUGH
-    amount = cfg["relate_i_d"] * req.num
-    old = shop.balance(session.player_id, currency)
-    if amount + (old.main_item.base_item.num if old else 0) > 0xffffffff:
-        return pb.StatusCode_BAD_REQ
-    notice = pb.PackNotice(status=pb.StatusCode_OK)
-    stock.main_item.base_item.num -= req.num
-    db.set_item_detail(session.player_id, stock.SerializeToString(), req.item_id)
-    notice.items.add().CopyFrom(stock)
-    shop.award(session.player_id, {currency: amount}, rsp, notice)
-    session.send(MsgId.PackNotice, notice, 0)
+    return run(session, req, rsp, _drink_potion)
+
+
+def _drink_potion(session, req, rsp, pending):
+    from private_gameplay_transaction import Rejected
     from private_newcomer import record
+
+    cfg = res.index("Item", "item")[req.item_id]
+    currency = 10 if cfg["new_bag_item_tag"] == pb.EBagItemTag_Vitality else 11
+    pending.balances.change(req.item_id, -req.num)
+    try:
+        pending.grant({currency: cfg["relate_i_d"] * req.num}, rsp.items)
+    except Rejected as error:
+        if error.status == pb.StatusCode_Item_Get_Fail:
+            return pb.StatusCode_BAD_REQ
+        raise
     record(session, 146 if currency == 10 else 147)
     return pb.StatusCode_OK

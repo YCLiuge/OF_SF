@@ -1,5 +1,6 @@
 """Exercise material, coin and equipment sweeps through the national PC packet dispatcher."""
 import argparse
+from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -10,8 +11,138 @@ from test_native_gacha import call
 from utils import db
 from utils.pb_create import make_item
 from private_dungeon_sweep import drop_plan
-from private_dungeons import _table, load
+from private_dungeons import _table, load, scene
+from private_first_quest import saved
+from private_inventory import capacity, replace_slots, slots
 from private_arcade_wallet import wallet
+
+
+def stacked(items):
+    return {i.main_item.item_id: i.main_item.base_item.num for i in items if i.main_item.HasField("base_item")}
+
+
+def manual_dungeons(host, sock, player):
+    sequence = count(140)
+
+    def request(name, **fields):
+        return call(sock, name, next(sequence), **fields)
+
+    coin = 120201
+    kind = pb.TreasureBoxLocType_DUNGEON
+
+    def set_multiple(stage, amount):
+        return request("GenericGameA", generic_msg_id=2,
+                       params=[{"int_value": stage}, {"int_value": amount}])
+
+    def enter(stage):
+        return request("DungeonEnter", dungeon_id=stage, char1=101001)
+
+    def preview():
+        return request("TreasureBoxOpen", treasure_box_index=0, loc_type=kind)
+
+    def take(index=-1, packet=None):
+        return call(sock,"TreasureBoxPickup", next(sequence) if packet is None else packet,
+                    box_index=0, loc_type=kind, pick_index=index)
+
+    def stock(item, total):
+        db.set_item_detail(player, make_item(item,total,player).SerializeToString(), item)
+
+    with host.lock, db.conn:
+        stock(10, 0)
+    assert set_multiple(coin,2).status == pb.StatusCode_OK
+    started = enter(coin)
+    assert started.status == pb.StatusCode_OK and started.treasure_boxes[0].state == pb.TreasureBoxState_Close
+    assert request("DungeonFinish").status == pb.StatusCode_OK
+    rolled = preview()
+    assert rolled.status == pb.StatusCode_OK and stacked(rolled.items) == {1:600,101:2400}
+    assert enter(coin).treasure_boxes[0].state == pb.TreasureBoxState_Open
+    assert set_multiple(coin,3).status == pb.StatusCode_OK and preview() == rolled
+    assert take().status == pb.StatusCode_ITEM_NOT_ENOUGH
+    assert preview() == rolled
+    with host.lock, db.conn:
+        stock(10, 150)
+        before = wallet(player, 101)
+    receipt = next(sequence)
+    first = take(0, packet=receipt)
+    assert first.status == pb.StatusCode_OK and stacked(first.items) == {1:600}
+    assert take(0, packet=receipt) == first
+    with host.lock:
+        assert wallet(player, 10) == 90 and wallet(player, 101) == before
+    # A transaction paid once retains any remaining reward across a new visit.
+    retried = request("DungeonRepeatEnter", char1=101001)
+    assert retried.status == pb.StatusCode_OK and retried.treasure_boxes[0].state == pb.TreasureBoxState_Open
+    assert stacked(preview().items) == {101:2400}
+    assert stacked(take().items) == {101:2400}
+    with host.lock:
+        assert wallet(player, 10) == 90 and wallet(player, 101) == before + 2400
+    assert request("DungeonRepeatEnter", char1=101001).treasure_boxes[0].state == pb.TreasureBoxState_Close
+    assert stacked(preview().items) == {1:900,101:3600}
+    assert stacked(take().items) == {1:900,101:3600}
+    with host.lock:
+        assert wallet(player, 10) == 0 and wallet(player, 101) == before + 6000
+    assert request("DungeonExit").status == pb.StatusCode_OK
+
+    # Pre-fix saves may have already shown a reward without taking payment.
+    # Keep that reward once and use authored rewards on the next visit.
+    with host.lock, db.conn:
+        old = pb.TreasureBoxData(index=0, box_id=3120201, state=pb.TreasureBoxState_Open)
+        old.rewards.append(make_item(101,10,player))
+        db.conn.execute("INSERT OR REPLACE INTO private_boxes(player_id,zone,dynamic,idx,template,data) "
+                        "VALUES(?,?,0,0,?,?)", (player,-coin,3120201,old.SerializeToString()))
+    assert enter(coin).treasure_boxes[0].state == pb.TreasureBoxState_Open
+    assert stacked(preview().items) == {101:10}
+    assert stacked(take().items) == {101:10}
+    assert request("DungeonRepeatEnter", char1=101001).treasure_boxes[0].state == pb.TreasureBoxState_Close
+    assert stacked(preview().items) == {1:900,101:3600}
+    assert request("DungeonExit").status == pb.StatusCode_OK
+
+    armor = 220201
+    with host.lock, db.conn:
+        stock(10, 60)
+        full = {}
+        for slot in range(1,capacity(player)+1):
+            gear=make_item(1102205,1,player,equipment_level=20)
+            gear.pack_type = pb.ItemDetail.PackType_TempPack
+            gear.main_item.temp_pack_index = slot
+            full[slot] = gear
+        replace_slots(player, full)
+        gear_level = _table("Dungeon","dungeon")[armor]["monster_lv"]
+    assert enter(armor).status == pb.StatusCode_OK
+    assert request("DungeonFinish").status == pb.StatusCode_OK
+    rolled = preview()
+    gear = next(i.main_item.armor for i in rolled.items if i.main_item.HasField("armor"))
+    assert gear.level == gear_level
+    assert take().status == pb.StatusCode_Temp_Pack_Is_Full
+    assert preview() == rolled
+    with host.lock, db.conn:
+        assert wallet(player, 10) == 60 and len(slots(player)) == len(full)
+        replace_slots(player,{})
+    assert take().status == pb.StatusCode_OK
+    with host.lock:
+        assert wallet(player, 10) == 30
+        held = {i.main_item.armor.instance_id for i in slots(player).values() if i.main_item.HasField("armor")}
+        assert gear.instance_id in held
+    assert request("DungeonExit").status == pb.StatusCode_OK
+
+    # Authored kills count once per visit, and an off-template report grants no progress.
+    stage = 11101
+    with host.lock:
+        point = next(x for x in scene(stage)["MonsterInfos"] if x.get("Index",0))
+        args = {"monster_index":point["Index"], "monster_id":point["UnitID"]}
+        def progress():
+            return saved(player,500101).conditions[0].progress
+        assert progress() == 0
+    assert enter(stage).status == pb.StatusCode_OK
+    assert request("MonsterDead", monster_index=point["Index"], monster_id=1).status == pb.StatusCode_OK
+    assert request("MonsterDead", **args).status == pb.StatusCode_OK
+    assert request("MonsterDead", **args).status == pb.StatusCode_OK
+    with host.lock:
+        assert progress() == 1
+    assert request("DungeonRepeatEnter", char1=101001).status == pb.StatusCode_OK
+    assert request("MonsterDead", **args).status == pb.StatusCode_OK
+    with host.lock:
+        assert progress() == 2
+    assert request("DungeonExit").status == pb.StatusCode_OK
 
 
 def run(root, resources):
@@ -67,6 +198,7 @@ def run(root, resources):
             assert call(sock,"DungeonSweep",40,dungeon_id=120101).status==pb.StatusCode_ITEM_NOT_ENOUGH
             with host.lock:
                 assert wallet(pid,10)==0 and load(pid,120101).finish_times==1
+            manual_dungeons(host, sock, pid)
         host.stop()
         host.start()
         sock,same=connect()
@@ -77,7 +209,7 @@ def run(root, resources):
                 assert same==pid and db.get_item_detail(pid,instance_id=gear.instance_id)
     finally:
         host.stop()
-    print("PASS 152 sweep plans, gold payout, EXP books, actual persistent equipment, vitality, replay, restart and tier selection.")
+    print("PASS 152 sweep plans, manual and swept rewards, fixed multiplier and cost, partial replay, full bag, legacy chest, and per-visit kills.")
 
 
 if __name__=="__main__":

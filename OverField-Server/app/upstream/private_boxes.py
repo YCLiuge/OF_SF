@@ -142,11 +142,87 @@ def loot(session, box, dynamic):
     return items
 
 
+def setup_material_schema(conn):
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(private_boxes)")}
+    for field in ("dungeon_visit", "material_multiple", "material_paid"):
+        if field not in columns:
+            conn.execute(f"ALTER TABLE private_boxes ADD COLUMN {field} INTEGER NOT NULL DEFAULT 0")
+
+
+def material_visit_opened(player, dungeon_id, visit):
+    return {index for index, in db.conn.execute(
+        "SELECT idx FROM private_boxes WHERE player_id=? AND zone=? AND dynamic=0 "
+        "AND dungeon_visit=? AND data IS NOT NULL", (player, -dungeon_id, visit))}
+
+
+def reset_material_visit(player, dungeon_id, visit):
+    """Refresh unopened/finished rewards and retain already paid or legacy outstanding loot."""
+    scope = (player, -dungeon_id)
+    rows = db.conn.execute(
+        "SELECT idx,data,material_multiple,material_paid FROM private_boxes "
+        "WHERE player_id=? AND zone=? AND dynamic=0", scope).fetchall()
+    for index, blob, multiple, paid in rows:
+        if (not multiple or paid) and blob and pb.TreasureBoxData.FromString(blob).rewards:
+            db.conn.execute("UPDATE private_boxes SET dungeon_visit=?,material_paid=1 "
+                            "WHERE player_id=? AND zone=? AND dynamic=0 AND idx=?", (visit, *scope, index))
+        else:
+            db.conn.execute("DELETE FROM private_boxes WHERE player_id=? AND zone=? AND dynamic=0 AND idx=?",
+                            (*scope, index))
+
+
+def material_chest(session, req):
+    from private_dungeon_sweep import material_stage
+    if req.box_type == pb.TREASURE_BOX_TYPE_STATIC and req.loc_type == pb.TreasureBoxLocType_DUNGEON:
+        return material_stage(session.dungeon[0])
+
+
+def open_material(session, req, rsp, key, stage):
+    from private_dungeon_sweep import multiplier, roll_rewards
+    visit = session.dungeon_visit
+    existing = db.conn.execute(
+        "SELECT data FROM private_boxes WHERE player_id=? AND zone=? AND dynamic=? AND idx=? "
+        "AND dungeon_visit=?", (*key, visit)).fetchone()
+    if existing and existing[0]:
+        rsp.items.extend(pb.TreasureBoxData.FromString(existing[0]).rewards)
+        return pb.StatusCode_OK
+
+    index = req.treasure_box_index
+    config = dungeon.box_config(stage["i_d"], index)
+    if not config:
+        return pb.StatusCode_TREASURE_BOX_NOT_EXIST
+    player = session.player_id
+    multiple = multiplier(player, stage["i_d"])
+    drops = roll_rewards(player, stage, multiple)
+    if drops is None:
+        return pb.StatusCode_CFG_NOT_FOUND
+    amounts, equipment = drops
+    data = pb.TreasureBoxData(index=index, box_id=config["i_d"], state=pb.TreasureBoxState_Open,
+                              type=config.get("new_treasure_box_type", 0))
+    for item in [make_item(template, quantity, player) for template, quantity in amounts.items()] + equipment:
+        if not item or not item.main_item.item_id:
+            raise ValueError("Missing material dungeon reward template")
+        item.pack_type = pb.ItemDetail.PackType_TempStorageArea
+        data.rewards.add().CopyFrom(item)
+    db.conn.execute("INSERT OR REPLACE INTO private_boxes(player_id,zone,dynamic,idx,template,data,"
+                    "dungeon_visit,material_multiple) VALUES(?,?,?,?,?,?,?,?)",
+                    (*key, config["i_d"], data.SerializeToString(), visit, multiple))
+    dungeon.open_box(session, req, rsp)
+    from private_bless_tasks import record as prayer
+    prayer(session, 119)
+    response = pb.DungeonOpenFinalBoxNotice(status=pb.StatusCode_OK, dungeon_id=stage["i_d"])
+    session.send(MsgId.DungeonOpenFinalBoxNotice, response, 0)
+    rsp.items.extend(data.rewards)
+    return pb.StatusCode_OK
+
+
 def open_box(session, req, rsp):
     idx = req.treasure_box_index
     key = key_for(session, req, idx)
     if key is None:
         return pb.StatusCode_BAD_REQ
+    stage = material_chest(session, req)
+    if stage is not None:
+        return open_material(session, req, rsp, key, stage)
     pid, realm_zone, dynamic, _ = key
     old = db.conn.execute("SELECT template,data,refresh FROM private_boxes WHERE player_id=? AND zone=? AND dynamic=? AND idx=?", key).fetchone()
     now = int(time.time())
@@ -191,10 +267,53 @@ def open_box(session, req, rsp):
     return pb.StatusCode_OK
 
 
+def pickup_material(session, req, rsp, key, stage):
+    from private_gameplay_transaction import run
+    from private_inventory import receive
+
+    def settle(session, req, response, pending):
+        saved = db.conn.execute(
+            "SELECT data,material_multiple,material_paid FROM private_boxes "
+            "WHERE player_id=? AND zone=? AND dynamic=? AND idx=? AND dungeon_visit=?",
+            (*key, session.dungeon_visit)).fetchone()
+        if not saved or not saved[0]:
+            return pb.StatusCode_TREASURE_BOX_NOT_EXIST
+        raw, multiple, paid = saved
+        data = pb.TreasureBoxData.FromString(raw)
+        if req.pick_index == -1:
+            picks = list(data.rewards)
+            del data.rewards[:]
+        elif 0 <= req.pick_index < len(data.rewards):
+            picks = [pb.ItemDetail.FromString(data.rewards[req.pick_index].SerializeToString())]
+            del data.rewards[req.pick_index]
+        else:
+            return pb.StatusCode_BAD_REQ
+        if not picks:
+            return pb.StatusCode_OK
+        if not paid and multiple and stage.get("new_consumption_mode") == 2:
+            pending.balances.change(stage["item_i_d"], -stage["item_num"] * multiple)
+        status = receive(session, picks, response.items, pack=pending.pack)
+        if status != pb.StatusCode_OK:
+            return status
+        experience = sum(item.main_item.base_item.num for item in picks if item.main_item.item_id == 1)
+        if experience:
+            pending.notices.append((MsgId.PlayerLevelExpNotice,
+                                    dungeon.credit_player_experience(session.player_id, experience)))
+        db.conn.execute("UPDATE private_boxes SET data=?,claimed=?,material_paid=1 "
+                        "WHERE player_id=? AND zone=? AND dynamic=? AND idx=?",
+                        (data.SerializeToString(), not data.rewards, *key))
+        return pb.StatusCode_OK
+
+    return run(session, req, rsp, settle)
+
+
 def pickup(session, req, rsp):
     key = key_for(session, req, req.box_index)
     if key is None:
         return pb.StatusCode_BAD_REQ
+    stage = material_chest(session, req)
+    if stage is not None:
+        return pickup_material(session, req, rsp, key, stage)
     row = db.conn.execute("SELECT data FROM private_boxes WHERE player_id=? AND zone=? AND dynamic=? AND idx=?", key).fetchone()
     if not row or not row[0]:
         return pb.StatusCode_TREASURE_BOX_NOT_EXIST

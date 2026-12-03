@@ -6,34 +6,71 @@ from private_dungeons import grant, reward_items
 from private_first_quest import save, saved
 from proto import net_pb2 as pb
 from utils import db
+from utils.pb_create import make_Quest
 from utils.res_loader import res
 
 
 _sources = ()
-_terminals = {}
+_catalog = ({}, {})
 
 
-def terminals():
-    global _sources, _terminals
+def catalog():
+    global _sources, _catalog
     sources = (res["Story"], res["Quest"])
     if _sources and all(a is b for a, b in zip(_sources, sources)):
-        return _terminals
+        return _catalog
     groups = defaultdict(list)
     for row in sources[1]["quest"]["datas"]:
         if row.get("new_type") == pb.EQuestType_ExtraQuest:
             groups[row["quest_group"]].append(row)
-    configured = {}
+    starts, ends = {}, {}
     for chapter in sources[0]["extra_chapter"]["datas"]:
         for entry in chapter["extra_quest"]:
             head = entry["quest_i_d"]
             rows = groups[head]
             if not rows or rows[0]["i_d"] != head:
                 raise ValueError("Invalid extra-story quest chain")
+            steps = tuple(step["i_d"] for step in rows)
+            starts[head] = entry, steps
             tail = rows[-1]
             if tail.get("reward") and not tail.get("is_immed_reward") and tail.get("limit_num") == 1:
-                configured[tail["i_d"]] = (tuple(step["i_d"] for step in rows), tail["reward"])
-    _sources, _terminals = sources, configured
-    return configured
+                ends[tail["i_d"]] = steps, tail["reward"]
+    _sources, _catalog = sources, (starts, ends)
+    return _catalog
+
+
+def terminals():
+    return catalog()[1]
+
+
+def accept(session, req, rsp):
+    from private_story_catalog import meets_limits
+    from private_shop import now
+
+    entry = catalog()[0].get(req.quest_id)
+    if entry is None or req.quest_type not in (pb.EQuestType_ExtraQuest, pb.EQuestType_None):
+        return pb.StatusCode_BAD_REQ
+    config, steps = entry
+    player = session.player_id
+    for key in reversed(steps):
+        quest = saved(player, key)
+        if quest is not None and quest.status != pb.QuestStatus_Locked:
+            rsp.quest.CopyFrom(quest)
+            return pb.StatusCode_OK
+    previous = config.get("quest_unlock")
+    if previous:
+        quest = saved(player, previous)
+        if quest is None or quest.status not in (pb.QuestStatus_Completed, pb.QuestStatus_Finish):
+            return pb.StatusCode_BAD_REQ
+    level, = db.get_players_info(player, "level")
+    if not meets_limits(player, config, level, now()):
+        return pb.StatusCode_BAD_REQ
+    quest = make_Quest(player, steps[0])
+    if quest is None or not quest.conditions:
+        return pb.StatusCode_CFG_NOT_FOUND
+    save(session, quest)
+    rsp.quest.CopyFrom(quest)
+    return pb.StatusCode_OK
 
 
 def manual_end(row):

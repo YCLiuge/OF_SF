@@ -1,13 +1,18 @@
 """Verify level caps, both six-tier recovery schedules, authoritative inventory and the game-day boundary."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+import sqlite3
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from unittest.mock import patch
 
 from local_game_service import LocalGameService, MsgId, pb
 from local_game_wire import encode, receive
 from local_identity import LocalIdentity
+from private_recovery import vitality_update
 from private_shop import CN, balance
 from test_game_realm import join, login
 from utils import db
@@ -173,9 +178,42 @@ def run(root,resources):
                 assert send(sock,"PlayerVitality")[0].items[0].main_item.base_item.num==40
                 clock[0]+=600
                 assert send(sock,"PlayerVitality")[0].items[0].main_item.base_item.num==41
+
+                clock[0] += 600
+                initial_read, resume = Event(), Event()
+
+                def pause_recovery(player, instant):
+                    update = vitality_update(player, instant)
+                    if player == pid and not initial_read.is_set():
+                        assert update[0].main_item.base_item.num == 42
+                        initial_read.set()
+                        assert resume.wait(8)
+                    return update
+
+                # The first recovery read is allowed without a reservation.
+                # A second SQLite connection can commit a debit at that point.
+                # The recovery writer must reread while owning its reservation.
+                with (patch("private_recovery.vitality_update", side_effect=pause_recovery),
+                      ThreadPoolExecutor(max_workers=1) as executor,
+                      closing(sqlite3.connect(root / "game.sqlite", timeout=1)) as external):
+                    response = executor.submit(send, sock, "PlayerVitality")
+                    try:
+                        assert initial_read.wait(8)
+                        with external:
+                            raw, = external.execute("SELECT item_detail_blob FROM items WHERE player_id=? AND item_id=10",
+                                                     (pid,)).fetchone()
+                            debit = pb.ItemDetail.FromString(raw)
+                            debit.main_item.base_item.num -= 7
+                            external.execute("UPDATE items SET item_detail_blob=? WHERE player_id=? AND item_id=10",
+                                             (debit.SerializeToString(), pid))
+                    finally:
+                        resume.set()
+                    reply, _ = response.result(timeout=8)
+                    assert reply.items[0].main_item.base_item.num == 35
+                assert send(sock, "PlayerVitality")[0].items[0].main_item.base_item.num == 35
     finally:
         game.stop()
-    print("PASS native energy and vitality: 12 price tiers, level caps, full/insufficient guards, wallet notices, retry, isolation, 05:00 reset, 600s natural vitality, old saves, restart and atomic rollback.")
+    print("PASS native energy and vitality: 12 price tiers, level caps, full/insufficient guards, wallet notices, retry, isolation, 05:00 reset, 600s natural vitality, concurrent database debit, old saves, restart and atomic rollback.")
 
 
 if __name__=="__main__":

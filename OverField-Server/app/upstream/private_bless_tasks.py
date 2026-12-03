@@ -203,7 +203,9 @@ def wallet_write(pid,item,raw):
     from server.scene_data import online_session
     session=online_session(pid)
     if not session or not getattr(session,"logged_in",False):return
-    previous=db.get_item_detail(pid,item)
+    # Measure the write against stored stock. Settling recovery here would
+    # write behind the caller's prepared amount and overcount consumption.
+    previous=db.get_item_detail(pid,item,settle_recovery=False)
     before=pb.ItemDetail.FromString(previous).main_item.base_item.num if previous else 0
     after=pb.ItemDetail.FromString(raw).main_item.base_item.num
     if item in (6019,6030,6053) and after>before:
@@ -212,6 +214,9 @@ def wallet_write(pid,item,raw):
     if item == 10 and before > after:
         from private_part_time import record as part_time
         part_time(session, 80, before - after)
+    if item == 101 and before > after:
+        from private_battle_pass import record_goal
+        record_goal(session, 85, before - after)
     if item in (10,11,101) and before>after:record(session,{10:80,11:81,101:85}[item],amount=before-after)
     elif item in (101,124) and after>before:record(session,2,param=item,amount=after-before)
 

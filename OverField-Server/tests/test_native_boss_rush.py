@@ -127,18 +127,53 @@ def run(state,resources):
                 hp=_table("BossRush","boss_rush_stage")[sid]["boss_rush_stage_group_info"][1]["max_h_p"]
                 assert leave(b,hp+500).best_total_score==hp and leave(b,hp+500).best_total_score==hp
                 ranked_rows=ranked(b).rank_info
-                assert [(r.rank_info.player_id,r.rank_info.rank_ratio) for r in ranked_rows]==[(friend,0),(owner,5000)]
-                assert detail(b,friend).details[0].stage[1].is_passed and not detail(c,stranger).details
+                assert [r.rank_info.player_id for r in ranked_rows] == [friend, owner]
+                better, lower = (r.rank_info.rank_ratio for r in ranked_rows)
+                assert 0 < better < lower <= 10_000
+                assert call(a, "BossRushInfo", **fields).info.total_rank_ratio == lower
+                assert call(b, "BossRushInfo", **fields).info.total_rank_ratio == better
+                assert detail(b, owner).details[0].rank_ratio == lower
+                friend_detail = detail(b, friend).details[0]
+                assert friend_detail.rank_ratio == better and friend_detail.stage[1].is_passed
+                assert not detail(c, stranger).details
                 assert start(a,1).status==ok and enter(a,101001).status==ok and battle(a).status==ok
                 assert leave(a,27000).status==ok
                 clock[0]+=3600_001
                 expired=call(a,"BossRushInfo",**fields).info
                 assert not expired.challenge_end_time and expired.best_total_score==187000
                 assert enter(a,101001).status!=ok and count(owner,131)==available-2
+                # Existing surplus is retained, then the following day's recovery tops a low balance up once.
+                with game.lock, db.conn:
+                    db.set_item_detail(friend, make_item(131, 0, friend).SerializeToString(), 131)
+                assert call(b, "BossRushInfo", **fields).status == ok and count(friend, 131) == 0
+                clock[0] += 24 * 3600_000
+                assert call(b, "BossRushInfo", **fields).status == ok and count(friend, 131) == 3
+                assert start(b, 0).status == ok and count(friend, 131) == 2
+                assert call(b, "BossRushInfo", **fields).status == ok and count(friend, 131) == 2
+
                 clock[0]+=20*24*3600_000
                 assert start(a,0).status==pb.StatusCode_Activity_Close
+                with game.lock:
+                    season = _table("BossRush", "boss_rush_season")[sid]
+                    brackets = _table("BossRush", "boss_rush_rank")[season["season_rank_reward"]]
+                for peer, pid in ((a, owner), (b, friend)):
+                    ratio = call(peer, "BossRushInfo", **fields).info.total_rank_ratio
+                    tier = next(row for row in brackets["boss_rush_rank_group_info"]
+                                if row["rank_range"][0] < ratio <= row["rank_range"][1])
+                    with game.lock:
+                        expected = reward_items(pid, tier["reward_i_d"])
+                    mails = [m for m in call(peer, "GetMails").mails if m.model_id == 25]
+                    assert len(mails) == 1
+                    assert {item.item_id: item.num for item in mails[0].items} == expected
+                    balances = {item: count(pid, item) for item in expected}
+                    received = call(peer, "OperateMails", operate_type=pb.MailOperateType_CLAIM,
+                                    mail_id=mails[0].mail_id)
+                    assert received.status == ok
+                    assert {item: count(pid, item) - before for item, before in balances.items()} == expected
+                    assert len([m for m in call(peer, "GetMails").mails if m.model_id == 25]) == 1
+                assert not [m for m in call(c, "GetMails").mails if m.model_id == 25]
         finally:game.stop()
-    print("PASS native Boss Rush season/stage/party gates, real battle timestamps, restart, one-time costs, bounded damage, expiry, best-team records, friend-only rankings, score-gated rewards and level-scaled module boxes.")
+    print("PASS native Boss Rush season/stage/party gates, real battle timestamps, restart, one-time costs, bounded damage, expiry, best-team records, consistent global rankings, daily recovery, single season mail, score-gated rewards and level-scaled module boxes.")
 
 
 if __name__=="__main__":

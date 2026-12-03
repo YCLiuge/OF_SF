@@ -72,8 +72,8 @@ def run(root,resources):
         assert call(outsider,"MPPlayRoomReady",ready=True).status==pb.StatusCode_PLAYER_NOT_IN_MP_ROOM
         for sock in (a,b,c):ok(sock,"MPPlayRoomReady",ready=True)
         return team,history(b,"MPRoomEnterNotice")[-1],rooms.round_for(team)["start"]
-    def connect(stack,i):
-        s,_,uid=login(host.port,identity.issue_ticket(*profiles[i]))
+    def connect(stack,i, *, reconnect=False):
+        s,_,uid=login(host.port,identity.issue_ticket(*profiles[i]),reconnect=reconnect)
         stack.enter_context(s)
         join_after_intro(s)
         collected[s]=[]
@@ -163,7 +163,7 @@ def run(root,resources):
             disconnect(c,cc)
             assert not history(a,"MPBeaconCanStartNotice")[-1].can_start
             assert call(a,"MPGameStart").status==pb.StatusCode_MP_TEAM_NOT_READY
-            c,rejoined=connect(stack,2)
+            c,rejoined=connect(stack,2,reconnect=True)
             assert rejoined==cc and ok(c,"MPTeamInfo").team_detail.base.team_id==rooms_team
             ok(c,"MPBeaconPlayerReady",team_id=rooms_team,is_ready=True)
             assert history(a,"MPBeaconCanStartNotice")[-1].can_start
@@ -178,7 +178,7 @@ def run(root,resources):
             for sock in (a,b):
                 assert history(sock,"MPRoomDismissNotice")[-1].team_id==rooms_team
                 assert history(sock,"SceneMPBeaconNotice")[-1].beacons[aa].status==pb.MPBeaconStatus_PLACED
-            c,rejoined=connect(stack,2)
+            c,rejoined=connect(stack,2,reconnect=True)
             assert rejoined==cc and ok(c,"MPTeamInfo").team_detail.base.team_id==rooms_team
             ok(a,"MPBeaconAction",action=3)
 
@@ -193,7 +193,7 @@ def run(root,resources):
             # Successful rounds keep their state when an admitted player reconnects.
             disconnect(b,bb)
             assert rooms.round_for(team)["start"]==started
-            b,rejoined=connect(stack,1)
+            b,rejoined=connect(stack,1,reconnect=True)
             assert rejoined==bb and ok(b,"MPTeamInfo").team_detail.base.team_id==team
             def smash(index):return pb.MPPlayRoomEvent(event_type=4,id=index)
             before={uid:wallet(uid,121) for uid in (aa,bb,cc,oo)}
@@ -261,6 +261,22 @@ def run(root,resources):
             assert rooms.beacon_for(team) is None
             assert call(a,"MPBeaconAction",action=3).status==pb.StatusCode_MP_BEACON_NOT_EXIST
             assert ok(b,"MPTeamInfo").team_detail.base.team_id==team
+
+            for member in (b,c):
+                ok(member,"ChangeSceneChannel",scene_id=9999,channel_label=2)
+            ok(o,"ChangeSceneChannel",scene_id=9999,channel_label=1)
+            team,_,_=open_course(a,b,c,o,(aa,bb,cc))
+            ok(c,"MPPlayRoomExit")
+            assert call(c,"MPPlayRoomReady",ready=True).status==pb.StatusCode_PLAYER_NOT_IN_MP_ROOM
+            assert ok(o,"SceneTransmit",player_id=cc).channel_id==2
+            with host.lock:
+                assert set(rooms.round_for(team)["active"])=={aa,bb}
+            disconnect(b,bb)
+            b,rejoined=connect(stack,1)
+            assert rejoined==bb and ok(o,"SceneTransmit",player_id=bb).channel_id==1
+            assert call(b,"MPPlayRoomReady",ready=True).status==pb.StatusCode_PLAYER_NOT_IN_MP_ROOM
+            with host.lock:
+                assert set(rooms.round_for(team)["active"])=={aa}
     finally:
         host.stop()
     print("PASS native beacon pickup, placement, scene snapshots, owner-ID joins, withdrawal, stale actions, channel isolation and team courses.")

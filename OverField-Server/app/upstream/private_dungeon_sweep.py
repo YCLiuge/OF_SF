@@ -12,6 +12,11 @@ from private_dungeons import _table, config, credit_player_experience, finish_ac
 from private_gameplay_transaction import run
 
 
+def material_stage(did):
+    row = config(did) if did else None
+    return row if row and row.get("new_mission_type") == pb.EMissionType_ResourceDungeon else None
+
+
 def multiplier(player, dungeon):
     row = db.conn.execute("SELECT v FROM player_kv WHERE player_id=? AND ns='dungeon_multi' AND k=?",
                           (player, str(dungeon))).fetchone()
@@ -84,6 +89,20 @@ def _build_plan(cfg, shows, dungeons, items, released):
     return stacks, tuple(equipment), rolls
 
 
+def roll_rewards(player, stage, multiple):
+    stacks, pool, count = drop_plan(stage)
+    if not stacks or (set(stacks) == {1} and not pool):
+        return None
+    amounts = {key: quantity * multiple for key, quantity in stacks.items()}
+    equipment = []
+    for _ in range(count * multiple if pool else 0):
+        item = make_item(random.choice(pool), 1, player, equipment_level=stage["monster_lv"])
+        if not item or item.main_item.WhichOneof("item") not in ("weapon", "armor"):
+            return None
+        equipment.append(item)
+    return amounts, equipment
+
+
 def settle(session, req, rsp, pending):
     pid, did = session.player_id, req.dungeon_id
     row = config(did)
@@ -95,19 +114,15 @@ def settle(session, req, rsp, pending):
     previous = row.get("dungeon_i_d")
     if level < row.get("need_player_level", 0) or (previous and not load(pid, previous).finish_times):
         return pb.StatusCode_DungeonUnlock
-    stacks, pool, count = drop_plan(row)
-    if not stacks or (set(stacks) == {1} and not pool):
-        return pb.StatusCode_CFG_NOT_FOUND
     multiple = multiplier(pid, did)
     pending.balances.change(row["item_i_d"], -row["item_num"] * multiple)
-    amounts = {key: quantity * multiple for key, quantity in stacks.items()}
+    drops = roll_rewards(pid, row, multiple)
+    if drops is None:
+        return pb.StatusCode_CFG_NOT_FOUND
+    amounts, equipment = drops
     pending.grant(amounts, rsp.rewards)
-    for _ in range(count * multiple if pool else 0):
-        template = random.choice(pool)
-        item = make_item(template, 1, pid, equipment_level=row["monster_lv"])
+    for item in equipment:
         kind = item.main_item.WhichOneof("item")
-        if kind not in ("weapon", "armor"):
-            return pb.StatusCode_CFG_NOT_FOUND
         key = getattr(item.main_item, kind).instance_id
         db.set_item_detail(pid, item.SerializeToString(), instance_id=key)
         rsp.rewards.add().CopyFrom(item)

@@ -10,11 +10,13 @@ from utils.pb_create import make_item
 from utils.res_loader import res
 from private_shop import balance, fixed_gift, in_window, now
 
-GROUP = {pb.LIFE_TYPE_Fishing: "Fishing", pb.LIFE_TYPE_Making: "Make", pb.LIFE_TYPE_Handicraft: "Handicraft", pb.LIFE_TYPE_Sewing: "Spin"}
+GROUP = {pb.LIFE_TYPE_Cooking: "Cooking", pb.LIFE_TYPE_Fishing: "Fishing", pb.LIFE_TYPE_Making: "Make", pb.LIFE_TYPE_Handicraft: "Handicraft", pb.LIFE_TYPE_Sewing: "Spin"}
 MAX_COUNT = 0xffffffff
 
 
 def rows(kind, table):
+    if kind == pb.LIFE_TYPE_Cooking:
+        return res.index("Cooking", "cook_food" if table == "item" else "cook_level")
     name = GROUP[kind]
     return res.index(name, name.lower() + "_" + table)
 
@@ -49,9 +51,31 @@ def rewards(kind):
     if kind == pb.LIFE_TYPE_Fishing:
         return {goal["achieve_condition_i_d"]:goal["reward_i_d"] for fish in rows(kind,"info").values()
                 for goal in fish.get("fish_achieve_rewards",())}
-    tag = GROUP[kind].lower() + "_achieve_rewards"
+    tag = "cook_food_quest_rewards" if kind == pb.LIFE_TYPE_Cooking else GROUP[kind].lower() + "_achieve_rewards"
     return {a["achieve_condition_i_d"]: a["reward_i_d"]
             for recipe in rows(kind, "item").values() for a in recipe.get(tag, ())}
+
+
+def life_tasks(kind, level):
+    if kind == pb.LIFE_TYPE_Cooking:
+        field = "cook_level_quest"
+    elif kind == pb.LIFE_TYPE_Fishing:
+        field = "fishing_level_quest"
+    else:
+        field = GROUP[kind].lower() + "_level_achieve"
+    return rows(kind, "level").get(level, {}).get(field, ())
+
+
+def cooking_book_progress(player, ids):
+    # Old realms stored confirmed dishes but not the cookbook achievement rows.
+    counts = dict(read_counts(player, pb.LIFE_TYPE_Cooking))
+    proof = {}
+    for aid in ids:
+        rule = res.index("Achieve", "achieve").get(aid, {})
+        match = rule.get("param", ())
+        if rule.get("new_achieve_condition") == 20 and len(match) == 1 and match[0] in counts:
+            proof[aid] = min(MAX_COUNT, counts[match[0]])
+    return proof
 
 
 def fill_achievements(player, kind, output):
@@ -59,15 +83,18 @@ def fill_achievements(player, kind, output):
     if kind not in GROUP and kind != pb.LIFE_TYPE_Gathering:
         return
     allowed = set(rewards(kind))
+    proven = cooking_book_progress(player, allowed) if kind == pb.LIFE_TYPE_Cooking else {}
     if kind in GROUP:
-        tasks = "fishing_level_quest" if kind == pb.LIFE_TYPE_Fishing else GROUP[kind].lower() + "_level_achieve"
-        for row in rows(kind, "level").values():
-            allowed.update(a["achieve_condition_i_d"] for a in row.get(tasks, ()))
+        for level in rows(kind, "level"):
+            allowed.update(a["achieve_condition_i_d"] for a in life_tasks(kind, level))
     for aid, raw in db.conn.execute("SELECT achieve_id,achieve_blob FROM achieve WHERE player_id=?", (player,)):
         if aid in allowed:
             entry = pb.Achieve.FromString(raw)
+            entry.count = max(entry.count, proven.pop(aid, 0))
             if entry.count:
                 output.life_achieve_.add().CopyFrom(entry)
+    for aid, count in proven.items():
+        output.life_achieve_.add(achieve_id=aid, count=count)
     for (key,) in db.conn.execute("SELECT key FROM claimed_rewards WHERE player_id=? AND system='life_achieve'", (player,)):
         if str(key).isdecimal() and int(key) in allowed:
             output.rewarded_life_achieve_id_lst.append(int(key))
@@ -135,6 +162,60 @@ def daily_proficiency(player,aid,day,old,new,condition,task):
     return (after-before)*task.get("proficiency",0)
 
 
+def record_book(player, kind, output):
+    db.conn.execute("""INSERT INTO player_kv VALUES(?,'life_book',?,1)
+                       ON CONFLICT(player_id,ns,k) DO UPDATE SET v=CAST(v AS INTEGER)+1""",
+                    (player, f"{kind}:{output}"))
+
+
+def record_progress(session, kind, life, matched, daily):
+    if not matched:
+        return
+    player = session.player_id
+    rollover = 5 if kind == pb.LIFE_TYPE_Cooking else 4
+    day = (now() - timedelta(hours=rollover)).date().isoformat()
+    gain = 0
+    notice = pb.LifeAchieveNotice(status=pb.StatusCode_OK)
+    changed = notice.life_achieves.add(life_type=kind)
+    for aid, condition in matched.items():
+        old = previous_count(player, aid)
+        updated = changed.life_achieve_.add(achieve_id=aid, count=min(old + 1, MAX_COUNT))
+        db.set_achieve(player, aid, updated.SerializeToString())
+        if aid in daily:
+            gain += daily_proficiency(player, aid, day, old, updated.count, condition, daily[aid])
+    session.send(MsgId.LifeAchieveNotice, notice, 0)
+    if gain:
+        life.proficiency_value = min(MAX_COUNT, life.proficiency_value + gain)
+        db.set_life(player, kind, life.SerializeToString())
+        notice = pb.LifeProficiencyNotice(status=pb.StatusCode_OK)
+        notice.life_proficiency.life_type = kind
+        notice.life_proficiency.proficiency_value = life.proficiency_value
+        session.send(MsgId.LifeProficiencyNotice, notice, 0)
+
+
+def note_cooking(session, recipe, life, *, output, succeeded, has_camp_fire):
+    kind = pb.LIFE_TYPE_Cooking
+    player = session.player_id
+    events = {20: [output], 22: []} if succeeded else {23: []}
+    track = {}
+    if succeeded:
+        tool = 3 if has_camp_fire else recipe.get("new_cook_tool_type", 2)
+        events[21] = [tool]
+        track = {a["achieve_condition_i_d"]: a for a in recipe.get("cook_food_quest_rewards", ())}
+        for aid, count in cooking_book_progress(player, track).items():
+            if previous_count(player, aid) < count:
+                db.set_achieve(player, aid, pb.Achieve(achieve_id=aid, count=count).SerializeToString())
+        record_book(player, kind, output)
+    daily = {a["achieve_condition_i_d"]: a for a in life_tasks(kind, life.level)}
+    conditions = res.index("Achieve", "achieve")
+    matched = {}
+    for aid in sorted(daily.keys() | track.keys()):
+        condition = conditions[aid]
+        if events.get(condition.get("new_achieve_condition")) == condition.get("param", []):
+            matched[aid] = condition
+    record_progress(session, kind, life, matched, daily)
+
+
 def note_success(session, kind, recipe, life):
     from private_bless_tasks import record as prayer
     prayer(session,{pb.LIFE_TYPE_Handicraft:49,pb.LIFE_TYPE_Making:50,pb.LIFE_TYPE_Sewing:51}[kind])
@@ -146,19 +227,12 @@ def note_success(session, kind, recipe, life):
         part_time(session, 46)
     group = GROUP[kind].lower()
     output = recipe["get_item_i_d"]
-    player = session.player_id
-    db.conn.execute("""INSERT INTO player_kv VALUES(?,'life_book',?,1)
-                       ON CONFLICT(player_id,ns,k) DO UPDATE SET v=CAST(v AS INTEGER)+1""",
-                    (player, f"{kind}:{output}"))
+    record_book(session.player_id, kind, output)
     conditions = res.index("Achieve", "achieve")
-    active = rows(kind, "level")[life.level].get(group + "_level_achieve", ())
-    daily = {a["achieve_condition_i_d"]: a for a in active}
+    daily = {a["achieve_condition_i_d"]: a for a in life_tasks(kind, life.level)}
     aids = set(daily)
     aids.update(a["achieve_condition_i_d"] for a in recipe.get(group + "_achieve_rewards", ()))
-    day = (now() - timedelta(hours=4)).date().isoformat()
-    gain = 0
-    notice = pb.LifeAchieveNotice(status=pb.StatusCode_OK)
-    changed = notice.life_achieves.add(life_type=kind)
+    matched = {}
     for aid in sorted(aids):
         condition = conditions.get(aid, {})
         event = condition.get("new_achieve_condition")
@@ -176,25 +250,13 @@ def note_success(session, kind, recipe, life):
             matches = kind == pb.LIFE_TYPE_Handicraft and res.index("Item", "item")[output]["new_bag_item_tag"] == 8
         else:
             matches = False
-        if not matches:
-            continue
-        old = previous_count(player, aid)
-        updated = changed.life_achieve_.add(achieve_id=aid, count=min(old + 1, MAX_COUNT))
-        db.set_achieve(player, aid, updated.SerializeToString())
-        if aid in daily:
-            gain += daily_proficiency(player,aid,day,old,updated.count,condition,daily[aid])
-    if changed.life_achieve_:
-        session.send(MsgId.LifeAchieveNotice, notice, 0)
-    if gain:
-        life.proficiency_value = min(MAX_COUNT, life.proficiency_value + gain)
-        db.set_life(player, kind, life.SerializeToString())
-        notice = pb.LifeProficiencyNotice(status=pb.StatusCode_OK)
-        notice.life_proficiency.life_type = kind
-        notice.life_proficiency.proficiency_value = life.proficiency_value
-        session.send(MsgId.LifeProficiencyNotice, notice, 0)
+        if matches:
+            matched[aid] = condition
+    record_progress(session, kind, life, matched, daily)
 
 
 def craft(session, kind, recipe_id, rsp):
+    from private_life_skills import crafting_probability
     player = session.player_id
     recipe = rows(kind, "item").get(recipe_id)
     if not recipe:
@@ -205,6 +267,7 @@ def craft(session, kind, recipe_id, rsp):
     life = base(player, kind)
     if not life or life.level < recipe[group + "_level"]:
         return pb.StatusCode_LifeLvNotEnough
+    db.reserve_inventory_write()
     formula = recipe.get("need_formula_item_i_d")
     if formula:
         proof = stack(player, formula)
@@ -223,7 +286,7 @@ def craft(session, kind, recipe_id, rsp):
         return pb.StatusCode_BAD_REQ
     result = rsp.life_common_result
     result.life_type = kind
-    result.is_success = random.random() < recipe["successful_probability"]
+    result.is_success = random.random() < crafting_probability(session, kind, recipe["successful_probability"])
     if result.is_success:
         if item_type=="base_item":
             product.main_item.base_item.num += 1
@@ -243,7 +306,10 @@ def claim(session, req, rsp):
     if aid not in table:
         return pb.StatusCode_CFG_NOT_FOUND
     threshold = res.index("Achieve", "achieve")[aid].get("count_param", 1)
-    if previous_count(player, aid) < threshold:
+    count = previous_count(player, aid)
+    if kind == pb.LIFE_TYPE_Cooking:
+        count = max(count, cooking_book_progress(player, (aid,)).get(aid, 0))
+    if count < threshold:
         return pb.StatusCode_FAIL
     if db.conn.execute("SELECT 1 FROM claimed_rewards WHERE player_id=? AND system='life_achieve' AND key=?",
                        (player, str(aid))).fetchone():
@@ -270,9 +336,7 @@ def claim(session, req, rsp):
 
 def level_up(session, req, rsp):
     kind, player = req.life_type, session.player_id
-    if kind == pb.LIFE_TYPE_Cooking:
-        levels = res.index("Cooking", "cook_level")
-    elif kind == pb.LIFE_TYPE_Gathering:
+    if kind == pb.LIFE_TYPE_Gathering:
         levels = res.index("LifeGather", "life_gather")
     elif kind in GROUP:
         levels = rows(kind, "level")

@@ -691,12 +691,12 @@ def make_QuestNotice(session, conds, qn=None):
             if next_id is not None and saved(session.player_id, next_id) is None:
                 following = make_Quest(session.player_id, next_id)
                 save(session, following)
-                from private_flag_battle import prior_completion
-                completed = prior_completion(session,following)
-                if completed is None:
-                    notice.quests.add().CopyFrom(following)
+                from private_story_progress import prior_conditions
+                completed = prior_conditions(session, following)
+                if completed:
+                    make_QuestNotice(session, completed, notice)
                 else:
-                    make_QuestNotice(session,(completed,),notice)
+                    notice.quests.add().CopyFrom(following)
     if notice.quests:
         notice.status = StatusCode.StatusCode_OK
         return notice

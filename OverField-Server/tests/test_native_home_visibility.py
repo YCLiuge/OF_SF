@@ -39,8 +39,8 @@ def run(state, resources, report):
     expected = sum(points[i] for i in items)
     assert expected > len(items)
 
-    def connect(index):
-        sock, _, uid = login(service.port, identity.issue_ticket(*profiles[index]))
+    def connect(index, *, reconnect=False):
+        sock, _, uid = login(service.port, identity.issue_ticket(*profiles[index]), reconnect=reconnect)
         _, notice = join(sock)
         return sock, uid, notice.data
 
@@ -103,7 +103,7 @@ def run(state, resources, report):
             assert switch(owner,home).scene_garden_data.furniture_current_point_num == expected
         service.stop()
         service.start()
-        owner, again, restored = connect(0)
+        owner, again, restored = connect(0, reconnect=True)
         with owner:
             assert again == home and restored.channel_id == home
             assert restored.scene_garden_data.furniture_current_point_num == expected
@@ -111,6 +111,22 @@ def run(state, resources, report):
             assert restored.scene_garden_data.furniture_player_map[third] == visitor
             assert call(owner, "TakeOutFurniture", furniture_id=second,is_put_in_package=True).status == pb.StatusCode_OK
             assert switch(owner,home).scene_garden_data.furniture_current_point_num == expected - points[items[1]]
+            guest, saved_visitor, _ = connect(1)
+            with guest:
+                assert saved_visitor == visitor
+                assert switch(guest,home).channel_id == home
+                assert call(owner,"FriendBlack",player_id=visitor).status == pb.StatusCode_OK
+            with service.slot_available:
+                assert service.slot_available.wait_for(
+                    lambda: all(player.player_id != visitor for player in service.active.values()), timeout=5)
+            guest, saved_visitor, restored = connect(1, reconnect=True)
+            with guest:
+                assert saved_visitor == visitor and restored.channel_id == 1
+                assert call(guest,"SceneTransmit",player_id=home).status == pb.StatusCode_FRIEND_BLACK
+                assert call(guest,"ChangeSceneChannel",target_player_label=home).status == pb.StatusCode_FRIEND_BLACK
+                assert call(guest,"ChangeSceneChannel",scene_id=9999,channel_label=home).status == pb.StatusCode_FRIEND_BLACK
+                assert call(guest,"ChangeSceneChannel",scene_id=9999,channel_label=home,
+                            target_player_label=home).status == pb.StatusCode_FRIEND_BLACK
             if report:
                 # Probe separate, explicitly unsupported UI actions in this disposable realm.
                 probes = {"GardenFurnitureScheme":{}, "GardenFurnitureSave":{"scheme_id":1},

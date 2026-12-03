@@ -113,22 +113,70 @@ def run(root, resources):
             assert count(owner,101) == 0
             assert reward(a,3,150450011).status == ok
             assert not gallery(b,3) and not gallery(b,4) and reward(b,4,150520011).status != ok
+
+            cooking = pb.LIFE_TYPE_Cooking
+            costs = {11: 300, 5011004: 5, 20300002: 4, 5054003: 20,
+                     5031106: 3, 3001: 5, 5031001: 3}
+            from utils import db
+            checks = (
+                (cooking, 30100, "CookingFood", {"food_id": 5012001}, 0.905),
+                (pb.LIFE_TYPE_Making, 34100, "MakeProp", {"make_id": 5044008}, 0.905),
+                (pb.LIFE_TYPE_Handicraft, 35100, "Handicraft", {"handicraft_id": 5052001}, 0.805),
+                (sewing, 33200, "Sewing", {"sewing_id": 5032001}, 0.905),
+            )
+            for who in (owner, other):
+                seed(who, costs)
+            with game.lock, db.conn:
+                for kind, skill, _, _, _ in checks:
+                    db.conn.execute("INSERT INTO realm_life_study(player,kind,skill,level) VALUES(?,?,?,1)",
+                                    (owner, kind, skill))
+            for i, (_, _, name, fields, roll) in enumerate(checks):
+                with patch("random.random", return_value=roll):
+                    untrained = request(b, name, 500 + i, **fields)
+                    trained = request(a, name, 500 + i, **fields)
+                    assert untrained.status == trained.status == ok
+                    assert not untrained.life_common_result.is_success and trained.life_common_result.is_success
+                    assert request(a, name, 500 + i, **fields) == trained
+                if name == "CookingFood":
+                    failure = untrained.life_common_result
+                    assert [item.main_item.item_id for item in failure.result_items] == [5013000]
+                    assert {item.item_id: item.num for item in failure.skill_return_items} == {5011004: 2}
+                    assert count(other, 5011004) == 5 and count(other, 11) == 297
+                    assert count(owner, 5011004) == 3 and count(owner, 11) == 297
+                    assert gallery(a, cooking) == {5012001: 1} and not gallery(b, cooking)
+                    assert call(a, "GetLifeInfo", life_type=cooking).life_base_info.proficiency_value == 200
+                    assert call(b, "GetLifeInfo", life_type=cooking).life_base_info.proficiency_value == 200
+                    assert any(entry.achieve_id == 150120011 and entry.count == 1 for entry in
+                               call(a, "GetLifeAchieve", life_type=cooking).life_achieve.life_achieve_)
+                    assert reward(a, cooking, 150120011).status != ok
+                    seed(owner, {5011004: 8})
+                    with patch("handlers.CookingFood.random.random", return_value=0.905):
+                        for packet in range(530, 534):
+                            assert request(a, name, packet, **fields).life_common_result.is_success
+                    assert reward(a, cooking, 150120011).status == ok
+                    assert reward(a, cooking, 150120011).status == pb.StatusCode_REPEAT_GET_REWARD
+            with game.lock, db.conn:
+                db.conn.execute("INSERT INTO player_kv VALUES(?,'life_book',?,5)", (other, f"{cooking}:5012001"))
+            assert reward(b, cooking, 150120011).status == ok
         game.stop()
         game.start()
         a, _ = connect(0)
         b, _ = connect(1)
         with a, b:
-            assert gallery(a,3) == {5045001:20} and gallery(a,4) == {5052001:3}
+            assert gallery(a,3) == {5045001:20, 5044008:1} and gallery(a,4) == {5052001:4}
             assert reward(a,3,150450011).status == pb.StatusCode_REPEAT_GET_REWARD
             saved = call(a,"GetLifeAchieve",life_type=4).life_achieve
             assert 150520011 in saved.rewarded_life_achieve_id_lst
-            assert any(x.achieve_id == 150520011 and x.count == 3 for x in saved.life_achieve_)
+            assert any(x.achieve_id == 150520011 and x.count == 4 for x in saved.life_achieve_)
             assert call(a,"GetLifeInfo",life_type=3).life_base_info.level == 2
+            assert call(a,"GetLifeInfo",life_type=cooking).life_base_info.proficiency_value == 1000
+            assert reward(a, cooking, 150120011).status == pb.StatusCode_REPEAT_GET_REWARD
+            assert reward(b, cooking, 150120011).status == pb.StatusCode_REPEAT_GET_REWARD
             assert not gallery(b,3) and not gallery(b,4)
             assert not call(b,"GetLifeAchieve",life_type=4).life_achieve.rewarded_life_achieve_id_lst
     finally:
         game.stop()
-    print("PASS native PC furniture/handicraft: configured recipes, energy, ingredients, failure and retry, proficiency, level upgrades, per-role gallery and one-time rewards across restart.")
+    print("PASS native PC furniture/handicraft: configured recipes, energy, ingredients, failure and retry, proficiency, level upgrades, per-role gallery and one-time rewards across restart, four learned success effects and cooking returns.")
 
 
 if __name__ == "__main__":

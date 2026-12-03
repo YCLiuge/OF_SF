@@ -147,10 +147,13 @@ def replace_layout(session, target):
         db.set_furniture(HOME, channel, pid, obj.furniture_id, obj.SerializeToString())
         blocked.add(obj.furniture_id)
     from private_garden_residents import clear_furniture
+    from private_gomoku import remove_table
     kept={(obj.furniture_id,obj.furniture_item_id) for obj in target}
     for obj in current:
         if (obj.furniture_id,obj.furniture_item_id) not in kept:
             clear_furniture(session,obj.furniture_id,obj.furniture_item_id)
+            if obj.furniture_item_id == 5044010:
+                remove_table(channel, obj.furniture_id)
     pack = pb.PackNotice(status=pb.StatusCode_OK)
     for item, diff in changes.items():
         if diff:

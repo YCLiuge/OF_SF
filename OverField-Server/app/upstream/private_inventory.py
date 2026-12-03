@@ -121,6 +121,10 @@ def append_slots(held, item, limit):
     return None if remaining else added
 
 
+class StockOverflow(ValueError):
+    pass
+
+
 def deposit(player, source):
     item = pb.ItemDetail.FromString(source.SerializeToString())
     item.pack_type = pb.ItemDetail.PackType_Inventory
@@ -135,14 +139,32 @@ def deposit(player, source):
     elif kind in ("base_item","outfit"):
         previous = db.get_item_detail(player,info.item_id)
         if kind == "base_item":
+            quantity = info.base_item.num
             if previous:
-                info.base_item.num += pb.ItemDetail.FromString(previous).main_item.base_item.num
+                quantity += pb.ItemDetail.FromString(previous).main_item.base_item.num
+            if quantity > 0xffffffff:
+                raise StockOverflow()
+            info.base_item.num = quantity
         elif previous:
             return pb.ItemDetail.FromString(previous)
         db.set_item_detail(player,item.SerializeToString(),item_id=info.item_id)
     else:
         raise ValueError("Unsupported exploration reward")
     return item
+
+
+def deposit_batch(player, items):
+    db.conn.execute("SAVEPOINT temp_pack_deposit")
+    try:
+        return [deposit(player, item) for item in items]
+    except StockOverflow:
+        db.conn.execute("ROLLBACK TO temp_pack_deposit")
+        return None
+    except BaseException:
+        db.conn.execute("ROLLBACK TO temp_pack_deposit")
+        raise
+    finally:
+        db.conn.execute("RELEASE temp_pack_deposit")
 
 
 def publish(session, items, clear=False, *, limit=None):
@@ -161,7 +183,7 @@ def restore_pack(session):
         publish(session, held.values(), limit=limit)
 
 
-def receive(session, items, response_items):
+def receive(session, items, response_items, *, pack=None):
     """Apply a loot batch in the caller's gameplay transaction."""
     tags = res.index("Item", "item_tag", "new_tag")
     pid = session.player_id
@@ -183,7 +205,9 @@ def receive(session, items, response_items):
             copy.pack_type = pb.ItemDetail.PackType_Inventory
             direct.append(copy)
             acquired.append(copy)
-    notice = [deposit(pid, item) for item in direct]
+    notice = deposit_batch(pid, direct) if direct else []
+    if notice is None:
+        return pb.StatusCode_Item_Get_Fail
     if changed_slots:
         # Picking up loot only adds or increases stacks. Persist the final value
         # of each touched slot once, including repeated awards to the same stack.
@@ -192,17 +216,23 @@ def receive(session, items, response_items):
         notice.extend(held[index] for index in sorted(changed_slots))
     response_items.extend(acquired)
     if notice:
-        publish(session, notice, limit=limit)
+        if pack is None:
+            publish(session, notice, limit=limit)
+        else:
+            pack.temp_pack_max_size = limit
+            pack.items.extend(notice)
     return pb.StatusCode_OK
 
 
 def store(session, req=None, rsp=None):
     pid = session.player_id
+    db.reserve_inventory_write()
     held = slots(pid)
-    received = []
-    for item in held.values():
-        received.append(deposit(pid, item))
-        if rsp is not None:
+    received = deposit_batch(pid, held.values()) if held else []
+    if received is None:
+        return pb.StatusCode_Item_Get_Fail
+    if rsp is not None:
+        for item in held.values():
             acquired = rsp.items.add()
             acquired.CopyFrom(item)
             acquired.pack_type = pb.ItemDetail.PackType_Inventory

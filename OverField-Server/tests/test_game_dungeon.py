@@ -31,8 +31,8 @@ def run(root, resources):
     a=identity.create_profile("探险甲")
     b=identity.create_profile("探险乙")
     host=LocalGameService(identity,root,resources,port=0)
-    def connect(profile):
-        c,_,_=login(host.port,identity.issue_ticket(*profile))
+    def connect(profile, *, reconnect=False):
+        c,_,_=login(host.port,identity.issue_ticket(*profile),reconnect=reconnect)
         _,world=join(c)
         return c,world
     def inventory(pid):
@@ -119,7 +119,7 @@ def run(root, resources):
         host.stop()
     host.start()
     try:
-        first, world=connect(a)
+        first, world=connect(a, reconnect=True)
         with first:
             assert inventory(pid)==after
             restored=next(p for p in world.data.players if p.player_id==pid).team.char1.pos

@@ -12,31 +12,50 @@ class Rejected(ValueError):
 
 
 class StackChanges:
-    """Keep absolute balances per request. Result entries can still show individual gains."""
+    """Validate projected balances and commit their deltas to current inventory."""
     def __init__(self, player):
         self.player = player
         self.items = {}
+        self.initial = {}
 
-    def change(self, template, delta):
-        if template not in self.items:
-            raw = db.get_item_detail(self.player, template)
-            if not raw and delta < 0:
-                raise Rejected(pb.StatusCode_ITEM_NOT_ENOUGH)
-            self.items[template] = pb.ItemDetail.FromString(raw) if raw else make_item(template, 0, self.player)
-        item = self.items[template].main_item
-        if item.WhichOneof("item") != "base_item":
+    def read(self, template, *, debit=False):
+        raw = db.get_item_detail(self.player, template)
+        if not raw and debit:
+            raise Rejected(pb.StatusCode_ITEM_NOT_ENOUGH)
+        item = pb.ItemDetail.FromString(raw) if raw else make_item(template, 0, self.player)
+        if not item or not item.main_item.HasField("base_item"):
             raise Rejected(pb.StatusCode_CFG_NOT_FOUND)
+        return item
+
+    @staticmethod
+    def apply(item, delta):
         balance = item.base_item.num + delta
         if balance < 0:
             raise Rejected(pb.StatusCode_ITEM_NOT_ENOUGH)
         if balance > 0xffffffff:
             raise Rejected(pb.StatusCode_Item_Get_Fail)
         item.base_item.num = balance
+
+    def change(self, template, delta):
+        if template not in self.items:
+            item = self.read(template, debit=delta < 0)
+            self.items[template] = item
+            self.initial[template] = item.main_item.base_item.num
+        item = self.items[template].main_item
+        self.apply(item, delta)
         return item
 
     def flush(self, notice):
-        for template, item in self.items.items():
+        updated = {}
+        for template, staged in self.items.items():
+            delta = staged.main_item.base_item.num - self.initial[template]
+            current = self.read(template, debit=delta < 0)
+            self.apply(current.main_item, delta)
+            updated[template] = current
+        for template, item in updated.items():
             db.set_item_detail(self.player, item.SerializeToString(), template)
+            self.items[template].CopyFrom(item)
+            self.initial[template] = item.main_item.base_item.num
             notice.items.add().CopyFrom(item)
 
 
@@ -88,10 +107,9 @@ class GameplayWrite:
 def run(session, request, response, operation):
     """Keep partial replies, notifications and runtime callbacks out of failed commands."""
     conn = db.conn
-    # A lone SQLite SAVEPOINT implicitly commits on RELEASE. Leave commit to the dispatcher's
-    # outer transaction, which also publishes the response only after that commit succeeds.
-    if not conn.in_transaction:
-        conn.execute("BEGIN")
+    # Reserve storage before any balance read so a separate SQLite writer
+    # cannot commit into this gameplay transaction's read snapshot.
+    db.reserve_inventory_write()
     conn.execute("SAVEPOINT gameplay_write")
     pending = GameplayWrite(session.player_id)
     result = type(response)()
