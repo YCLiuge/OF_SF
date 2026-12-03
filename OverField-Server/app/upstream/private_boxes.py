@@ -89,24 +89,21 @@ def level_reward(pool, grade, level):
 
 
 def field_chest_loot(session, supply):
-    from private_ground_loot import drop_pools, equipment_level, field_equipment, loot_limits
-    from private_world_levels import map_chest_equipment_cap
+    from private_ground_loot import equipment_level, field_equipment, gear_pools, loot_limits
     pid = session.player_id
-    level, grade, max_level = loot_limits(pid, world_bonuses=True)
-    if supply:
-        max_level = map_chest_equipment_cap(level, grade - 1, max_level)
+    level, grade, band = loot_limits(pid, supply=supply)
     coins = level_reward(1000001,grade,level)["item_max_count"]
     if supply:
         # The official sample contains 76 coins; its exact variance/fatigue
         # is not in the client. Keep this provisional band local to supply boxes.
         coins = random.randint(max(1,coins*4//5),coins)
     rewards = [make_item(101,coins,pid)]
-    gear = drop_pools(grade)
-    tags = [tag for tag in (2,3) if gear[tag]]
-    for _ in range(random.randint(1,2) if tags else 0):
+    gear = gear_pools(None, band)
+    tags = [tag for tag in (2, 3) if gear[tag].all]
+    for _ in range(random.randint(1, 2) if tags else 0):
         tag = random.choice(tags)
-        item = field_equipment(tag, grade - 1, random)
-        rewards.append(make_item(item,1,pid,equipment_level=equipment_level(item,tag,max_level)))
+        item = field_equipment(tag, grade - 1, band, random)
+        rewards.append(make_item(item, 1, pid, equipment_level=equipment_level(item, band)))
     if supply:
         stone = level_reward(1000011,grade,level)
         rewards.append(make_item(stone["item_i_d"],random.randint(stone["item_min_count"],stone["item_max_count"]),pid))
@@ -132,15 +129,15 @@ def loot(session, box, dynamic):
         if not dynamic and refresh_seconds(box):
             return field_chest_loot(session,True)
     items = [make_item(101,10,pid)]
-    from private_ground_loot import equipment_level, loot_limits
-    _, grade, maximum = loot_limits(pid)
+    from private_ground_loot import equipment_level, gear_pools, loot_limits
+    legacy = bool(session.dungeon[0]) or session.scene_id == 100
+    _, grade, band = loot_limits(pid, supply=not dynamic, ordinary=True, legacy=legacy)
     items_by_id = res.index("Item", "item")
-    eligible = set(res["ReleasedEquipment"]["equipment_ids"])
-    equipment = [key for key, row in items_by_id.items() if key in eligible and 0 < row.get("quality", 0) <= grade]
-    for template in random.sample(equipment, min(len(equipment), random.randint(1,2))):
-        tag = items_by_id[template]["new_bag_item_tag"]
-        instance = make_item(template,1,pid,equipment_level=equipment_level(template,tag,maximum))
-        if instance and instance.main_item.WhichOneof("item") in ("armor","weapon"):
+    equipment = [item for pool in gear_pools(grade, band).values() for item in pool.all
+                 if items_by_id[item].get("quality", 0) > 0]
+    for template in random.sample(equipment, min(len(equipment), random.randint(1, 2))):
+        instance = make_item(template, 1, pid, equipment_level=equipment_level(template, band))
+        if instance and instance.main_item.WhichOneof("item") in ("armor", "weapon"):
             items.append(instance)
     return items
 

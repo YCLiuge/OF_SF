@@ -37,8 +37,18 @@ def run(root,resources):
             main,_=join_after_intro(sock)
             lead=next(c for c in main.characters if c.character_id==main.team.char1)
             travel(sock,next(seq))
-            with realm.lock,db.conn:
-                db.conn.execute("UPDATE players SET level=100,world_level=5 WHERE player_id=?",(pid,))
+            with realm.lock, db.conn:
+                db.conn.execute("UPDATE players SET level=45 WHERE player_id=?", (pid,))
+            # A chest generated before the tier change keeps its existing instances.
+            old_box = open_box(sock, 28)
+            old_gear = [g.main_item for g in old_box.items if g.main_item.WhichOneof("item") in ("weapon", "armor")]
+            assert old_box.status == OK and old_gear
+            assert all(getattr(g, g.WhichOneof("item")).level <= 39 for g in old_gear)
+            with realm.lock, db.conn:
+                db.conn.execute("INSERT INTO player_kv(player_id,ns,k,v) VALUES(?, 'world_level', 'highest', 5)", (pid,))
+            selected = call(sock, "ChangeWorldLevel", next(seq), world_level=5)
+            assert (selected.status, selected.world_level) == (OK, 5)
+            assert open_box(sock, 28) == old_box
             # A seeded roll only controls material selection in this fixture;
             # 76 coins / 3005 / 192 / 2112004 was one retail opening, not a recipe.
             with patch("private_boxes.random.random",return_value=0):
@@ -48,8 +58,8 @@ def run(root,resources):
             counts={g.item_id:g.base_item.num for g in goods if g.HasField("base_item")}
             assert 72<=counts[101]<=90 and 1<=counts[192]<=3
             assert any(g.item_tag==8 and 1<=g.base_item.num<=3 for g in goods)
-            assert any(g.WhichOneof("item") in ("weapon","armor") and
-                       1<=getattr(g,g.WhichOneof("item")).level<=100 for g in goods)
+            equipment = [g for g in goods if g.WhichOneof("item") in ("weapon", "armor")]
+            assert equipment and all(90 <= getattr(g, g.WhichOneof("item")).level <= 100 for g in equipment)
             assert open_box(sock,17)==box
             assert sorted(g.main_item.item_id for g in take(sock,17).items)==sorted(g.item_id for g in goods)
             assert not take(sock,17).items and not open_box(sock,17).items

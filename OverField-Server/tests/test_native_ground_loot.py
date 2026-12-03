@@ -12,7 +12,7 @@ from local_game_service import LocalGameService, MsgId, pb
 from local_identity import LocalIdentity
 from private_inventory import capacity, replace_slots, slots
 from private_boxes import field_chest_loot, level_reward, loot
-from private_ground_loot import equipment_level, field_equipment, loot_limits, roll
+from private_ground_loot import field_equipment, gear_pools, loot_limits, roll
 from realm_rules import configure
 from test_game_realm import join, login, next_msg
 from test_native_gacha import call
@@ -49,22 +49,35 @@ def check_world_loot(player, rules):
     def gear(items):
         return [item for item in items if item.main_item.WhichOneof("item") in ("weapon", "armor")]
 
-    def levels(items):
-        for item in gear(items):
+    def check_band(items, expected):
+        equipment = gear(items)
+        assert equipment
+        for item in equipment:
             kind = item.main_item.WhichOneof("item")
-            yield getattr(item.main_item, kind).level
+            gear_item = getattr(item.main_item, kind)
+            assert gear_item.level == expected
+            if expected == 90:
+                assert gear_item.property_index == 10
+            elif expected == 100:
+                assert gear_item.property_index == 11
 
     before = db.get_players_info(player, "level,world_level")
     try:
-        # The client's encounter cap, map chest cap, gold bonus and purple-plus
-        # bonus are separate. Test both player-level splits in the localization.
-        for tier, captain, encounter_cap, chest_cap, coins, stone, rarity_boost in (
-            (0, 21, 39, 39, 40, 190, 0), (1, 25, 49, 49, 50, 191, 19),
-            (2, 30, 59, 59, 60, 191, 36), (3, 35, 75, 69, 70, 191, 52),
-            (3, 38, 75, 69, 70, 191, 52), (3, 39, 75, 79, 70, 191, 52),
-            (4, 40, 89, 79, 80, 192, 67), (4, 41, 89, 79, 80, 192, 67),
-            (4, 42, 89, 89, 80, 192, 67), (5, 45, 100, 100, 90, 192, 80),
-            (5, 50, 100, 100, 90, 192, 80),
+        # Preserve native map-cap splits and the original coins and rarity curve.
+        for tier, captain, field_band, supply_band, coins, stone, rarity_boost in (
+            (0, 1, (1, 39), (1, 39), 10, 190, 0),
+            (0, 21, (11, 39), (11, 39), 40, 190, 0),
+            (0, 50, (29, 39), (29, 39), 40, 190, 0),
+            (1, 25, (39, 49), (39, 49), 50, 191, 19),
+            (2, 30, (49, 59), (49, 59), 60, 191, 36),
+            (3, 35, (65, 75), (59, 69), 70, 191, 52),
+            (3, 38, (65, 75), (59, 69), 70, 191, 52),
+            (3, 39, (65, 75), (69, 79), 70, 191, 52),
+            (4, 40, (79, 89), (69, 79), 80, 192, 67),
+            (4, 41, (79, 89), (69, 79), 80, 192, 67),
+            (4, 42, (79, 89), (79, 89), 80, 192, 67),
+            (5, 45, (90, 100), (90, 100), 90, 192, 80),
+            (5, 50, (90, 100), (90, 100), 90, 192, 80),
         ):
             for tag in (2, 3):
                 category = [item for item in released if item["new_bag_item_tag"] == tag]
@@ -74,35 +87,43 @@ def check_world_loot(player, rules):
                 rng.choice.side_effect = lambda options: options[0]
                 for ticket, purple in ((limit - 1, True), (limit, False)):
                     rng.randrange.return_value = ticket
-                    chosen = field_equipment(tag, tier, rng)
+                    chosen = field_equipment(tag, tier, field_band, rng)
                     rng.randrange.assert_called_with(100 * len(category))
                     assert (items[chosen].get("quality", 0) >= 4) == purple
 
             db.set_players_info(player, "world_level", tier)
             db.set_players_info(player, "level", captain)
-            assert loot_limits(player) == (captain, tier + 1, captain)
-            with (patch("private_ground_loot.random.choices", return_value=[3]),
-                  patch("private_ground_loot.random.randrange", return_value=0),
-                  patch("private_ground_loot.random.randint", side_effect=lambda low, high: high)):
-                ordinary = roll(session)
-                encounter = roll(session, encounter=True)
-                encounter_chest = loot(session, 300000, dynamic=True)
-                supply = field_chest_loot(session, supply=True)
-                other = loot(session, 2001, dynamic=True)
-            assert list(levels(ordinary)) == [captain, captain]
-            assert all(item.extra_quality <= tier + 1 for item in gear(ordinary))
-            assert list(levels(encounter)) == [encounter_cap, encounter_cap]
-            assert list(levels(encounter_chest)) == [encounter_cap, encounter_cap]
-            assert list(levels(supply)) == [chest_cap, chest_cap]
-            assert all(item.extra_quality >= 4 for item in gear((*encounter, *encounter_chest, *supply)))
-            assert all(1 <= level <= captain for level in levels(other))
-            purse = encounter_chest[0].main_item.base_item
-            assert (purse.item_id, purse.num) == (101, coins)
-            assert supply[0].main_item.base_item.num == coins
-            assert any(item.main_item.item_id == stone for item in supply)
+            ordinary_band = (field_band[0], min(captain, 39)) if tier == 0 else field_band
+            assert loot_limits(player) == (captain, tier + 1, field_band)
+            assert loot_limits(player, supply=True) == (captain, tier + 1, supply_band)
+            assert loot_limits(player, ordinary=True) == (captain, tier + 1, ordinary_band)
+            for endpoint in (0, 1):
+                with (patch("private_ground_loot.random.choices", return_value=[3]),
+                      patch("private_ground_loot.random.randrange", return_value=0),
+                      patch("private_ground_loot.random.randint", side_effect=lambda lo, hi: (lo, hi)[endpoint])):
+                    ordinary = roll(session)
+                    encounter = roll(session, encounter=True)
+                    encounter_chest = loot(session, 300000, dynamic=True)
+                    supply = field_chest_loot(session, supply=True)
+                    ordinary_map = loot(session, 101001, dynamic=False)
+                    other = loot(session, 2001, dynamic=True)
+                check_band(ordinary, ordinary_band[endpoint])
+                assert all(item.extra_quality <= tier + 1 for item in gear(ordinary))
+                check_band(encounter, field_band[endpoint])
+                check_band(encounter_chest, field_band[endpoint])
+                check_band(supply, supply_band[endpoint])
+                check_band(ordinary_map, ordinary_band[endpoint] if tier == 0 else supply_band[endpoint])
+                check_band(other, ordinary_band[endpoint])
+                assert all(item.extra_quality >= 4 for item in gear((*encounter, *encounter_chest, *supply)))
+                purse = encounter_chest[0].main_item.base_item
+                assert (purse.item_id, purse.num) == (101, coins)
+                assert supply[0].main_item.base_item.num == (coins * 4 // 5, coins)[endpoint]
+                assert any(item.main_item.item_id == stone for item in supply)
             fixed = loot(session, 101005, dynamic=False)
             assert [(item.main_item.item_id, item.main_item.base_item.num) for item in fixed] == [(1102, 1)]
         assert [level_reward(1000001, 1, level)["item_max_count"] for level in (10,11,16,21)] == [10,20,30,40]
+        assert 1101100 in gear_pools(None, (1, 1))[2].all
+        assert 1101100 not in gear_pools(None, (90, 100))[2].all
     finally:
         db.set_players_info(player, "level", before[0])
         db.set_players_info(player, "world_level", before[1])
@@ -120,7 +141,6 @@ def run(root,resources):
         return sock,pid,scene.data
     host.start()
     try:
-        assert equipment_level(1101100,2,100)==1
         a,pid,_ = connect(0)
         b,_,_ = connect(1)
         with a,b:
@@ -212,7 +232,7 @@ def run(root,resources):
                     next_gift = kill(a,42).drop_item
                 assert next_gift.index>gift.index
         print("PASS: 1001/1205 kill, 2 generated and transferred, full-bag rollback, "
-              "cross-player/channel/scene isolation, replay, restart and all world-level drop bonuses.")
+              "cross-player/channel/scene isolation, replay, restart and all outdoor gear level bands.")
     finally:
         host.stop()
 

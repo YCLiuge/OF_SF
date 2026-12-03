@@ -1,5 +1,7 @@
 """Personal ground loot from monsters placed in native field battles and encounters."""
+from bisect import bisect_left, bisect_right
 import random
+from typing import NamedTuple
 
 from private_inventory import receive
 from proto import net_pb2 as pb
@@ -49,71 +51,115 @@ def source(session, req):
 _pool_cache = None
 _PURPLE_QUALITY = 4
 _FIELD_RARE_BOOST = (0, 19, 36, 52, 67, 80)
+_LOOT_LEVEL_SPAN = 10
 
 
-def loot_limits(player, *, world_bonuses=False):
-    from private_world_levels import tiers
+def loot_limits(player, *, supply=False, ordinary=False, legacy=False):
+    from private_world_levels import map_chest_equipment_cap, tiers
+
     captain, selected = db.get_players_info(player, "level,world_level")
     levels = tiers()
     tier = min(max(selected, min(levels)), max(levels))
-    world_cap = levels[tier]["monster_level"]
-    maximum = world_cap if world_bonuses else min(max(1, captain), world_cap)
-    return captain, tier + 1, maximum
+    maximum = levels[tier]["monster_level"]
+    if legacy or (tier == 0 and ordinary):
+        maximum = min(max(1, captain), maximum)
+    elif supply:
+        maximum = map_chest_equipment_cap(captain, tier, maximum)
+    # Before the first world trial, let the floor grow with the player.
+    anchor = maximum if tier else min(captain, maximum)
+    minimum = 1 if legacy else max(1, anchor - _LOOT_LEVEL_SPAN)
+    return captain, tier + 1, (minimum, maximum)
+
+
+class GearPool(NamedTuple):
+    all: tuple
+    common: tuple
+    rare: tuple
+
+
+def _equipment_levels(items):
+    supported = {}
+    for table, tag in (("Weapon", 2), ("Armor", 3)):
+        kind = table.lower()
+        definitions = res.index(table, kind, "item_i_d")
+        properties = res.index(table, kind + "_property")
+        for item, row in items.items():
+            if row.get("new_bag_item_tag") != tag:
+                continue
+            rule = definitions.get(item)
+            if not rule:
+                continue
+            groups = properties.get(rule.get(kind + "_property_i_d"), {}).get(kind + "_property_group_info", ())
+            supported[item] = tuple(sorted({level for group in groups
+                                            for level in range(group["min_level"], group["max_level"] + 1)}))
+    return supported
+
+
+class LootCatalogue:
+    def __init__(self, items):
+        self.items = items
+        released = sorted(set(res["ReleasedEquipment"]["equipment_ids"]))
+        self.gear = {tag: tuple(item for item in released
+                                if items.get(item, {}).get("new_bag_item_tag") == tag)
+                     for tag in (2, 3)}
+        self.materials = tuple(sorted({row["get_item_i_d"] for row in res["Spin"]["spin_item"]["datas"]
+                                       if row.get("new_spin_type") == 1 and row.get("spin_level") == 1
+                                       and items.get(row.get("get_item_i_d"), {}).get("new_bag_item_tag") == 8}))
+        self.levels = _equipment_levels({item: items[item] for pool in self.gear.values() for item in pool})
+        self.rare_counts = {tag: sum(self._is_rare(item) for item in pool) for tag, pool in self.gear.items()}
+        self.bands = {}
+
+    def _is_rare(self, item):
+        return self.items[item].get("quality", 0) >= _PURPLE_QUALITY
+
+    def _has_level(self, item, low, high):
+        levels = self.levels.get(item, ())
+        start = bisect_left(levels, low)
+        return start < len(levels) and levels[start] <= high
+
+    def gear_pools(self, grade, band):
+        key = grade, band
+        if key not in self.bands:
+            low, high = band
+            pools = {}
+            for tag, entries in self.gear.items():
+                eligible = tuple(item for item in entries
+                                 if (grade is None or self.items[item].get("quality", 0) <= grade)
+                                 and self._has_level(item, low, high))
+                pools[tag] = GearPool(eligible, tuple(item for item in eligible if not self._is_rare(item)),
+                                      tuple(item for item in eligible if self._is_rare(item)))
+            self.bands[key] = pools
+        return self.bands[key]
 
 
 def _catalogue():
     global _pool_cache
-    items = res.index("Item","item")
-    if _pool_cache is None or _pool_cache[0] is not items:
-        equipment = res["ReleasedEquipment"]["equipment_ids"]
-        mats = {row["get_item_i_d"] for row in res["Spin"]["spin_item"]["datas"]
-                if row.get("new_spin_type")==1 and row.get("spin_level")==1 and row.get("get_item_i_d")}
-        pools = {2:[], 3:[], 8:[]}
-        for item_id in sorted(set(equipment) | mats):
-            row = items.get(item_id,{})
-            tag = row.get("new_bag_item_tag")
-            if tag in pools:
-                pools[tag].append((item_id,row.get("quality",0)))
-        field_equipment = {
-            tag: ([item for item, quality in pools[tag] if quality < _PURPLE_QUALITY],
-                  [item for item, quality in pools[tag] if quality >= _PURPLE_QUALITY])
-            for tag in (2, 3)
-        }
-        _pool_cache = (items, pools, {}, field_equipment)
+    items = res.index("Item", "item")
+    if _pool_cache is None or _pool_cache.items is not items:
+        _pool_cache = LootCatalogue(items)
     return _pool_cache
 
 
-def drop_pools(grade):
-    _, pools, levels, _ = _catalogue()
-    if grade not in levels:
-        levels[grade] = {tag:[key for key,quality in values if tag==8 or quality <= grade]
-                         for tag,values in pools.items()}
-    return levels[grade]
+def gear_pools(grade, band):
+    return _catalogue().gear_pools(grade, band)
 
 
-def field_equipment(tag, tier, rng):
-    _, _, _, eligible = _catalogue()
-    ordinary, rare = eligible[tag]
-    if not ordinary or not rare:
-        return rng.choice(ordinary or rare)
-    # Use the published equipment catalogue's rarity ratio as this realm's
-    # base. The retail text gives the relative bonus, but no base probability.
-    population = len(ordinary) + len(rare)
-    rare_weight = len(rare) * (100 + _FIELD_RARE_BOOST[tier])
-    return rng.choice(rare if rng.randrange(population * 100) < rare_weight else ordinary)
+def field_equipment(tag, tier, band, rng):
+    catalogue = _catalogue()
+    _, common, rare = catalogue.gear_pools(None, band)[tag]
+    if not common or not rare:
+        return rng.choice(common or rare)
+    # Keep the previous rarity odds after filtering templates by level.
+    population = len(catalogue.gear[tag])
+    rare_weight = catalogue.rare_counts[tag] * (100 + _FIELD_RARE_BOOST[tier])
+    return rng.choice(rare if rng.randrange(population * 100) < rare_weight else common)
 
 
-def equipment_level(item, tag, maximum):
-    kind = "weapon" if tag==2 else "armor"
-    table = kind.title()
-    definition = res.index(table,kind,"item_i_d")[item]
-    key = definition.get(kind+"_property_i_d")
-    record = res.index(table,kind+"_property").get(key,{})
-    groups = record.get(kind+"_property_group_info",())
-    # Some published weapons have a single level-one attribute group even for
-    # a level-100 player. Only roll inside a range the template can represent.
-    maximum = min(maximum,max((g["max_level"] for g in groups),default=1))
-    return random.randint(1,maximum)
+def equipment_level(item, band):
+    low, high = band
+    levels = _catalogue().levels[item]
+    start, stop = bisect_left(levels, low), bisect_right(levels, high)
+    return levels[random.randint(start, stop - 1)]
 
 
 def roll(session, *, encounter=False):
@@ -121,20 +167,21 @@ def roll(session, *, encounter=False):
     # have no verified spawn in these prefabs and cannot enter this path.
     if random.randrange(100) >= session.realm_rules.ordinary_ground_drop_percent:
         return []
-    player = session.player_id
-    _, grade, maximum = loot_limits(player, world_bonuses=encounter)
-    pools = drop_pools(grade)
-    categories = [(tag,weight) for tag,weight in ((2,1),(3,4),(8,2)) if pools[tag]]
+    _, grade, band = loot_limits(session.player_id, ordinary=not encounter)
+    catalogue = _catalogue()
+    gear = catalogue.gear_pools(None if encounter else grade, band)
+    pools = {2: gear[2].all, 3: gear[3].all, 8: catalogue.materials}
+    categories = [(tag, weight) for tag, weight in ((2, 1), (3, 4), (8, 2)) if pools[tag]]
     if not categories:
         return []
-    tags,weights = zip(*categories)
+    tags, weights = zip(*categories)
     items = []
-    for _ in range(random.randint(1,2)):
-        tag = random.choices(tags,weights)[0]
-        template = (field_equipment(tag, grade - 1, random) if encounter and tag in (2, 3)
+    for _ in range(random.randint(1, 2)):
+        tag = random.choices(tags, weights)[0]
+        template = (field_equipment(tag, grade - 1, band, random) if encounter and tag in gear
                     else random.choice(pools[tag]))
-        item = make_item(template,random.randint(1,3) if tag==8 else 1,player,
-                         equipment_level=None if tag==8 else equipment_level(template,tag,maximum))
+        item = make_item(template, random.randint(1, 3) if tag == 8 else 1, session.player_id,
+                         equipment_level=None if tag == 8 else equipment_level(template, band))
         item.pack_type = pb.ItemDetail.PackType_TempStorageArea
         items.append(item)
     return items
