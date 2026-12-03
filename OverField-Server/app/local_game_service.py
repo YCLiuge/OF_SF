@@ -527,7 +527,7 @@ class _Connection(socketserver.BaseRequestHandler):
             if head.msg_id != MsgId.PlayerLoginReq:
                 close_reason = 'protocol'
                 return
-            from client_build_catalog import source_edition
+            from client_build_catalog import BUILD, PATCH, source_edition
             from hidden_characters import supports_roster
             from realm_steam_recruit import edition as steam_edition
             login_request = pb.PlayerLoginReq.FromString(body)
@@ -538,7 +538,7 @@ class _Connection(socketserver.BaseRequestHandler):
             session.steam_recruit = steam_edition(source_build, login_request.client_version)
             # Release r9 omits this field. The retail model matches the server's
             # list against local card IDs, so an unversioned client can receive all editions.
-            session.expanded_recruit = source_build not in ("2026-10-21-14-05-50", "2026-11-07-22-39-35")
+            session.expanded_recruit = source_build not in (BUILD, PATCH)
             with host.storage_lock:
                 info = db.get_players_info(session.player_id, "register_time,server_time_zone")
             login = pb.PlayerLoginRsp(status=pb.StatusCode_OK, server_time_ms=int(time.time()*1000),

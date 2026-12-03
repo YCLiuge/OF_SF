@@ -3,6 +3,7 @@ from functools import lru_cache
 import json
 from pathlib import Path
 
+from client_build_catalog import NOVEMBER_PATCH
 from config_revision import check
 from local_identity import LocalIdentity
 from state_lock import exclusive_state
@@ -14,6 +15,15 @@ FASHION = 4000
 def expanded_banner(banner):
     """Additional card faces in the November 25 national content tables."""
     return 5000 <= banner <= 5023 or 903000 <= banner <= 903023 or 905000 <= banner <= 905023
+
+
+def national_pools(pools, edition, expanded=True):
+    if not expanded:
+        return {key: pool for key, pool in pools.items() if not expanded_banner(key)}
+    if edition == NOVEMBER_PATCH:
+        # The morning edition added 903xxx faces. 500x and 905xxx arrived that evening.
+        return {key: pool for key, pool in pools.items() if not expanded_banner(key) or 903000 <= key <= 903023}
+    return pools
 
 
 def fashion_pool():

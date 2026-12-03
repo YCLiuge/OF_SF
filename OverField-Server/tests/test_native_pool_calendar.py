@@ -46,6 +46,9 @@ def run(root, resources):
         assert all((card.open_time, card.close_time) == expected_times for card in cards.values())
         recruitment, _ = rpc(client, "GachaList", 5)
         assert recruitment.status == OK and len({row.gacha_id for row in recruitment.gachas}) == count, version
+        if count < 115:
+            unavailable, _ = rpc(client, "Gacha", 33, gacha_id=905005, is_single=True)
+            assert unavailable.status == pb.StatusCode_BAD_REQ
         return client, pid, cards[WHEEL]
 
     with patch("private_shop.now", side_effect=lambda: clock[0]):

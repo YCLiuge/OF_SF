@@ -12,9 +12,8 @@ from private_request import cache_after_commit
 import private_tutorial_recruit as tutorial
 import private_gacha_rewards as rewards
 import private_gameplay_transaction as gameplay
-from realm_gacha import FASHION, defaults, expanded_banner, upgrade
+from realm_gacha import FASHION, defaults, national_pools, upgrade
 import private_fashion_gacha as fashion
-from client_build_catalog import NOVEMBER_PATCH
 import realm_steam_recruit
 
 
@@ -135,12 +134,8 @@ def listed_pools(session):
     steam = getattr(session, "steam_recruit", None)
     if steam:
         return realm_steam_recruit.pools(steam, pools)
-    if not getattr(session, "expanded_recruit", True):
-        return {key: pool for key, pool in pools.items() if not expanded_banner(key)}
-    if getattr(session, "recruit_resource_build", "") == NOVEMBER_PATCH:
-        # This edition added the sixteen 903xxx faces. Poster and 905xxx faces arrived that evening.
-        return {key: pool for key, pool in pools.items() if not expanded_banner(key) or 903000 <= key <= 903023}
-    return pools
+    return national_pools(pools, getattr(session, "recruit_resource_build", ""),
+                          getattr(session, "expanded_recruit", True))
 
 
 def list_pools(session, req, rsp):
@@ -326,8 +321,6 @@ def banner_id(session, wire_id):
         return wire_id if wire_id in native else None
     catalog = res.index("Gacha", "info")
     if wire_id in catalog:
-        if expanded_banner(wire_id):
-            session.expanded_recruit = True
         return wire_id
     # The March Aurele rerun uses card/method 3020 and banner 203020. A card
     # id is safe to resolve only when no native banner owns it and it denotes
