@@ -135,6 +135,8 @@ def monster(session,req,rsp):
         return pb.StatusCode_OK
     from private_panel_quests import monster_defeated
     monster_defeated(session, req.monster_id)
+    from private_part_time import record as part_time
+    part_time(session, 86)
     from private_bless_tasks import record
     record(session,86)
     from private_activity_fragments import grant

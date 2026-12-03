@@ -10,6 +10,7 @@ from proto.net_pb2 import (
     ChatMsgRecordInitNotice,
     ChangeChatChannelRsp,
     QuestStatus,
+    EQuestType_DailyQuest,
     RandomQuestBonus,
     PlayerQuestionnaireInfo,
     ServerSceneSyncDataNotice,
@@ -110,16 +111,20 @@ class Handler(PacketHandler):
         daily=prayer_tasks(session,repair_on_login=not session.logged_in)
         prayer_definitions=prayer_catalog()
         rsp.daily_task.tasks.update(dict(enumerate(daily,1)))
+        quest_definitions = res.index("Quest", "quest")
         for quest in db.get_quest(session.player_id):
             tmp = rsp.quest_detail.quests.add()
             tmp.ParseFromString(quest)
-            if tmp.quest_id in prayer_definitions and tmp.quest_id not in daily:
+            if (quest_definitions.get(tmp.quest_id, {}).get("new_type") == EQuestType_DailyQuest
+                    or tmp.quest_id in prayer_definitions and tmp.quest_id not in daily):
                 del rsp.quest_detail.quests[-1]
                 continue
             if tmp.status == QuestStatus.QuestStatus_InProgress:
                 session.quests[tmp.quest_id] = tmp
         from private_panel_quests import show_unpaid_commissions
         show_unpaid_commissions(player_id, rsp.quest_detail.quests)
+        from private_part_time import snapshot as part_time_snapshot
+        part_time_snapshot(session, rsp.quest_detail)
 
         from private_outfit_dye import fill_login
         fill_login(player_id, rsp)

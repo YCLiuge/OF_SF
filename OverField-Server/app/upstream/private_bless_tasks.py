@@ -209,6 +209,9 @@ def wallet_write(pid,item,raw):
     if item in (6019,6030,6053) and after>before:
         from private_regular_activity import record as activity_record
         activity_record(session,2,after-before,item)
+    if item == 10 and before > after:
+        from private_part_time import record as part_time
+        part_time(session, 80, before - after)
     if item in (10,11,101) and before>after:record(session,{10:80,11:81,101:85}[item],amount=before-after)
     elif item in (101,124) and after>before:record(session,2,param=item,amount=after-before)
 

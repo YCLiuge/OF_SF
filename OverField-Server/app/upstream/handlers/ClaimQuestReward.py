@@ -12,7 +12,9 @@ class Handler(PacketHandler):
         req = pb.ClaimQuestRewardReq.FromString(data)
         rsp = pb.ClaimQuestRewardRsp()
         operation = claim_story if req.quest_id == 1000001 else claim
-        if req.quest_type == pb.EQuestType_RandomEventQuest:
+        if req.quest_type == pb.EQuestType_DailyQuest:
+            from private_part_time import claim as operation
+        elif req.quest_type == pb.EQuestType_RandomEventQuest:
             from private_bless_tasks import claim as operation
         elif req.quest_type == pb.EQuestType_ExtraQuest:
             operation = claim_extra

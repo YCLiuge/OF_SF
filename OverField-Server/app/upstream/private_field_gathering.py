@@ -244,6 +244,9 @@ def gather(session, req, rsp):
     if 0 <= kind < 4:
         from private_regular_activity import record as activity_record
         activity_record(session, 61 + kind)
+    if kind in (0, 2):
+        from private_part_time import record as part_time
+        part_time(session, 61 + kind)
     if kind == 5 and info["new_weapon_type"] == 15:
         from private_bless_tasks import record
         record(session,76)

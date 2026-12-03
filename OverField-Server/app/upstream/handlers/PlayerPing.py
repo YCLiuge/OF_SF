@@ -10,6 +10,7 @@ import private_field_gathering
 import private_fireworks
 import private_life_skills
 import private_mail
+import private_part_time
 from private_entitlements import publish_furniture_unlock
 import time
 
@@ -40,6 +41,7 @@ class Handler(PacketHandler):
             private_fireworks.update(session, raw=raw)
             private_mail.poll(session, bounds=mail_bounds)
             private_bless_tasks.tick(session)
+            private_part_time.tick(session)
             private_consumables.tick(session)
             private_field_gathering.tick(session)
             if getattr(session,"fishing_cast",None):

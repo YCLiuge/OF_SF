@@ -141,6 +141,9 @@ def note_success(session, kind, recipe, life):
     if kind == pb.LIFE_TYPE_Handicraft:
         from private_regular_activity import record as activity_record
         activity_record(session, 46)
+    if kind == pb.LIFE_TYPE_Handicraft:
+        from private_part_time import record as part_time
+        part_time(session, 46)
     group = GROUP[kind].lower()
     output = recipe["get_item_i_d"]
     player = session.player_id
