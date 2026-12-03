@@ -346,8 +346,8 @@ class MountedClient(unittest.TestCase):
     def test_item_icon_paths_from_stock_package(self):
         from copy import copy
         from plaza_assets import ABYSS_SHEETS, ITEM_ICON_SHEETS, _fields, item_icon_replacements
-        from hidden_character_assets import portrait_bundle, text_asset
-        from hidden_characters import ROLES, artwork, supports_roster
+        from hidden_character_assets import _parts, _role_values, portrait_bundle, text_asset
+        from hidden_characters import BODY_DONORS, ROLES, artwork, supports_roster
         from test_native_blessing_calendar import inspect_bundle
         assets = copy(self.dispatch.assets)
         assets.plaza_config = None
@@ -378,6 +378,19 @@ class MountedClient(unittest.TestCase):
             self.assertEqual(original[untouched:offset],updated[untouched:offset])
             untouched = offset + length
         self.assertEqual(original[untouched:],updated[untouched:len(original)])
+
+        def character_rows(data):
+            _, _, _, start, size = text_asset(data, "Character")
+            group = next(value for number, value, _ in _parts(data[start:start+size]) if number == 1)
+            return {next(_parts(row))[1]: _role_values(row)
+                    for number, row, _ in _parts(group) if number == 1}
+
+        old_actors = character_rows(original)
+        new_actors = character_rows(updated)
+        for key, donor in BODY_DONORS.items():
+            self.assertEqual(new_actors[key], old_actors[key] | {
+                "is_show": 1, "asset_full_name": old_actors[donor]["asset_full_name"],
+            })
 
         def records(data, span):
             offset, length = span

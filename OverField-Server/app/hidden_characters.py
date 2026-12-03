@@ -61,7 +61,7 @@ def overrides(rows):
             fields["face_path"] = f"Model/Fashion/Character_{body:02}/Character_{body:02}@face_avatar"
         result[key] = fields
     for key, donor in BODY_DONORS.items():
-        result[key] = {"asset_full_name": rows[donor]["asset_full_name"]}
+        result[key] = {"asset_full_name": rows[donor]["asset_full_name"], "is_show": True}
     return result
 
 

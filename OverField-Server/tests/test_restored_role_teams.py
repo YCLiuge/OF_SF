@@ -47,6 +47,7 @@ def check_realm(root, resources):
                     *row["spell_i_ds"][:2], row["ex_spell_i_ds"][0]]
                 assert actors[key].equipment_presets[0].weapon
             for key, donor in BODY_DONORS.items():
+                assert catalog[key]["is_show"]
                 assert catalog[key]["asset_full_name"] == catalog[donor]["asset_full_name"]
 
             # All three positions and every ordering of distinct restored members.
