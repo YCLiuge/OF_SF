@@ -347,6 +347,7 @@ def _calendar_dates(node, config, sheets):
         activity_dates.update(permanent)
         edit_dates(node, sheets, "NPC", 1, 4, {10301: WINDOW})
         edit_dates(node, sheets, "ActivityJinli", 1, 2, {KOI: (WINDOW[1],)})
+    activity_dates.update(config.get("permanent_wheels", {}))
     if activity_dates:
         edit_dates(node, sheets, "Activity", 1, 3, activity_dates, allow_undated=bool(permanent))
         pass_dates(node, sheets, activity_dates)
@@ -355,6 +356,20 @@ def _calendar_dates(node, config, sheets):
               and (permanent or aid not in config.get("activities", ()))}
     if photos:
         edit_dates(node, sheets, "ActivityFashionShow", 1, 2, photos)
+
+
+def _open_recruit_dates(node):
+    from realm_event_cycles import POOL_WINDOW
+    from realm_gacha import available
+
+    marker = struct.pack("<I", 5) + b"Gacha" + bytes(3)
+    offset = node.index(marker) + len(marker)
+    if node.find(marker, offset) >= 0:
+        raise ValueError("Ambiguous native Gacha TextAsset")
+    length, = struct.unpack_from("<I", node, offset)
+    keys = {row["id"] for row in available()} | {9000, 9001}
+    edit_dates(node, {"Gacha": (offset + 4, length)}, "Gacha", 1, 3,
+               dict.fromkeys(keys, POOL_WINDOW), allow_undated=True)
 
 
 def updated_bundle(blob, config):
@@ -395,7 +410,9 @@ def updated_bundle(blob, config):
         _edit_icons(node, *ITEM_ICON_SHEETS[digest], item_icon_replacements(digest))
     if layout[0]:
         _calendar_dates(node, config, layout[0])
-    if config.get("activity_mode") == "permanent":
+        if config.get("permanent_recruit"):
+            _open_recruit_dates(node)
+    if config.get("activity_mode") == "permanent" and not config.get("permanent_recruit"):
         # Locate the original TextAsset in a digest-pinned bundle, including older editions
         # whose card catalog contains fewer banners. Undated base banners are already open.
         from realm_permanent_events import WINDOW

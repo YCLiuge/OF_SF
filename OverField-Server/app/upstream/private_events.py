@@ -8,7 +8,7 @@ from proto import net_pb2 as pb
 from utils.res_loader import res
 import private_shop as shop
 from realm_events import DAILY, NEWCOMER, WISH, SAKURA, SCHEMA
-from realm_event_cycles import activity_calendars, activity_family
+from realm_event_cycles import activity_calendars, activity_family, permanent_wheels
 import realm_plaza
 from utils import db
 
@@ -96,6 +96,11 @@ _cycle_catalog = None
 
 def effective(activity, instant, overrides):
     override = overrides.get(activity["i_d"])
+    wheel = permanent_wheels().get(activity["i_d"])
+    if wheel:
+        if override and not override["enabled"]:
+            return None
+        return {**activity, "opening_time": wheel[0], "closing_time": wheel[1]}
     if override:
         if not override["enabled"]:
             return None

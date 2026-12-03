@@ -213,7 +213,7 @@ class Assets:
     def select_plaza(self, config, *, instant=None):
         import plaza_assets
         from realm_blessings import validate_plan
-        from realm_event_cycles import CN, client_dates, stamp
+        from realm_event_cycles import CN, client_dates, permanent_wheels, stamp
         from datetime import datetime
         series = RESOURCE_SERIES[getattr(self, "build", BUILD)]
         stock_bundle = series.patches[self.patch].plaza_bundle
@@ -232,6 +232,8 @@ class Assets:
         else:
             instant = instant or datetime.now(CN)
             config = validate_plan(config, active_only=True, instant=instant)
+            config["permanent_wheels"] = permanent_wheels()
+            config["permanent_recruit"] = True
             activity_dates, theme_dates, arcade_dates = client_dates(instant)
             if config.get("activity_mode") == "permanent":
                 from realm_permanent_events import current_arcade, entrances

@@ -7,6 +7,7 @@ from pathlib import Path
 
 CN = timezone(timedelta(hours=8))
 SECOND = timedelta(seconds=1)
+POOL_WINDOW = ("2020-01-01 00:00:00", "2099-12-31 23:59:59")
 DATA = Path(__file__).resolve().parents[1] / "resources/data"
 
 
@@ -83,6 +84,11 @@ def activity_calendars(rows):
 @lru_cache(maxsize=1)
 def stock_activities():
     return activity_calendars(json.loads((DATA / "Activity.json").read_bytes())["activity"]["datas"])
+
+
+@lru_cache(maxsize=1)
+def permanent_wheels():
+    return dict.fromkeys(stock_activities()[6].rows, POOL_WINDOW)
 
 
 @lru_cache(maxsize=1)

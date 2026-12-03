@@ -165,39 +165,30 @@ def run(root, resources):
                 assert not any(i.remain_count for i in restored.items.values())
                 assert len(history(sock,24,2).records)==4
                 configure(root,{},plaza=True)
-                assert pull(sock,25)[0].status==pb.StatusCode_Activity_Close
-                assert history(sock,26,1).total_page==2
+                assert pull(sock,25)[0].status==pb.StatusCode_TURNTABLE_NO_REWARD_REMAIN
+                history_before = history(sock,26,1)
+                assert history_before.total_page == 2
+                disabled = {"id":pid_a, "enabled":False, "opens_at":None, "closes_at":None}
+                configure(root,{"events":[disabled]})
+                assert pull(sock,27)[0].status==pb.StatusCode_Activity_Close
+                assert history(sock,28,1)==history_before
+                configure(root,{"events":[]})
                 clock.return_value=datetime(2026,12,17,tzinfo=CN)
-                _, before=rpc(sock,"PlayerPing",27)
-                _, after=rpc(sock,"PlayerPing",28)
-                frames=before+after
-                reopened=next(i for m in frames if isinstance(m,pb.ActivityTurntableDataNotice)
+                _, before=rpc(sock,"PlayerPing",29)
+                _, after=rpc(sock,"PlayerPing",30)
+                reopened=next(i for m in before+after if isinstance(m,pb.ActivityTurntableDataNotice)
                               for i in m.activities if i.activity_id==pid_a)
-                assert reopened.open_time==int(clock.return_value.timestamp()*1000)
-                assert reopened.single_discount and sum(cell.remain_count for cell in reopened.items.values())==45
-                assert not history(sock,28,1).records
-                with game.lock,db.conn:
-                    set_balance(pid,108,12)
-                with patch("private_turntable.random.choices",side_effect=choose_normal):
-                    current,fresh=pull(sock,29)
-                    assert current.status==pb.StatusCode_OK and not fresh.single_discount
-                    assert pull(sock,29)[0]==current
-                assert len(history(sock,30,1).records)==1
-                first_open = datetime(2025,7,11,5,tzinfo=CN)
-                clock.return_value += clock.return_value - first_open
-                assert not history(sock,31,1).records
-                with patch("private_turntable.random.choices",side_effect=choose_normal):
-                    # The first reward packet ID can reoccur while the connection is open.
-                    second, scoped=pull(sock,29)
-                    assert second.status==pb.StatusCode_OK and not scoped.single_discount
-                assert len(history(sock,32,1).records)==1
+                assert reopened.open_time==restored.open_time and not reopened.single_discount
+                assert not any(cell.remain_count for cell in reopened.items.values())
+                assert pull(sock,31)[0].status==pb.StatusCode_TURNTABLE_NO_REWARD_REMAIN
+                assert history(sock,32,1)==history_before
                 with game.lock:
-                    archived = db.conn.execute("SELECT count(*) FROM private_wheel_draws WHERE player=? AND event=?",
-                                               (pid,pid_a)).fetchone()[0]
-                    assert archived == 14 and balance(pid,108)==0
+                    draws = db.conn.execute("SELECT count(*) FROM private_wheel_draws WHERE player=? AND event=?",
+                                            (pid,pid_a)).fetchone()[0]
+                    assert draws == 14 and balance(pid,108)==0
         finally:
             game.stop()
-    print("PASS 28 capsule templates across 50 editions, native notices, first-single discount, ten tickets, exhaustion, automatic completion gifts, early-stop refund, atomic rollback, independent records and restart.")
+    print("PASS 28 capsule templates across 50 editions, native notices, first-single discount, ten tickets, exhaustion, automatic completion gifts, early-stop refund, atomic rollback, independent records, owner disable and persistent exhaustion across calendar windows.")
 
 
 if __name__=="__main__":
