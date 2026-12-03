@@ -5,7 +5,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from google.protobuf.message import DecodeError
 from network.msg_id import MsgId
-from private_poster_gifts import POSTER_BOXES
+from private_gift_contents import fixed_shop_gift, inventory_gift
 from proto import net_pb2 as pb
 from utils import db, inventory_index
 from utils.pb_create import make_item
@@ -54,7 +54,7 @@ def count(player,key):
     return int(row[0]) if row else 0
 
 
-def select_goods(grid, level, instant, *, season=None, pool_id=None):
+def select_goods(grid, level, instant, *, season=None, pool_id=None, activity_gift=False):
     pool=res.index("Shop","pool").get(pool_id if pool_id is not None else grid["shop_pool_i_d"],{})
     if season:
         # Pass merchandise follows its effective opening. Preserve a relative
@@ -64,8 +64,9 @@ def select_goods(grid, level, instant, *, season=None, pool_id=None):
         end = datetime.fromisoformat(original["closing_time"]).replace(tzinfo=CN)
         moved = datetime.fromisoformat(season["opening_time"]).replace(tzinfo=CN)
         instant = min(end, start + (instant - moved))
-    return next((v for v in pool.get("items",()) if v.get("min_level",1)<=level<=v.get("max_level",100)
-                 and in_window(v,instant)),None)
+    # Activity gift merchandise uses the effective window of the verified activity.
+    return next((v for v in pool.get("items",()) if (level is None or v.get("min_level",1)<=level<=v.get("max_level",100))
+                 and (activity_gift or in_window(v,instant))),None)
 
 
 def grid_info(view,shop,grid,goods,bought):
@@ -82,16 +83,24 @@ def info(session,req,rsp):
     if cfg is None:
         return pb.StatusCode_CFG_NOT_FOUND
     instant=now()
+    import private_activity_gift
     from private_battle_pass import shop_season
+    from private_events import settings
+
+    gift = private_activity_gift.by_shop().get(req.shop_id)
     template, season = shop_season(req.shop_id, instant)
-    if (template and not season) or (not template and not in_window(res.index("Shop","info").get(req.shop_id,{}),instant)):
+    if gift:
+        if private_activity_gift.open_edition(gift, instant, settings(instant, session=session)) is None:
+            return pb.StatusCode_OK
+    elif (template and not season) or (not template and not in_window(res.index("Shop","info").get(req.shop_id,{}),instant)):
         return pb.StatusCode_OK
+    gift_owned = gift is not None and private_activity_gift.mode(session.player_id, gift) is not None
     level=db.get_players_info(session.player_id,"level")[0]
     for grid in cfg.get("items",()):
-        goods=select_goods(grid, level, instant, season=season)
+        goods=select_goods(grid, level, instant, season=season, activity_gift=gift is not None)
         if goods:
-            grid_info(rsp.grids.add(),req.shop_id,grid,goods,
-                      count(session.player_id, counter_key(grid, instant, season=season)))
+            bought = count(session.player_id, counter_key(grid, instant, season=season))
+            grid_info(rsp.grids.add(),req.shop_id,grid,goods,max(bought, int(gift_owned)))
     return pb.StatusCode_OK
 
 
@@ -153,12 +162,24 @@ def fixed_gift(player,template,level):
     return result or None
 
 
-def award(player,amounts,rsp,notice):
+def award(player,amounts,rsp,notice, *, equipment_level=None, gift=False):
     for item,qty in amounts.items():
         tag=res.index("Item","item")[item]["new_bag_item_tag"]
-        if tag in INSTANCE_TAGS:
+        if gift and tag == pb.EBagItemTag_Card:
+            from private_gacha import award as award_character
+            from private_gameplay_transaction import Rejected, StackChanges
+
+            balances = StackChanges(player)
+            try:
+                for _ in range(qty):
+                    award_character(player, item, rsp.items.add(), notice,
+                                    balances=balances, character_gift=True)
+            except Rejected as error:
+                raise UnsupportedGoods from error
+            balances.flush(notice)
+        elif tag in INSTANCE_TAGS:
             for _ in range(qty):
-                instance=make_item(item,1,player)
+                instance=make_item(item,1,player,equipment_level=equipment_level)
                 kind=instance.main_item.WhichOneof("item") if instance else None
                 if kind not in ("weapon","armor","poster","treasure"):
                     raise UnsupportedGoods
@@ -218,15 +239,15 @@ def buy(session,req,rsp):
     catalog=res.index("Item","item")
     shipped={int(x) for x in params.get("Shop_Dispatched_ItemIDList",())}
     for template,units in list(amounts.items()):
-        if catalog.get(template,{}).get("new_bag_item_tag")==pb.EBagItemTag_Gift:
-            contents=fixed_gift(player,template,level)
+        if catalog.get(template,{}).get("new_bag_item_tag")==pb.EBagItemTag_Gift and not inventory_gift(template):
+            contents=fixed_shop_gift(player,template,level)
             if not contents:
                 return pb.StatusCode_CFG_NOT_FOUND
             del amounts[template]
             for template_item,per_box in contents.items():
                 amounts[template_item]+=units*per_box
     if any(i in shipped or i not in catalog or
-           (i not in POSTER_BOXES and catalog[i]["new_bag_item_tag"] in UNSUPPORTED) for i in amounts):
+           (catalog[i]["new_bag_item_tag"] in UNSUPPORTED and not inventory_gift(i)) for i in amounts):
         return pb.StatusCode_MODULE_CLOSE
     tag=catalog[item]["new_bag_item_tag"]
     if not goods.get("is_repeated_in_bag") or tag==pb.EBagItemTag_Fashion:

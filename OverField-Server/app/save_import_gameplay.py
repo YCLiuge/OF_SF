@@ -418,13 +418,14 @@ def restore(pid,plan, *, home_channel=None):
             del target.colors[:]
             for p,r,g,b in colors:target.colors.add(pos=p,red=r,green=g,blue=b)
         db.set_item_detail(pid,value.SerializeToString(),key)
+    from private_character_training import apply_skill_ranks
+
+    character_configs = _table("Character", "character")
     for key,lv,cap,exp,star,skills,looks,active in plan["heroes"]:
         prior=db.get_characters(pid,key)
         c=pb.Character.FromString(prior[0]) if prior else db.add_character(pid,key)
         c.level,c.max_level,c.exp,c.star=lv,cap,exp,star
-        skill_map=dict(skills)
-        for s in c.character_skill_list:
-            if s.skill_id in skill_map:s.skill_level=max(1,min(10,skill_map[s.skill_id]))
+        apply_skill_ranks(c, character_configs[key], skills)
         for index,parts,dyes,hide_orn,hide_braid in looks_for_actor(looks):
             preset=next((p for p in c.outfit_presets if p.preset_index==index),None)
             if preset is None:continue

@@ -112,7 +112,28 @@ def run(root, resources):
             result = ascend(s,64)
             assert (result.level,result.max_level,result.exp)==(60,70,0) and amount(p,101)==0
             assert amount(p,1002)==0 and ascend(s,64)==result
+            from save_import_data import ARRAY_LIMITS, DATA_FORMAT
+            from save_import_gameplay import restore, validate
+
+            archive = {name: [] for name in ARRAY_LIMITS}
+            archive.update(format=DATA_FORMAT, player=[1, 0, 0],
+                           heroes=[[cid, 1, 20, 0, 0, [[normal, 5]], [], 0]])
             with game.lock, db.conn:
+                changed = own(q)
+                index = next(i for i, slot in enumerate(changed.character_skill_list) if slot.skill_id == normal)
+                del changed.character_skill_list[index]
+                db.set_character(q, cid, changed.SerializeToString())
+                plan, _ = validate(archive)
+                restore(q, plan)
+            assert levels(own(q))[normal] == 5
+            with game.lock, db.conn:
+                # Legacy restored characters can have empty or duplicated skill slots.
+                changed = own(q)
+                del changed.character_skill_list[:]
+                changed.character_skill_list.add(skill_id=ultimate, skill_level=3)
+                changed.character_skill_list.add(skill_id=0, skill_level=8)
+                changed.character_skill_list.add(skill_id=ultimate, skill_level=7)
+                db.set_character(q, cid, changed.SerializeToString())
                 db.conn.execute("INSERT INTO player_kv VALUES(?,'skills',?,?)",(q,f"{cid}:{normal}",b"4"))
                 db.conn.execute("INSERT INTO player_kv VALUES(?,'skills',?,?)",(q,f"{cid}:{ultimate}",b"200"))
     finally:
@@ -124,11 +145,21 @@ def run(root, resources):
         with s, t:
             assert levels(roster[cid])[normal] == levels(roster[cid])[ultimate] == 10
             assert (roster[cid].level,roster[cid].max_level) == (60,70)
-            assert levels(other[cid])[normal] == 4 and levels(other[cid])[ultimate] == 1
+            restored = other[cid].character_skill_list
+            assert len(restored) == len(levels(other[cid])) == 3
+            cfg = res.index("Character", "character")[cid]
+            assert [slot.skill_id for slot in restored] == [*cfg["spell_i_ds"], *cfg["ex_spell_i_ds"]]
+            assert levels(other[cid])[normal] == 4 and levels(other[cid])[ultimate] == 7
+            assert 0 not in levels(other[cid])
+            debit = {int(k): v for k, v in table["costs"]["30007"].items()}
+            fixture(q, debit)
+            result = upgrade(t, 70, ultimate)
+            assert result.status == pb.StatusCode_OK and result.skill.skill_level == 8
+            assert all(amount(q, key) == 0 for key in debit)
             assert amount(p,101)==0 and amount(p,1002)==0
     finally:
         game.stop()
-    print("PASS 18 retail skill tiers, level-10 caps, special skill exclusion, two profiles, skill/XP/break atomic payments, same-packet replay, migration and restart.")
+    print("PASS 18 retail skill tiers, level-10 caps, special skill exclusion, two profiles, skill/XP/break atomic payments, same-packet replay, absent/duplicate skill slots, save import and restart.")
 
 
 if __name__ == "__main__":

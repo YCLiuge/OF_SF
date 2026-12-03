@@ -62,8 +62,10 @@ def property_group(kind, equipment):
     prop = _table(root, kind + "_property").get(config.get(kind + "_property_i_d"), {})
     groups = prop.get(kind + "_property_group_info", [])
     if 1 <= equipment.property_index <= len(groups):
-        return groups[equipment.property_index - 1]
-    return next((g for g in groups if g.get("min_level", 0) <= equipment.level <= g.get("max_level", 0)), {})
+        indexed = groups[equipment.property_index - 1]
+        if indexed["min_level"] <= equipment.level <= indexed["max_level"]:
+            return indexed
+    return next((g for g in groups if g["min_level"] <= equipment.level <= g["max_level"]), {})
 
 
 def lock(session, req, rsp):

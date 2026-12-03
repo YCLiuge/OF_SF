@@ -13,31 +13,64 @@ def active_spells(config):
     return (*config.get("spell_i_ds", ()), *config.get("ex_spell_i_ds", ()))
 
 
-def import_skills(player):
+def apply_skill_ranks(character, config, incoming=(), *, keep_highest=False):
+    """Normalize by authored spell ID and fill missing slots on old characters."""
+    plans = res["CharacterSkills"]["steps"]
+    active = dict.fromkeys(sid for sid in active_spells(config) if sid)
+    limits = {sid: len(levels) if any(levels) else 1
+              for sid in active if (levels := plans.get(str(sid)))}
+    slots = {}
+    observed = []
+    for old in character.character_skill_list:
+        sid, level = old.skill_id, old.skill_level
+        observed.append((sid, level))
+        if sid and (sid not in slots or level > slots[sid].skill_level):
+            slots[sid] = old
+    ranks = {}
+    for sid in active:
+        saved = max(1, slots[sid].skill_level) if sid in slots else 1
+        ranks[sid] = min(limits.get(sid, saved), saved)
+    # Keep additional saved skill IDs after the configured action slots.
+    ranks.update((sid, slot.skill_level) for sid, slot in slots.items() if sid not in ranks)
+    for sid, level in incoming:
+        if sid not in limits:
+            continue
+        authored = min(limits[sid], max(1, level))
+        ranks[sid] = max(ranks[sid], authored) if keep_highest else authored
+    if observed == list(ranks.items()):
+        return False
+    repaired = []
+    for sid, level in ranks.items():
+        slot = pb.CharacterSkill(skill_id=sid)
+        if sid in slots:
+            slot.CopyFrom(slots[sid])
+        slot.skill_level = level
+        repaired.append(slot)
+    del character.character_skill_list[:]
+    character.character_skill_list.extend(repaired)
+    return True
+
+
+def import_skills(player, characters):
     # Community builds stored paid progress separately; prefer the highest valid level.
+    configs = res.index("Character", "character")
+    definitions = res["CharacterSkills"]["steps"]
+    legacy = {}
     for key, value in db.conn.execute("SELECT k,v FROM player_kv WHERE player_id=? AND ns='skills'", (player,)):
         parts = key.split(":")
         if len(parts) != 2 or not all(s.isascii() and s.isdigit() and 0 < len(s) <= 10 for s in parts):
             continue
         char_id, skill_id = map(int, parts)
-        cfg = res.index("Character","character").get(char_id, {})
-        levels = res["CharacterSkills"]["steps"].get(str(skill_id), ())
-        raw = db.get_characters(player, char_id) if char_id else ()
-        if not raw or skill_id not in active_spells(cfg) or not any(levels):
-            continue
         try:
             old = int(value)
         except (TypeError, ValueError):
             continue
-        if not 1 < old <= len(levels):
-            continue
-        char = pb.Character.FromString(raw[0])
-        slot = next((s for s in char.character_skill_list if s.skill_id == skill_id), None)
-        if slot is None:
-            slot = char.character_skill_list.add(skill_id=skill_id)
-        if slot.skill_level < old:
-            slot.skill_level = old
-            db.set_character(player, char_id, char.SerializeToString())
+        if 1 < old <= len(definitions.get(str(skill_id), ())):
+            legacy.setdefault(char_id, []).append((skill_id, old))
+    for char in characters:
+        config = configs.get(char.character_id)
+        if config and apply_skill_ranks(char, config, legacy.get(char.character_id, ()), keep_highest=True):
+            db.set_character(player, char.character_id, char.SerializeToString())
 
 
 def skill(session, char, cfg, req, rsp):
@@ -45,10 +78,11 @@ def skill(session, char, cfg, req, rsp):
         return pb.StatusCode_BAD_REQ, {}
     spells = res["CharacterSkills"]
     levels = spells["steps"].get(str(req.skill_id), ())
-    slot = next((s for s in char.character_skill_list if s.skill_id == req.skill_id), None)
-    level = (slot.skill_level or 1) if slot is not None else 1
     if not levels:
         return pb.StatusCode_CFG_NOT_FOUND, {}
+    apply_skill_ranks(char, cfg)
+    slot = next(s for s in char.character_skill_list if s.skill_id == req.skill_id)
+    level = slot.skill_level
     if level >= len(levels):
         return pb.StatusCode_CharacterSkillLvIsMax, {}
     cost = spells["costs"].get(str(levels[level - 1]))
@@ -57,8 +91,6 @@ def skill(session, char, cfg, req, rsp):
     details, status = payments(session.player_id, {int(k): v for k, v in cost.items()})
     if status != pb.StatusCode_OK:
         return status, {}
-    if slot is None:
-        slot = char.character_skill_list.add(skill_id=req.skill_id)
     slot.skill_level = level + 1
     rsp.skill.CopyFrom(slot)
     rsp.items.extend(details.values())

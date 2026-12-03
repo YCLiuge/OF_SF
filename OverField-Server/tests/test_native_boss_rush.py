@@ -12,6 +12,7 @@ from private_shop import CN,balance
 from test_game_realm import join,login
 from test_observed_initialization import call
 from utils import db
+from utils.pb_create import make_item
 
 
 def run(state,resources):
@@ -77,6 +78,43 @@ def run(state,resources):
                 balances={i:count(owner,i) for i in amounts}
                 assert claim(a).status==ok and {i:count(owner,i)-n for i,n in balances.items()}==amounts
                 assert claim(a).status==pb.StatusCode_REPEAT_GET_REWARD and claim(b).status!=ok
+
+                boxes, legacy_box = 6022010, 6022050
+                initial_boxes = count(owner, boxes)
+                assert amounts[boxes] == 2 and amounts[650] == 1
+                alloy = count(owner, 650)
+                alloy_use = call(a, "ItemUse", item_id=650, num=1)
+                assert alloy > 0 and alloy_use.status == pb.StatusCode_BAD_REQ and not alloy_use.items
+                assert count(owner, 650) == alloy
+                with game.lock, db.conn:
+                    db.set_players_info(owner, "level", 37)
+                    legacy = make_item(legacy_box, 1, owner)
+                    db.set_item_detail(owner, legacy.SerializeToString(), legacy_box)
+                    authored_pool = _table("Reward", "reward_item_pool")[legacy_box]["reward_item_pool_group"]
+                    item_rows = _table("Item", "item")
+                    module_ids = {row["item_i_d"] for row in authored_pool}
+                    assert len(module_ids) == 120
+                    assert sum(item_rows[item_id]["quality"] == 4 for item_id in module_ids) == 60
+                assert call(a, "ItemUse", item_id=boxes, num=2, choose_item_id=legacy_box).status == pb.StatusCode_BAD_REQ
+                assert count(owner, boxes) == initial_boxes
+                with patch("private_gifts.randbelow", side_effect=(0, 99, 0)):
+                    opened = call(a, "ItemUse", item_id=boxes, num=2)
+                    replay = call(a, "ItemUse", item_id=boxes, num=2)
+                    opened_legacy = call(a, "ItemUse", item_id=legacy_box, num=1)
+                assert opened.status == ok and opened == replay and opened_legacy.status == ok
+                assert len(opened.items) == 2 and len(opened_legacy.items) == 1
+                assert count(owner, boxes) == initial_boxes - 2 and count(owner, legacy_box) == 0
+                assert {item_rows[item.main_item.item_id]["quality"] for item in opened.items} == {3, 4}
+                instances = set()
+                with game.lock:
+                    for detail_row in (*opened.items, *opened_legacy.items):
+                        main = detail_row.main_item
+                        assert main.item_id in module_ids and main.WhichOneof("item") == "armor"
+                        assert (main.armor.level, main.armor.property_index) == (37, 4)
+                        instances.add(main.armor.instance_id)
+                        assert pb.ItemDetail.FromString(db.get_item_detail(owner, instance_id=main.armor.instance_id)) == detail_row
+                assert len(instances) == 3
+
                 assert detail(a,owner).details[0].stage[0].teams[0].total_consume_time==2300
                 assert [r.rank_info.player_id for r in ranked(a).rank_info]==[owner] and not ranked(b).rank_info
                 with game.lock,db.conn:
@@ -100,7 +138,7 @@ def run(state,resources):
                 clock[0]+=20*24*3600_000
                 assert start(a,0).status==pb.StatusCode_Activity_Close
         finally:game.stop()
-    print("PASS native Boss Rush season/stage/party gates, real battle timestamps, restart, one-time costs, bounded damage, expiry, best-team records, friend-only rankings and score-gated rewards.")
+    print("PASS native Boss Rush season/stage/party gates, real battle timestamps, restart, one-time costs, bounded damage, expiry, best-team records, friend-only rankings, score-gated rewards and level-scaled module boxes.")
 
 
 if __name__=="__main__":

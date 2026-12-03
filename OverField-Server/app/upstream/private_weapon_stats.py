@@ -20,39 +20,43 @@ def _groups(rule):
     return prop.get("weapon_property_group_info", ())
 
 
-def _affixes(weapon, group, rng):
-    pools = res.index("Weapon", "weapon_random_property")
-    values = res.index("Weapon", "weapon_random_value")
-    for slot in range(1, 4):
-        options = pools.get(group.get(f"random_property{slot}_i_d"), {}).get("weapon_random_property_group_info", ())
-        available = [option["new_property_type"] for option in options
-                     if any(row["min_level"] <= weapon.level <= row["max_level"]
-                            for row in values.get(option["random_value_i_d"], {}).get("weapon_random_group_info", ()))]
+def affixes(equipment, category, group, rng):
+    kind = category.lower()
+    pools = res.index(category, f"{kind}_random_property")
+    values = res.index(category, f"{kind}_random_value")
+    value_groups = "weapon_random_group_info" if category == "Weapon" else "armor_random_value_group_info"
+    for slot in range(1, 5):
+        options = pools.get(group.get(f"random_property{slot}_i_d"), {}).get(f"{kind}_random_property_group_info", ())
+        available = [option.get("new_property_type", 0) for option in options
+                     if any(row["min_level"] <= equipment.level <= row["max_level"]
+                            for row in values.get(option["random_value_i_d"], {}).get(value_groups, ()))]
         if available:
-            weapon.random_property.add(property_type=rng.choice(available), value=rng.randint(0, 100))
+            equipment.random_property.add(property_type=rng.choice(available), value=rng.randint(0, 100))
+
+
+def property_roll(groups, level):
+    if not groups:
+        return 1, {}, max(1, level or 1)
+    if level is None:
+        index = random.randrange(len(groups))
+        group = groups[index]
+        return index + 1, group, random.randint(group["min_level"], group["max_level"])
+    # Some authored weapons are fixed to level one even in high-level reward pools.
+    level = max(min(g["min_level"] for g in groups), min(level, max(g["max_level"] for g in groups)))
+    index, group = next((i, g) for i, g in enumerate(groups, 1) if g["min_level"] <= level <= g["max_level"])
+    return index, group, level
 
 
 def roll(weapon, rule, level):
-    groups = _groups(rule)
     if level is None and rule.get("new_weapon_system_type") not in (1, 2, 3, 4):
         level = 1  # Equipable tools and vehicles are normally issued at level one.
-    if groups:
-        if level is None:
-            index = random.randrange(len(groups))
-            group = groups[index]
-            level = random.randint(group["min_level"], group["max_level"])
-        else:
-            index, group = next((i, g) for i, g in enumerate(groups) if g["min_level"] <= level <= g["max_level"])
-        weapon.property_index = index + 1
-    else:
-        group = {}
-        weapon.property_index = 1
-    weapon.level = level or 1
+    weapon.property_index, group, weapon.level = property_roll(_groups(rule), level)
     weapon.star = 1
     weapon.durability = rule.get("durability", 0)
     for field in FIELDS:
         setattr(weapon, field, random.randint(0, 100))
-    _affixes(weapon, group, random)
+    del weapon.random_property[:]
+    affixes(weapon, "Weapon", group, random)
     return group
 
 
@@ -95,16 +99,20 @@ def _repair(detail, player):
             setattr(weapon, field, min(100, max(0, rank)))
         if not weapon.random_property:
             # Keep the repair stable across retried transactions and repeated pending copies.
-            _affixes(weapon, group, random.Random(f"{player}:{weapon.instance_id}:{weapon.weapon_id}"))
+            affixes(weapon, "Weapon", group, random.Random(f"{player}:{weapon.instance_id}:{weapon.weapon_id}"))
         return True
     return corrected_index
 
 
 def migrate(conn):
-    """Repair stored weapon encodings once, before inventory workers open their readers."""
+    """Repair each legacy equipment encoding before inventory readers open."""
+    from private_armor_stats import repair as repair_armor
+
     with conn:
         conn.execute("CREATE TABLE IF NOT EXISTS realm_weapon_migrations(version INTEGER PRIMARY KEY)")
-        if not conn.execute("INSERT OR IGNORE INTO realm_weapon_migrations VALUES(1)").rowcount:
+        repairs = [repair for version, repair in ((1, _repair), (2, repair_armor))
+                   if conn.execute("INSERT OR IGNORE INTO realm_weapon_migrations VALUES(?)", (version,)).rowcount]
+        if not repairs:
             return
         for table, keys, column, message, entries in _STORES:
             if conn.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?", (table,)).fetchone() is None:
@@ -123,7 +131,8 @@ def migrate(conn):
                         continue
                     changed = False
                     for detail in getattr(record, entries) if entries else (record,):
-                        changed |= _repair(detail, identity[0])
+                        for repair in repairs:
+                            changed |= repair(detail, identity[0])
                     if changed:
                         pending.append((record.SerializeToString(), *identity))
                 conn.executemany(f"UPDATE {table} SET {column}=? WHERE ({order})=({arguments})", pending)

@@ -1483,7 +1483,7 @@ def add_character(player_id, character_id, c=None):
             s.skill_id = ex_spells[0] if len(ex_spells) > 0 else 0
             s.skill_level = 1
 
-            item = make_item(i["default_weapon_i_d"], 1, player_id)
+            item = make_item(i["default_weapon_i_d"], 1, player_id, equipment_level=c.level)
             item.main_item.weapon.wearer_id = i["i_d"]
             instance_id = item.main_item.weapon.instance_id
             set_item_detail(

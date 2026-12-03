@@ -2,10 +2,11 @@
 from collections import Counter
 from datetime import timedelta
 import re
+from secrets import choice, randbelow
 from uuid import uuid4
 
 from network.msg_id import MsgId
-from private_poster_gifts import POSTER_BOXES, roll_posters
+from private_gift_contents import BOSS_RUSH_BAGS, fixed_shop_gift, gift_amounts, reward_candidates
 from proto import net_pb2 as pb
 from utils import db
 from utils.res_loader import res
@@ -13,12 +14,33 @@ import private_shop as shop
 
 
 def catalog():
+    import private_activity_gift
+    from private_battle_pass import active_seasons, _template
+    from private_events import settings
+
     labels = res["PrivateGiftLabels"]
+    instant = shop.now()
+    overrides = settings(instant)
+    closed = {shop_id for shop_id, gift in private_activity_gift.by_shop().items()
+              if private_activity_gift.open_edition(gift, instant, overrides) is None}
+    passes = {row["shop_i_d"] for row in res.index("BattlePass", "battle_pass").values()}
+    seasons = {}
+    for season in active_seasons(instant, overrides=overrides):
+        shop_id = _template(season)["shop_i_d"]
+        if shop_id in seasons:
+            closed.add(shop_id)
+        seasons[shop_id] = season
+    closed.update(passes - seasons.keys())
+
+    def available(shop_id, grid):
+        return (grid.get("goods_i_d") and shop_id not in closed
+                and (shop_id not in passes or shop.select_goods(grid, None, instant, season=seasons[shop_id])))
+
     return [{"shop": board["i_d"], "grid": grid["grid_i_d"], "pool": grid["shop_pool_i_d"],
              "section": labels["sections"][str(board["i_d"])],
              "title": labels["titles"][str(grid["shop_pool_i_d"])]}
             for board in res["Shop"]["grid"]["datas"] for grid in board.get("items", ())
-            if grid.get("goods_i_d")]
+            if available(board["i_d"], grid)]
 
 
 def setup():
@@ -34,19 +56,32 @@ def request_key(session, packet_id):
     return f"{session.gift_session}-{packet_id}" if packet_id else uuid4().hex
 
 
-def box_contents(player, item, level, choice=0):
-    template=res.index("GiftBag","gift_bag").get(item)
-    if not template or level < template.get("player_lv",1):
+_BOSS_RUSH_MODULE_POOL = 6022050
+# Retail text promises a very high chance of orange, but client tables contain
+# the same number of candidates in each rarity and do not publish server odds.
+_BOSS_RUSH_ORANGE_PERCENT = 90
+
+
+def _boss_rush_modules(level, world, quantity):
+    groups = reward_candidates(_BOSS_RUSH_MODULE_POOL, level, world)
+    if not groups or len(groups) != 1:
         return None
-    result=Counter()
-    for group in template.get("gift_bag_group",()):
-        contents=shop.fixed_gift(player,group["reward_pool_group_i_d"],level)
-        if not contents:
+    items = res.index("Item", "item")
+    armors = res.index("Armor", "armor")
+    rare, orange = [], []
+    for row in groups[0]:
+        item_id = row["item_i_d"]
+        item = items.get(item_id, {})
+        quality = item.get("quality")
+        if (row.get("need_items") or row.get("item_min_count") != 1 or row.get("item_max_count") != 1
+                or item.get("new_bag_item_tag") != pb.EBagItemTag_Armor or item_id not in armors
+                or quality not in (3, 4)):
             return None
-        result.update(contents)
-    if template.get("new_special_gift_bag"):
-        return Counter({choice:result[choice]}) if choice in result else None
-    return result if result and not choice else None
+        (orange if quality == 4 else rare).append(item_id)
+    if not rare or not orange:
+        return None
+    return Counter(choice(orange if randbelow(100) < _BOSS_RUSH_ORANGE_PERCENT else rare)
+                   for _ in range(quantity))
 
 
 def open_box(session, req, reply):
@@ -56,18 +91,22 @@ def open_box(session, req, reply):
     stock=shop.balance(player,req.item_id)
     if not stock or stock.main_item.WhichOneof("item")!="base_item" or stock.main_item.base_item.num<req.num:
         return pb.StatusCode_ITEM_NOT_ENOUGH
-    level=db.get_players_info(player,"level")[0]
-    if req.item_id in POSTER_BOXES:
-        if req.choose_item_id:
+    level, world = db.get_players_info(player, "level,world_level")
+    equipment_level = None
+    if req.item_id in BOSS_RUSH_BAGS:
+        template = res.index("GiftBag", "gift_bag").get(req.item_id, {})
+        if req.choose_item_id or not template or level < template.get("player_lv", 1):
             return pb.StatusCode_BAD_REQ
-        amounts = roll_posters(req.item_id, level, req.num)
+        # Both retail item descriptions promise a module. Accept the inner
+        # item to cover copies issued by earlier private servers.
+        amounts = _boss_rush_modules(level, world, req.num)
         if not amounts:
             return pb.StatusCode_CFG_NOT_FOUND
+        equipment_level = level
     else:
-        contents = box_contents(player, req.item_id, level, req.choose_item_id)
-        if not contents:
+        amounts = gift_amounts(player, req.item_id, level, req.num, req.choose_item_id)
+        if not amounts:
             return pb.StatusCode_BAD_REQ
-        amounts = {item: count * req.num for item, count in contents.items()}
     if not db.conn.in_transaction:
         db.conn.execute("BEGIN")
     db.conn.execute("SAVEPOINT private_open_gift")
@@ -76,7 +115,7 @@ def open_box(session, req, reply):
         stock.main_item.base_item.num-=req.num
         db.set_item_detail(player,stock.SerializeToString(),req.item_id)
         notice.items.add().CopyFrom(stock)
-        shop.award(player,amounts,reply,notice)
+        shop.award(player, amounts, reply, notice, equipment_level=equipment_level, gift=True)
     except (shop.UnsupportedGoods,OverflowError):
         db.conn.execute("ROLLBACK TO private_open_gift")
         del reply.items[:]
@@ -115,59 +154,57 @@ def claim(player, shop_id, grid_id, request_id, *, pool=0):
         return failure(pb.StatusCode_BAD_REQ)
     level = row[0]
     instant = shop.now()
+    import private_activity_gift
+    activity = private_activity_gift.by_shop().get(shop_id)
+    opened_gift = None
+    if activity:
+        if private_activity_gift.mode(player, activity) is not None:
+            return failure(pb.StatusCode_ActivityGift_HasBuy)
+        opened_gift = private_activity_gift.open_edition(activity, instant)
+        if opened_gift is None:
+            return failure(pb.StatusCode_Activity_Close)
     from private_battle_pass import LEVEL_GATED_PURCHASE, _level, _read, payment_key, season_key, shop_season
     battle_pass, season = shop_season(shop_id, instant)
+    if battle_pass and season is None:
+        return failure(pb.StatusCode_Activity_Close)
     key = shop.counter_key(grid, instant, season=season)
     bought = shop.count(player,key)
     limit = grid.get("buy_max_count", -1)
-    if (shop_id == 300 or battle_pass) and limit >= 0 and bought >= limit:
+    if limit >= 0 and bought >= limit:
         return failure(pb.StatusCode_SHOP_GRID_BUY_NUM_LIMIT)
     selected = grid.get("first_buy_shop_pool_i_d",grid["shop_pool_i_d"]) if not bought else grid["shop_pool_i_d"]
-    alternatives = [entry for entry in res.index("Shop","pool")[selected]["items"]
-                    if entry.get("min_level",1)<=level<=entry.get("max_level",100)]
-    if not alternatives:
-        return failure(pb.StatusCode_CFG_NOT_FOUND)
-    # Archived private gifts remain selectable. Prefer the dated variant corresponding to today.
-    goods = (shop.select_goods(grid, level, instant, season=season, pool_id=selected) if season
-             else next((g for g in alternatives if shop.in_window(g,instant)),alternatives[-1]))
-    if not goods:
-        return failure(pb.StatusCode_Activity_Close)
+    if season or opened_gift:
+        goods = shop.select_goods(grid, level, instant, season=season, pool_id=selected,
+                                 activity_gift=opened_gift is not None)
+        if not goods:
+            return failure(pb.StatusCode_Activity_Close)
+    else:
+        # Ordinary archived private gift offers keep their original contents.
+        alternatives = [entry for entry in res.index("Shop", "pool")[selected]["items"]
+                        if entry.get("min_level", 1) <= level <= entry.get("max_level", 100)]
+        if not alternatives:
+            return failure(pb.StatusCode_CFG_NOT_FOUND)
+        goods = next((entry for entry in alternatives if shop.in_window(entry, instant)), alternatives[-1])
     totals = Counter()
     for item,num in ((goods.get("item_i_d"),goods.get("item_num",0)),
                      (goods.get("add_item_i_d"),goods.get("add_item_num",0))):
         if item and num:
             totals[item]+=num
     extra = []
-    activity = next((r for r in res["ActivityGift"]["activity_gift"]["datas"] if r.get("shop_i_d")==shop_id),None)
-    staged = False
-    if activity and not totals:
-        import private_activity_gift
-        purchased = private_activity_gift.mode(player,activity)
-        if purchased is True:
-            return failure(pb.StatusCode_ActivityGift_HasBuy)
-        staged = purchased is None and private_activity_gift.new_staged(activity)
-        for stage in (() if staged else activity["activity_gift_item"]):
-            for reward in stage["a_activity_gift_reward_item"]:
-                totals[reward["item_i_d"]]+=reward.get("item_num",0)
+    if activity:
         extra.append((MsgId.ActivityGiftBuyNotice, pb.ActivityGiftBuyNotice(
             status=pb.StatusCode_OK, activity_gift_id=activity["i_d"])))
     if battle_pass:
         # An activated or previously purchased track already belongs to this player.
-        keys = (season_key(season),) if season else (
-            str(row["i_d"]) for row in res.index("Activity","activity").values()
-            if row.get("new_activity_type") == 3 and row.get("activity_i_d") == battle_pass["i_d"])
-        if any(db.conn.execute("SELECT 1 FROM player_kv WHERE player_id=? AND ns='pass_card' AND k=? AND v<>0",
-                               (player, key)).fetchone() for key in keys):
-            return failure(pb.StatusCode_BattlePass_HasBuy)
         pass_key = payment_key(season, battle_pass)
-        if _read(player, "private_pass", pass_key):
+        if _read(player, "pass_card", season_key(season)) or _read(player, "private_pass", pass_key):
             return failure(pb.StatusCode_BattlePass_HasBuy)
-    if not totals and not staged:
+    if not totals and not activity:
         return failure(pb.StatusCode_CFG_NOT_FOUND)
     item_table = res.index("Item","item")
     for item, quantity in totals.copy().items():
         if item_table.get(item,{}).get("new_bag_item_tag")==pb.EBagItemTag_Gift:
-            contents=box_contents(player,item,level)
+            contents=fixed_shop_gift(player,item,level)
             if contents:
                 del totals[item]
                 for part,units in contents.items():
@@ -185,13 +222,10 @@ def claim(player, shop_id, grid_id, request_id, *, pool=0):
                 continue
             shop.award(player,{item:qty},delivery,pack)
         if activity:
-            from private_activity_gift import edition, notice
-            from private_events import current, settings
-            db.conn.execute("INSERT OR IGNORE INTO private_activity_gift_modes VALUES(?,?,?)",
-                            (player,activity["i_d"],int(staged)))
-            opened=current(edition(activity),instant,settings(instant))
-            if opened:
-                extra.append((MsgId.ActivityGiftDataNotice,notice(player,[opened],instant)))
+            db.conn.execute("INSERT INTO private_activity_gift_modes VALUES(?,?,1)",
+                            (player, activity["i_d"]))
+            extra.append((MsgId.ActivityGiftDataNotice,
+                          private_activity_gift.notice(player, [opened_gift], instant)))
         if shop_id==200:
             timestamp=int(instant.timestamp())
             current=db.get_month_card_over_due_time(player) or 0
@@ -202,7 +236,7 @@ def claim(player, shop_id, grid_id, request_id, *, pool=0):
         if battle_pass:
             db.conn.execute("INSERT INTO player_kv VALUES(?,'private_pass',?,?)",
                             (player, pass_key, LEVEL_GATED_PURCHASE))
-            total_exp = _read(player, "pass_xp", season_key(season)) if season else 0
+            total_exp = _read(player, "pass_xp", season_key(season))
             pass_level, current_exp = _level(battle_pass, total_exp)
             extra.append((MsgId.ActivityBattlePassBuyNotice, pb.ActivityBattlePassBuyNotice(
                 status=pb.StatusCode_OK, activity_battle_pass_id=battle_pass["i_d"], battle_pass_lv=pass_level,

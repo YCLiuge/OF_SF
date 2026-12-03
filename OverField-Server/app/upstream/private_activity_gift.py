@@ -35,12 +35,13 @@ def edition(gift):
                 and a.get("activity_i_d",a["i_d"])==gift["i_d"])
 
 
-def new_staged(gift):
+def by_shop():
+    return {gift["shop_i_d"]: gift for gift in res.index("ActivityGift", "activity_gift").values()}
+
+
+def open_edition(gift, instant, overrides=None):
     from private_events import current, settings
-    a=edition(gift)
-    now=shop.now()
-    overrides=settings(now)
-    return bool(overrides.get(a["i_d"],{}).get("staged_gifts") and current(a,now,overrides))
+    return current(edition(gift), instant, settings(instant) if overrides is None else overrides)
 
 
 def notice(player,activities,instant):
@@ -81,7 +82,7 @@ def claim(session,req,rsp):
     a=res.index("Activity","activity").get(req.activity_id)
     if not a or a.get("new_activity_type")!=2:
         return pb.StatusCode_CFG_NOT_FOUND
-    a=current(a,now,settings(now))
+    a=current(a,now,settings(now,session=session))
     if a is None:
         return pb.StatusCode_Activity_Close
     gift=res.index("ActivityGift","activity_gift")[a["activity_i_d"]]

@@ -49,6 +49,15 @@ def grant_typed(player, template, quantity, rewards, pack, *, balances=None):
         from private_gacha import award
         for _ in range(quantity):
             award(player, template, rewards.add(), pack, balances=balances)
+    elif tag == pb.EBagItemTag_Inscription:
+        raw = db.get_item_detail(player, template)
+        item = pb.ItemDetail.FromString(raw) if raw else make_item(template, 1, player)
+        if item is None or not item.main_item.HasField("inscription") or item.main_item.inscription.inscription_id != template:
+            raise Rejected(pb.StatusCode_CFG_NOT_FOUND)
+        if not raw:
+            db.set_item_detail(player, item.SerializeToString(), item_id=template)
+            pack.items.add().CopyFrom(item)
+        rewards.add().CopyFrom(item)
     elif tag == pb.EBagItemTag_Fashion and shop.already_owned(player, template, tag):
         rewards.add().CopyFrom(shop.balance(player, template))
     elif balances is not None and tag not in shop.INSTANCE_TAGS and tag != pb.EBagItemTag_Fashion:

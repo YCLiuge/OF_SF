@@ -61,8 +61,9 @@ def _template(row):
     return res.index("BattlePass", "battle_pass").get(row.get("activity_i_d", row["i_d"]))
 
 
-def active_seasons(instant):
-    overrides = private_events.settings(instant)
+def active_seasons(instant, *, overrides=None):
+    if overrides is None:
+        overrides = private_events.settings(instant)
     return [current for row in res.index("Activity", "activity").values()
             if row.get("new_activity_type") == 3 and _template(row)
             and (current := private_events.current(row, instant, overrides))]

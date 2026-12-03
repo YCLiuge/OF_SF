@@ -11,7 +11,6 @@ from local_identity import LocalIdentity
 from private_gifts import claim as buy
 import private_sandbag
 from private_shop import CN
-from realm_events import configure
 from test_game_realm import login,join_after_intro
 from test_native_events import NOTICES, rpc
 from test_native_gacha_atomicity import balance,set_balance
@@ -79,14 +78,23 @@ def run(root,resources):
                         cap=private_sandbag.config(event)[0]["activity_interaction_item"][slot-1]["output_ceiling"]
                         assert count<=cap
                 assert gift(a,54).status==pb.StatusCode_FAIL
-                status,items,_,_=purchase(pid)
-                assert status==pb.StatusCode_OK and items.items
-                with game.lock,db.conn:
-                    gifted=balance(pid,110)
-                    # Old builds saved a purchase receipt before the optional mode marker existed.
-                    db.conn.execute("DELETE FROM private_activity_gift_modes WHERE player=?",(pid,))
+                from private_shop import award
+                old_key = uuid4().hex
+                with game.lock, db.conn:
+                    # Preexisting builds delivered all tiers and stored the purchase receipt.
+                    old = pb.PaySendGoodsNotice(status=pb.StatusCode_OK, shop_id=10000)
+                    award(pid, {110:10, 10810:1, 180:3, 401:10, 109:1000, 107:3000, 492:1, 482:1},
+                          old, pb.PackNotice())
+                    db.conn.execute("INSERT INTO private_gift_claims VALUES(?,?,?,?,?)",
+                                    (pid, old_key, 10000, 1, old.SerializeToString()))
+                    gifted = balance(pid, 110)
+                    status, delivery, _, _ = buy(pid, 10000, 1, old_key)
+                    assert status == pb.StatusCode_OK and delivery == old
+                assert purchase(pid)[0] == pb.StatusCode_ActivityGift_HasBuy
                 assert gift(a,55).status==pb.StatusCode_ActivityGift_Rewarded
-                configure(root,{"events":[{"id":3001,"enabled":True,"opens_at":None,"closes_at":None,"staged_gifts":True}]})
+                with game.lock, db.conn:
+                    db.conn.execute("INSERT INTO private_activity_gift_modes VALUES(?,?,0)", (pid, 3001))
+                assert purchase(pid)[0] == pb.StatusCode_ActivityGift_HasBuy
                 assert gift(a,56).status==pb.StatusCode_ActivityGift_Rewarded
                 with game.lock: assert balance(pid,110)==gifted
                 status,items,_,_=purchase(other)
@@ -110,7 +118,7 @@ def run(root,resources):
                 assert hit(a,63)[0].status==pb.StatusCode_Activity_Close
         finally:
             game.stop()
-    print("PASS national sandbag actor, persisted personal boxes, UTC+8 reset, actual realm milestones, multi-part rollback, retries, original gift receipts and optional staged login gifts.")
+    print("PASS national sandbag actor, persisted personal boxes, UTC+8 reset, actual realm milestones, multi-part rollback, retries, original gift receipts and staged login gifts.")
 
 
 if __name__=="__main__":

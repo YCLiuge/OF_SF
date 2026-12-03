@@ -2,6 +2,7 @@
 import argparse
 from collections import Counter
 from pathlib import Path
+from random import Random
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -13,6 +14,7 @@ from realm_gacha import available, configure, defaults, validate
 from private_gacha import outcome
 from utils import db
 from utils.pb_create import make_item
+from utils.res_loader import res
 
 
 def call(sock, name, packet_id, **fields):
@@ -46,9 +48,20 @@ def run(root, resources):
             item, _ = outcome(settings["pools"][0], 0, 400, lambda size: next(values))
             results[item] += 1
         assert sorted(results.values()) == [80, 100, 600, 9220]
-        sock, _, pid = login(service.port, identity.issue_ticket(*profile), resource_version="2026-11-25-19-54-41")
+        with patch("private_weapon_stats.random", Random(0)):
+            sock, _, pid = login(service.port, identity.issue_ticket(*profile), resource_version="2026-11-25-19-54-41")
         with sock:
-            join(sock)
+            main, _ = join(sock)
+
+            def assert_starter_weapon(character, packet_id):
+                instance_id = character.equipment_presets[0].weapon
+                weapons = call(sock, "GetWeapon", packet_id).weapons
+                equipped = next(weapon for weapon in weapons if weapon.instance_id == instance_id)
+                expected = res.index("Character", "character")[character.character_id]["default_weapon_i_d"]
+                assert (equipped.weapon_id, equipped.wearer_id) == (expected, character.character_id)
+                assert (equipped.level, equipped.property_index) == (1, 1), equipped
+
+            assert_starter_weapon(main.characters[0], 400)
             assert [r.gacha_id for r in call(sock, "GachaList", 4).gachas] == [p["id"] for p in settings["pools"]] + [9000,9001]
             def balance(item):
                 raw = db.get_item_detail(pid, item)
@@ -70,9 +83,11 @@ def run(root, resources):
             assert call(sock, "ChooseGacha", 70, gacha_id=9000, choose_gacha_pool=3001).status == pb.StatusCode_BAD_REQ
             assert call(sock, "ChooseGacha", 71, gacha_id=9000, choose_gacha_pool=3000).status == pb.StatusCode_OK
             shard_before = balance(34104)
-            ten = call(sock, "Gacha", 8, gacha_id=3000)
+            with patch("private_weapon_stats.random", Random(0)):
+                ten = call(sock, "Gacha", 8, gacha_id=3000)
             assert ten.status == pb.StatusCode_OK and len(ten.items) == 10 and ten.info.gacha_times == 10
             assert all(i.main_item.character.character_id == 401004 for i in ten.items)
+            assert_starter_weapon(ten.items[0].main_item.character, 800)
             assert ten.items[0].main_item.is_new and all(i.transformed_item[0].item_id == 34104 for i in ten.items[1:])
             assert all(i.extra_quality and i.main_item.item_tag == pb.EBagItemTag_Card for i in ten.items)
             assert all([x.item_id for x in i.transformed_item] == [34104] and all(x.item_id!=34104 for x in i.extras) for i in ten.items[1:])

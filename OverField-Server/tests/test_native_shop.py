@@ -100,6 +100,73 @@ def run(root,resources):
                 assert inventory(owner, 111) == 24 and inventory(owner, 6025030) == 0xffffffff
                 assert next(x for x in call(a,"ShopInfo",shop_id=600).grids if x.grid_id==33).buy_times == 2
                 fixture_coins(owner, 6025030, 0)
+                # Native blind boxes grant one candidate per box. Whole boxes
+                # grant every advertised piece, and an invalid choice is free.
+                stamp[0] = datetime(2026, 1, 4, 12, tzinfo=stamp[0].tzinfo)
+                fixture_coins(owner, 102, 400)
+                sold = purchase(a, 108, 500, 18, 2, 6020980)
+                assert sold.status == pb.StatusCode_OK, sold
+                assert deltas(sold) == {6020980: 2} and inventory(owner, 102) == 0
+                assert open_box(a, 109, 6020980, 1, choice=5043607).status == pb.StatusCode_BAD_REQ
+                assert inventory(owner, 6020980) == 2
+                def choose_id(item):
+                    return lambda rows: next(row for row in rows if row["item_i_d"] == item)
+                with patch("private_gift_contents.random.choice", side_effect=choose_id(5043608)) as furniture:
+                    blind = open_box(a, 110, 6020980, 2)
+                    assert blind.status == pb.StatusCode_OK and deltas(blind) == {5043608: 2}
+                    assert furniture.call_count == 2
+                fixture_coins(owner, 6020990, 1)
+                fixed = open_box(a, 111, 6020990, 1)
+                assert fixed.status == pb.StatusCode_OK
+                assert deltas(fixed) == dict.fromkeys(range(5043607, 5043611), 1)
+                fixture_coins(owner, 6000080, 2)
+                with patch("private_gift_contents.random.randint", side_effect=(20, 30)) as candy:
+                    opened = open_box(a, 112, 6000080, 2)
+                    assert opened.status == pb.StatusCode_OK and deltas(opened) == {6007: 50}
+                    assert candy.call_count == 2
+                fixture_coins(owner, 6010010, 1)
+                bundle = open_box(a, 113, 6010010, 1)
+                assert bundle.status == pb.StatusCode_OK and deltas(bundle)[191] == 30
+                fixture_coins(owner, 6100030, 1)
+                assert open_box(a, 114, 6100030, 1, choice=101).status == pb.StatusCode_BAD_REQ
+                picked = open_box(a, 115, 6100030, 1, choice=102)
+                assert picked.status == pb.StatusCode_OK and deltas(picked) == {102: 100}
+                from utils import db
+                with game.lock, db.conn:
+                    db.conn.execute("DELETE FROM characters WHERE player_id=? AND character_id=?", (owner, 401001))
+                fixture_coins(owner, 6000090, 2)
+                with patch("private_gift_contents.random.choice", side_effect=choose_id(401001)):
+                    first = open_box(a, 116, 6000090, 1)
+                    second = open_box(a, 117, 6000090, 1)
+                assert first.status == second.status == pb.StatusCode_OK
+                assert first.items[0].main_item.is_new
+                assert first.items[0].main_item.character.character_id == 401001
+                assert not second.items[0].main_item.is_new
+                assert [(i.item_id, i.base_item.num) for i in second.items[0].transformed_item] == [(34101, 3)]
+                assert inventory(owner, 34101) == 3
+                assert open_box(a, 117, 6000090, 1) == second and inventory(owner, 34101) == 3
+                fixture_coins(owner, 34101, 0xffffffff)
+                fixture_coins(owner, 6000090, 1)
+                with patch("private_gift_contents.random.choice", side_effect=choose_id(401001)):
+                    overflow = open_box(a, 120, 6000090, 1)
+                assert overflow.status == pb.StatusCode_CFG_NOT_FOUND and not overflow.items
+                assert inventory(owner, 6000090) == 1 and inventory(owner, 34101) == 0xffffffff
+                with game.lock:
+                    weapon = first.items[0].main_item.character.equipment_presets[0].weapon
+                    starter = pb.ItemDetail.FromString(db.get_item_detail(owner, instance_id=weapon))
+                assert starter.main_item.weapon.level == 1
+                fixture_coins(owner, 6020330, 2)
+                with patch("private_gift_contents.random.choice", side_effect=lambda rows: rows[-1]) as star_box:
+                    stars = open_box(a, 118, 6020330, 2)
+                    assert stars.status == pb.StatusCode_OK and deltas(stars) == {102: 76}
+                    assert star_box.call_count == 2 and len(star_box.call_args.args[0]) == 8
+                fixture_coins(owner, 6025000, 1)
+                with patch("private_poster_gifts.choice", return_value=11170):
+                    wrapper = open_box(a, 119, 6025000, 1)
+                assert wrapper.status == pb.StatusCode_OK
+                assert [row.main_item.poster.poster_id for row in wrapper.items] == [11170]
+                stamp[0] = datetime(2026, 11, 24, 13, tzinfo=stamp[0].tzinfo)
+                fixture_coins(owner, 102, 200)
                 # Fresh roles already own the basic rod. The same grid still sells
                 # a real weapon instance to older inventories missing this tool.
                 assert purchase(a,700,15000,1,1).status==pb.StatusCode_SHOP_ITEM_ALREADY_IN_BAG

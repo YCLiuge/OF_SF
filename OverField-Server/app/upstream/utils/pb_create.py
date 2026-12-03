@@ -3,7 +3,6 @@ from proto.net_pb2 import (
     Vector3,
     Character,
     SceneTeam,
-    EPropertyType,
     SceneCharacterOutfitPreset,
     ItemDetail,
     EBagItemTag,
@@ -212,12 +211,6 @@ def make_SceneCharacterOutfitPreset(player_id, character, sc=None):
     return sc
 
 
-def _property_group(groups, level):
-    if level is None:
-        return random.randint(1, len(groups))
-    return next(i for i, row in enumerate(groups, 1) if row["min_level"] <= level <= row["max_level"])
-
-
 def make_item(item_id, num=1, player_id=0, item_detail=None, is_all=False, *, equipment_level=None,
               connection=None, minimum_instance_id=1) -> list:
     r = []
@@ -250,94 +243,23 @@ def make_item(item_id, num=1, player_id=0, item_detail=None, is_all=False, *, eq
                             continue
                         return item_detail
                 case EBagItemTag.EBagItemTag_Armor:  # 防具 tag:3
-                    for armor_i in res["Armor"]["armor"]["datas"]:
-                        if armor_i["i_d"] == i["i_d"]:
-                            tmp = item_detail.main_item
-                            tmp.item_id = armor_i["i_d"]
-                            tmp.item_tag = EBagItemTag.EBagItemTag_Armor
-                            # tmp.is_new = False
-                            armor = tmp.armor
-                            armor.armor_id = armor_i["i_d"]
-                            armor.instance_id = db.get_instance_id(player_id, minimum=minimum_instance_id, connection=connection)
-                            for prop in res["Armor"]["armor_property"]["datas"]:
-                                if armor_i["armor_property_i_d"] == prop["i_d"]:
-                                    armor.property_index = _property_group(prop["armor_property_group_info"], equipment_level)
-                                    group_s = prop["armor_property_group_info"][
-                                        armor.property_index - 1
-                                    ]
-                                    prop_group = {
-                                        EPropertyType.EPropertyType_ExtHp: [
-                                            "min_ext_hp",
-                                            "max_ext_hp",
-                                        ],
-                                        EPropertyType.EPropertyType_MaxHPPercent: [
-                                            "min_hp_percent",
-                                            "max_hp_percent",
-                                        ],
-                                        EPropertyType.EPropertyType_ExtAttack: [
-                                            "min_ext_attack",
-                                            "max_ext_attack",
-                                        ],
-                                        EPropertyType.EPropertyType_AttackPercent: [
-                                            "min_attack_percent",
-                                            "max_attack_percent",
-                                        ],
-                                        EPropertyType.EPropertyType_ExtDefense: [
-                                            "min_ext_defense",
-                                            "max_ext_defense",
-                                        ],
-                                        EPropertyType.EPropertyType_DefensePercent: [
-                                            "min_defense_percent",
-                                            "max_defense_percent",
-                                        ],
-                                        EPropertyType.EPropertyType_CriticalRatio: [
-                                            "min_critical_ratio",
-                                            "max_critical_ratio",
-                                        ],
-                                        EPropertyType.EPropertyType_CriticalDamagePercent: [
-                                            "min_critical_damage_percent",
-                                            "max_critical_damage_percent",
-                                        ],
-                                        EPropertyType.EPropertyType_RecoverPercent: [
-                                            "min_recover_percent",
-                                            "max_recover_percent",
-                                        ],
-                                    }
-                                    armor.main_property_type = random.choice(
-                                        list(prop_group.keys())
-                                    )
-                                    val = random.uniform(
-                                        group_s[
-                                            prop_group[armor.main_property_type][0]
-                                        ],
-                                        group_s[
-                                            prop_group[armor.main_property_type][1]
-                                        ],
-                                    )
-                                    armor.main_property_val = (
-                                        int(val)
-                                        if armor.main_property_type
-                                        in [
-                                            EPropertyType.EPropertyType_ExtHp,
-                                            EPropertyType.EPropertyType_ExtAttack,
-                                            EPropertyType.EPropertyType_ExtDefense,
-                                        ]
-                                        else int(val * 100)
-                                    )
-                                    armor.wearer_id = 0
-                                    armor.level = equipment_level if equipment_level is not None else random.randint(
-                                        group_s["min_level"], group_s["max_level"]
-                                    )
-                                    # armor.strength_level = 5
-                                    # armor.strength_exp = 0
-                                    # armor.property_index = 0
-                                    # armor.is_lock = False
-                                    break
-                            if is_all:
-                                r.append(item_detail)
-                                item_detail = ItemDetail()
-                                break
-                            return item_detail
+                    armor_i = res.index("Armor", "armor").get(i["i_d"])
+                    if armor_i is None:
+                        continue
+                    tmp = item_detail.main_item
+                    tmp.item_id = armor_i["i_d"]
+                    tmp.item_tag = EBagItemTag.EBagItemTag_Armor
+                    armor = tmp.armor
+                    armor.armor_id = armor_i["i_d"]
+                    armor.instance_id = db.get_instance_id(player_id, minimum=minimum_instance_id, connection=connection)
+                    armor.wearer_id = 0
+                    from private_armor_stats import roll as roll_armor
+                    roll_armor(armor, armor_i, equipment_level)
+                    if is_all:
+                        r.append(item_detail)
+                        item_detail = ItemDetail()
+                        continue
+                    return item_detail
 
                 case EBagItemTag.EBagItemTag_Poster:  # 映像 tag:5
                     tmp = item_detail.main_item
@@ -517,72 +439,10 @@ def make_treasure_box_item(
             item_detail = make_item(random.choice(weapons)["item_i_d"], player_id=player_id)
             item_detail.pack_type = ItemDetail.PackType.PackType_TempStorageArea
             items.append(item_detail)
-    while armor_num > 0 and armors:
-        armor_i = random.choice(armors)
-        item_detail = ItemDetail()
-        tmp = item_detail.main_item
-        tmp.item_id = armor_i["i_d"]
-        tmp.item_tag = EBagItemTag.EBagItemTag_Armor
-        # tmp.is_new = False
-        armor = tmp.armor
-        armor.armor_id = armor_i["i_d"]
-        armor.instance_id = db.get_instance_id(player_id)
-        for prop in res["Armor"]["armor_property"]["datas"]:
-            if armor_i["armor_property_i_d"] == prop["i_d"]:
-                armor.property_index = random.randint(
-                    1, len(prop["armor_property_group_info"])
-                )
-                group_s = prop["armor_property_group_info"][armor.property_index - 1]
-                prop_group = {
-                    EPropertyType.EPropertyType_ExtHp: ["min_ext_hp", "max_ext_hp"],
-                    EPropertyType.EPropertyType_MaxHPPercent: [
-                        "min_hp_percent",
-                        "max_hp_percent",
-                    ],
-                    EPropertyType.EPropertyType_ExtAttack: [
-                        "min_ext_attack",
-                        "max_ext_attack",
-                    ],
-                    EPropertyType.EPropertyType_AttackPercent: [
-                        "min_attack_percent",
-                        "max_attack_percent",
-                    ],
-                    EPropertyType.EPropertyType_ExtDefense: [
-                        "min_ext_defense",
-                        "max_ext_defense",
-                    ],
-                    EPropertyType.EPropertyType_DefensePercent: [
-                        "min_defense_percent",
-                        "max_defense_percent",
-                    ],
-                    EPropertyType.EPropertyType_CriticalRatio: [
-                        "min_critical_ratio",
-                        "max_critical_ratio",
-                    ],
-                    EPropertyType.EPropertyType_CriticalDamagePercent: [
-                        "min_critical_damage_percent",
-                        "max_critical_damage_percent",
-                    ],
-                    EPropertyType.EPropertyType_RecoverPercent: [
-                        "min_recover_percent",
-                        "max_recover_percent",
-                    ],
-                }
-                armor.main_property_type = random.choice(list(prop_group.keys()))
-                armor.main_property_val = 0
-                random.uniform(
-                    group_s[prop_group[armor.main_property_type][0]],
-                    group_s[prop_group[armor.main_property_type][1]],
-                )
-                armor.wearer_id = 0
-                armor.level = random.randint(group_s["min_level"], group_s["max_level"])
-                # armor.strength_level = 5
-                # armor.strength_exp = 0
-                # armor.property_index = 0
-                # armor.is_lock = False
-                items.append(item_detail)
-                armor_num -= 1
-                break
+    if armors:
+        for _ in range(armor_num):
+            item_detail = make_item(random.choice(armors)["i_d"], player_id=player_id)
+            items.append(item_detail)
     return items
 
 

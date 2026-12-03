@@ -55,6 +55,43 @@ def run(root, resources):
                 assert make_item(1006006, 1, pid).main_item.weapon.durability == 1500
                 db.set_item_detail(pid, retail.SerializeToString(), instance_id=released.instance_id)
 
+                starter = make_item(1101100, 1, pid, equipment_level=99).main_item.weapon
+                assert starter.level == starter.property_index == 1
+                generated = make_item(2115002, 1, pid, equipment_level=97).main_item.armor
+                assert (generated.level, generated.property_index) == (97, 10)
+                assert 0 <= generated.main_property_val <= 100
+                allowed = {0, 1, 2, 3, 5, 6, 7, 8, 34}
+                assert len(generated.random_property) == 3
+                assert all(a.property_type in allowed and 0 <= a.value <= 100 for a in generated.random_property)
+
+                native = make_item(2115002, 1, pid, equipment_level=97)
+                native_armor = native.main_item.armor
+                native_armor.main_property_type = pb.EPropertyType_ExtHp
+                native_armor.main_property_val = 91
+                del native_armor.random_property[:]
+                for name, rank in ((pb.EPropertyType_DefensePercent, 10),
+                                   (pb.EPropertyType_CriticalDamagePercent, 26),
+                                   (pb.EPropertyType_MaxHPPercent, 76)):
+                    native_armor.random_property.add(property_type=name, value=rank)
+                native_armor.strength_level = 2
+                db.set_item_detail(pid, native.SerializeToString(), instance_id=native_armor.instance_id)
+
+                old_armor_item = make_item(2115002, 1, pid, equipment_level=97)
+                old_armor = old_armor_item.main_item.armor
+                old_armor.main_property_type = pb.EPropertyType_ExtHp
+                old_armor.main_property_val = 2400  # Authored level 90–99 bounds: 2358–2443 HP.
+                old_armor.property_index = 1       # Numerically valid but for a different level band.
+                old_armor.strength_level = 2
+                old_armor.is_lock = True
+                del old_armor.random_property[:]
+                assert property_group("armor", old_armor)["strengthen_i_d"] == 1090
+                db.set_item_detail(pid, old_armor_item.SerializeToString(), instance_id=old_armor.instance_id)
+                db.conn.execute("INSERT INTO private_temp_pack VALUES(?,2,?)", (pid, old_armor_item.SerializeToString()))
+                db.conn.execute("INSERT INTO realm_ground_items VALUES(?,1,1,897,?)",
+                                (pid, pb.DropItem(index=897, items=[old_armor_item]).SerializeToString()))
+                db.conn.execute("INSERT INTO private_boxes(player_id,zone,dynamic,idx,template,data) VALUES(?,1,1,897,1,?)",
+                                (pid, pb.TreasureBoxData(index=897, rewards=[old_armor_item]).SerializeToString()))
+
                 # Emulate an upgraded save whose original server wrote its three base values directly.
                 old = make_item(1302503, 1, pid, equipment_level=100)
                 legacy = old.main_item.weapon
@@ -139,17 +176,33 @@ def run(root, resources):
             assert item.main_item.weapon == fixed
         assert db.conn.execute("SELECT data FROM private_boxes WHERE player_id=? AND idx=898", (pid,)).fetchone() == (None,)
         assert load(pid, released.instance_id, "weapon").main_item.weapon == released
+        corrected = load(pid, old_armor.instance_id, "armor").main_item.armor
+        assert (corrected.main_property_val, corrected.level, corrected.property_index) == (49, 97, 10)
+        assert corrected.strength_level == 2 and corrected.is_lock and len(corrected.random_property) == 3
+        assert load(pid, native_armor.instance_id, "armor").main_item.armor == native_armor
+        armor_copies = (
+            ("SELECT detail FROM private_temp_pack WHERE player_id=? AND slot=2", pb.ItemDetail, None),
+            ("SELECT items FROM realm_ground_items WHERE player=? AND idx=897", pb.DropItem, "items"),
+            ("SELECT data FROM private_boxes WHERE player_id=? AND idx=897", pb.TreasureBoxData, "rewards"),
+        )
+        for sql, message, field in armor_copies:
+            record = message.FromString(db.conn.execute(sql, (pid,)).fetchone()[0])
+            item = getattr(record, field)[0] if field else record
+            assert item.main_item.armor == corrected
         sock, _, _ = login(host.port, identity.issue_ticket(*one))
         with sock:
             join(sock)
             received = call(sock,"GetWeapon",41).weapons
             assert next(item for item in received if item.instance_id == fixed.instance_id) == fixed
+            armors = call(sock, "GetArmor", 42).armors
+            assert next(item for item in armors if item.instance_id == corrected.instance_id) == corrected
         from private_weapon_stats import migrate
         migrate(db.conn)
         assert load(pid, fixed.instance_id, "weapon").main_item.weapon == fixed
+        assert load(pid, corrected.instance_id, "armor").main_item.armor == corrected
     finally:
         host.stop()
-    print("PASS native weapon ranges and affixes, repeatable migration of stored gear, strengthening, inscriptions, disassembly and player isolation.")
+    print("PASS native weapon and armor ranks, affixes, idempotent legacy gear migration, strengthening, inscriptions, disassembly and player isolation.")
 
 
 if __name__ == "__main__":

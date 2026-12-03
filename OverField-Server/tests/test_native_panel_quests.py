@@ -17,7 +17,7 @@ from test_native_events import rpc, toggled
 from test_native_gacha import call
 from test_native_ground_loot import encounter, kill, travel
 from utils import db
-from utils.pb_create import make_Quest
+from utils.pb_create import make_Quest, make_item
 
 
 def run(root, resources):
@@ -58,6 +58,25 @@ def run(root, resources):
             q.conditions[0].progress = progress
             db.set_quest(pid, key, q.SerializeToString())
 
+    def claim_inscription(sock, pid, existing=None):
+        state(pid, 401109, pb.QuestStatus_Completed, 1)
+        move(sock, 141, -464, 4044)
+        outcome, notices = rpc(sock, "ClaimQuestReward", 230, quest_id=401109,
+                               quest_type=pb.EQuestType_DelegateQuest,
+                               notices={MsgId.PackNotice: pb.PackNotice})
+        assert outcome.status == pb.StatusCode_OK and outcome.quest.status == pb.QuestStatus_Finish
+        assert len(outcome.items) == 1
+        awarded = outcome.items[0].main_item.inscription
+        assert awarded.inscription_id == 20201
+        updated = [i.main_item.inscription for packet in notices for i in packet.items
+                   if i.main_item.item_id == 20201]
+        if existing:
+            assert awarded == existing and not updated
+        else:
+            assert awarded.level == 1 and not awarded.weapon_instance_id and updated == [awarded]
+        assert claim(sock, 401109, packet=231).status == pb.StatusCode_REPEAT_GET_REWARD
+        assert pb.ItemDetail.FromString(db.get_item_detail(pid, 20201)).main_item.inscription == awarded
+
     with patch("private_shop.now", side_effect=lambda: clock[0]):
         game.start()
         try:
@@ -84,6 +103,8 @@ def run(root, resources):
                     received = accept(a,key)
                     assert received.status == pb.StatusCode_OK and received.quest.quest_id == key
                     assert received.quest.status == pb.QuestStatus_InProgress and received.quest.conditions
+                assert not db.get_item_detail(pid, 20201)
+                claim_inscription(a, pid)
             b, peer, quests, _ = connect(1)
             with b:
                 assert peer != pid and not any(q.quest_id in entries for q in quests)
@@ -96,6 +117,17 @@ def run(root, resources):
                 assert accept(b,401001).quest.conditions[0].progress == 0
                 assert accept(b,401002).status == pb.StatusCode_BAD_REQ
                 assert claim(b).status == pb.StatusCode_Quest_Not_Finish
+                with game.lock, db.conn:
+                    character = pb.Character.FromString(db.get_characters(peer, 101001)[0])
+                    key = character.equipment_presets[0].weapon
+                    weapon = pb.ItemDetail.FromString(db.get_item_detail(peer, instance_id=key))
+                    weapon.main_item.weapon.inscription1 = 20201
+                    db.set_item_detail(peer, weapon.SerializeToString(), instance_id=key)
+                    prior = make_item(20201, 1, peer)
+                    prior.main_item.inscription.level = 5
+                    prior.main_item.inscription.weapon_instance_id = key
+                    db.set_item_detail(peer, prior.SerializeToString(), 20201)
+                claim_inscription(b, peer, prior.main_item.inscription)
             state(pid,401103,pb.QuestStatus_Finish,1)
             with game.lock, db.conn:
                 old = saved(pid,401103)
@@ -163,7 +195,7 @@ def run(root, resources):
                 assert saved(peer,401001).conditions[0].progress == 0 and saved(peer,401002) is None
         finally:
             game.stop()
-    print("PASS NPC commission eligibility, confirmed monster progress, legacy and current reward settlement, duplicate requests, events and restart.")
+    print("PASS NPC commission eligibility, confirmed monster progress, legacy and current rewards, inscription ownership, duplicate requests, events and restart.")
 
 
 if __name__ == "__main__":

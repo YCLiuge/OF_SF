@@ -11,6 +11,7 @@ from local_game_wire import encode, receive
 from local_identity import LocalIdentity
 import private_gifts
 from private_shop import CN, balance
+from realm_events import configure
 from test_game_realm import login
 from test_native_battle_pass import PASS, TEMPLATE
 from utils import db
@@ -93,7 +94,8 @@ def run(state, resources):
                 again, _ = request(sock, "GetActivityBattlePassLevelReward", activity_battle_pass_id=TEMPLATE,
                                    is_get_free_reward=True)
                 assert again.status == pb.StatusCode_OK and not again.rewards
-                clock[0] = datetime(2027, 1, 1, tzinfo=CN)
+                configure(state, {"mode":"calendar", "events":[
+                    {"id":PASS, "enabled":False, "opens_at":None, "closes_at":None}]})
                 assert request(sock, "ItemUse", item_id=128, num=1)[0].status == pb.StatusCode_Activity_Close
                 with game.lock:
                     assert amount(player, 128) == 9

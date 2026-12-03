@@ -129,13 +129,18 @@ def run(root, resources):
                 assert reply.status!=pb.StatusCode_OK and not reply.order_id
             with game.lock,db.conn:
                 catalog=private_gifts.catalog()
-                assert len(catalog)>=100 and all(row["title"] and row["section"] for row in catalog)
-                bad=[]
+                assert len(catalog) >= 99 and all(row["title"] and row["section"] for row in catalog)
+                seen_pools = set()
                 for entry in catalog:
-                    status,delivery,_,_=private_gifts.claim(player,entry["shop"],entry["grid"],uuid4().hex)
-                    if status!=pb.StatusCode_OK or not delivery.items:
-                        bad.append((entry["shop"],entry["grid"],status))
-                assert not bad,bad
+                    status, delivery, _, _ = private_gifts.claim(player, entry["shop"], entry["grid"], uuid4().hex)
+                    offer = (entry["shop"], entry["grid"])
+                    if entry["shop"] == 400 and entry["pool"] in seen_pools:
+                        assert status in (pb.StatusCode_OK, pb.StatusCode_SHOP_GRID_BUY_NUM_LIMIT), offer
+                    elif 10000 <= entry["shop"] <= 10005:
+                        assert status == pb.StatusCode_OK and not delivery.items, offer
+                    else:
+                        assert status == pb.StatusCode_OK and delivery.items, (offer, pb.StatusCode.Name(status))
+                    seen_pools.add(entry["pool"])
                 receipt=uuid4().hex
                 assert private_gifts.claim(player,100,2,receipt)[0]==pb.StatusCode_OK
                 consistent=coins(player)

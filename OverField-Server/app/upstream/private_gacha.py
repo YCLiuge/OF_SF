@@ -238,17 +238,17 @@ def known_poster(pid, template):
     return False
 
 
-def award(pid, item_id, delta, notice, *, balances=None, recruit=False):
+def award(pid, item_id, delta, notice, *, balances=None, recruit=False, character_gift=False):
     # Activity rewards also use this routine outside recruitment.
     if balances is None:
         balances = gameplay.StackChanges(pid)
-        apply_award(pid, item_id, delta, notice, balances, recruit)
+        apply_award(pid, item_id, delta, notice, balances, recruit, character_gift)
         balances.flush(notice)
     else:
-        apply_award(pid, item_id, delta, notice, balances, recruit)
+        apply_award(pid, item_id, delta, notice, balances, recruit, character_gift)
 
 
-def apply_award(pid, item_id, delta, notice, balances, recruit):
+def apply_award(pid, item_id, delta, notice, balances, recruit, character_gift):
     row = res.index("Item", "item")[item_id]
     item = make_item(item_id, 1, pid)
     delta.CopyFrom(item)
@@ -271,6 +271,9 @@ def apply_award(pid, item_id, delta, notice, balances, recruit):
     owned = db.get_characters(pid, item_id)
     if owned:
         delta.main_item.character.ParseFromString(owned[0])
+        if character_gift:
+            extra(balances, config["repeat_item_i_d"], 3 if quality in (3, 4) else 1, delta, converted=True)
+            return
         max_star = delta.main_item.character.star >= 5
         if not max_star:
             extra(balances, config["repeat_item_i_d"], 3 if quality in (3, 4) else 1, delta, converted=True)

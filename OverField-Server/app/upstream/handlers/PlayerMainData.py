@@ -79,10 +79,10 @@ class Handler(PacketHandler):
         logger.info(f"Player login: {session.player_name}({session.player_id})")
         from private_character_training import import_skills
         from private_field_gathering import upgrade_tools
-        import_skills(player_id)
         from private_consumables import login as load_consumables
         load_consumables(session, rsp)
         characters = [Character.FromString(blob) for blob in db.get_characters(player_id)]
+        import_skills(player_id, characters)
         from private_character_appearance import repair_badges
         repair_badges(player_id,characters)
         upgrade_tools(player_id, characters)
