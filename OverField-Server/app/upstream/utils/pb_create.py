@@ -841,14 +841,25 @@ def make_QuestNotice(session, conds, qn=None):
         return notice
 
 
+_scene_entry_index = None
+
+
 def make_Achieve(session, scene):
     """Only an actual scene entry can satisfy a type-39 story condition."""
     if Config.SKIP_QUESTS:
         return
     from private_story_entry import CONDITIONS as entry_conditions
-    goals = [key for key, row in res.index("Achieve","achieve").items()
-             if row.get("new_achieve_condition") == 39 and row.get("param") == [scene]
-             and key not in entry_conditions]
-    notice = make_QuestNotice(session, goals)
+    global _scene_entry_index
+    achieves = res.index("Achieve", "achieve")
+    cached = _scene_entry_index
+    if cached is None or cached[0] is not achieves or cached[1] is not entry_conditions:
+        by_scene = {}
+        for key, row in achieves.items():
+            params = row.get("param")
+            if (row.get("new_achieve_condition") == 39 and key not in entry_conditions
+                    and isinstance(params, list) and len(params) == 1 and isinstance(params[0], int)):
+                by_scene.setdefault(params[0], []).append(key)
+        cached = _scene_entry_index = (achieves, entry_conditions, by_scene)
+    notice = make_QuestNotice(session, cached[2].get(scene, ()))
     if notice:
         session.send(MsgId.QuestNotice, notice, 0)

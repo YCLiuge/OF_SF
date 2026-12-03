@@ -18,7 +18,7 @@ from proto.net_pb2 import (
 )
 import utils.db as db
 from utils.res_loader import res
-from private_warehouse import inventory_notices
+from private_warehouse import inventory_notices, send_snapshot
 from utils.pb_create import make_SceneDataNotice, make_ScenePlayer
 # Local-host branch: no cross-server forwarding.
 import server.notice_sync as notice_sync
@@ -158,8 +158,7 @@ class Handler(PacketHandler):
         # This also leaves the final inventory packets safe to replay after reconnection.
         from private_inventory import restore_pack
         restore_pack(session)
-        for packet in inventory_notices(player_id, occupied=reserved):
-            session.send(MsgId.PackNotice, packet, 0, inventory_snapshot=True)
+        send_snapshot(session, inventory_notices(player_id, occupied=reserved), initial=True)
         set_after_commit(session, "warehouse_sync_phase", "awaiting_collection")
 
         from private_activity_rewards import login as activity_sign_in

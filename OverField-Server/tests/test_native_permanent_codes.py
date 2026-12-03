@@ -8,6 +8,7 @@ from local_game_wire import encode
 from local_identity import LocalIdentity
 from private_arcade_wallet import wallet
 from private_gameplay_transaction import Rejected
+from private_story_catalog import catalog
 from private_wishes import send_mail
 from test_game_realm import join_after_intro, login, temporary_realm
 from test_native_events import rpc
@@ -16,6 +17,7 @@ from utils import db
 
 
 ITEMS, SAVE = "OFALLITEMS", "OFFULLSAVE"
+STORIES = (1000001, 1000002, 1000601, 1000701)
 NOTICES = {getattr(MsgId, name):getattr(pb, name) for name in
            ("PackNotice", "ReceiveMailNotice", "QuestNotice", "AchieveNotice")}
 
@@ -84,8 +86,11 @@ def check_claim(sock, player, code, packet):
         assert any(i.WhichOneof("item") == "weapon" and i.weapon.instance_id for i in changes)
         assert wallet(player, 101) == before_balance+1
     else:
-        assert any(isinstance(f, pb.QuestNotice) and f.quests for f in frames)
+        changed = {q.quest_id for f in frames if isinstance(f, pb.QuestNotice) for q in f.quests}
+        main_steps = {key for _, _, steps in catalog().values() for key in steps}
+        assert changed and changed.isdisjoint(main_steps), "main steps arrived without their chapter receipts"
         assert any(isinstance(f, pb.AchieveNotice) for f in frames)
+        assert "卡顿" in confirmations[0].content
     assert redeem(sock, code, packet) == (success, [])
     assert redeem(sock, code, packet+1)[0].status == pb.StatusCode_REDEMPTION_CODE_USED
     assert mailbox(sock).keys() == before_mail.keys() | new_mail.keys()
@@ -98,8 +103,7 @@ def check_world(sock):
     point = record.data.char_recorder_data_lst.add(char_id=101001).pos
     point.x, point.y, point.z = -2538, 278, -2614
     sock.sendall(encode(MsgId.PlayerSceneRecordReq, record.SerializeToString(), 70))
-    for kind, key in ((pb.EQuestType_MainQuest, 1000002), (pb.EQuestType_DelegateQuest, 401001),
-                      (pb.EQuestType_ExtraQuest, 220012)):
+    for kind, key in ((pb.EQuestType_DelegateQuest, 401001), (pb.EQuestType_ExtraQuest, 220012)):
         result = call(sock, "ClaimQuestReward", 71, quest_type=kind, quest_id=key)
         assert result.status == pb.StatusCode_REPEAT_GET_REWARD and not result.items, (kind, key, result)
     assert 11001001 in call(sock, "GetCollectMoonInfo", 72, scene_id=1).collected_moon_ids
@@ -107,6 +111,30 @@ def check_world(sock):
     assert group.is_reward and 60010021 in group.current_group_achieve_info.rewarded_achieve_id_lst
     medals = call(sock, "GetCharacterAchievementList", 74, character_id=101001)
     assert medals.rewarded_id_lst and set(medals.rewarded_id_lst) == {r.achieve_id for r in medals.character_achievement_lst}
+
+
+def check_story_rewards(game, sock, player, *, stale_view):
+    with game.lock:
+        before = snapshot(player)
+    for offset, story in enumerate(STORIES):
+        _, _, steps = catalog()[story]
+        for packet in (91 + offset * 2, 92 + offset * 2):
+            result = call(sock, "ClaimQuestReward", packet, quest_type=pb.EQuestType_MainQuest, quest_id=story)
+            assert not result.items, (story, result)
+            if stale_view:
+                assert result.status == pb.StatusCode_OK and result.quest.quest_id == steps[-1], result
+                assert result.quest.status == pb.QuestStatus_Finish
+            else:
+                assert result.status == pb.StatusCode_REPEAT_GET_REWARD, result
+    with game.lock:
+        assert snapshot(player) == before, "a repeated story claim changed durable state"
+
+
+def check_story_snapshot(main):
+    rewarded = {c.chapter_id: set(c.rewarded_story_ids) for c in main.quest_detail.chapters}
+    finished = {q.quest_id for q in main.quest_detail.quests if q.status == pb.QuestStatus_Finish}
+    for story, (chapter, _, steps) in catalog().items():
+        assert story in rewarded[chapter["i_d"]] and set(steps) <= finished, story
 
 
 def run(state, resources):
@@ -117,13 +145,13 @@ def run(state, resources):
     def connect(user):
         sock, _, player = login(game.port, identity.issue_ticket(*user))
         sock.settimeout(12)
-        join_after_intro(sock)
-        return sock, player
+        main, _ = join_after_intro(sock)
+        return sock, player, main
 
     game.start()
     try:
-        a, first = connect(users[0])
-        b, second = connect(users[1])
+        a, first, _ = connect(users[0])
+        b, second, _ = connect(users[1])
         with a, b:
             assert call(a, "InheritCodeUse", 25, code=SAVE).status == pb.StatusCode_REDEMPTION_CODE_NOT_EXIST
             check_rollback(game, a, first, ITEMS)
@@ -132,6 +160,9 @@ def run(state, resources):
             check_rollback(game, a, first, SAVE)
             first_save = check_claim(a, first, SAVE, 45)
             check_world(a)
+            check_story_rewards(game, a, first, stale_view=True)
+            assert call(b, "ClaimQuestReward", 96, quest_type=pb.EQuestType_MainQuest,
+                        quest_id=1000601).status == pb.StatusCode_BAD_REQ
             assert 11001001 not in call(b, "GetCollectMoonInfo", 72, scene_id=1).collected_moon_ids
             check_claim(b, second, SAVE, 50)
             assert receipts(second) == {SAVE}
@@ -140,19 +171,21 @@ def run(state, resources):
             assert game.slot_available.wait_for(lambda: not game.active, timeout=5)
         game.stop()
         game.start()
-        a, player = connect(users[0])
+        a, player, main = connect(users[0])
         with a:
+            check_story_snapshot(main)
             assert player == first and receipts(first) == receipts(second) == {ITEMS, SAVE}
             remaining = mailbox(a)
             assert all(remaining.get(k) == m for k, m in (first_items | first_save).items())
             for number, code in enumerate((ITEMS, SAVE), 61):
                 assert redeem(a, code, number)[0].status == pb.StatusCode_REDEMPTION_CODE_USED
             check_world(a)
+            check_story_rewards(game, a, first, stale_view=False)
         with game.slot_available:
             assert game.slot_available.wait_for(lambda: not game.active, timeout=5)
     finally:
         game.stop()
-    print("PASS both stock redemption requests, delivery and receipts, full rollback, player isolation and restart.")
+    print("PASS both stock redemption requests, delivery and receipts, full rollback, player isolation, chapter reward refresh and restart.")
 
 
 if __name__ == "__main__":

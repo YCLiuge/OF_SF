@@ -37,7 +37,7 @@ def permanent(session, code, pending):
         complete_profile(session, pending)
         complete_world(session, pending)
         title = "永久进度已解锁"
-        body = "永久任务、地图探索和成就已补全，对应奖励已标记为领取。重新登录即可刷新所有页面。"
+        body = "永久任务、地图探索和成就已补全，对应奖励已标为已领取。全解需同步大量存档数据，游戏可能短暂卡顿，请等待加载完成。重新登录可刷新剧情章节和其余页面。"
     from private_wishes import send_mail
     mid = send_mail(player, title, body, [], now(), None, sender="区服公告")
     mail = pb.MailBriefData.FromString(db.get_mail(player, mid))

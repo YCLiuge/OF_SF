@@ -85,6 +85,18 @@ def _stock_patch(installed,manifests,stock,private_copy,series=TAPTAP_RESOURCES)
     raise ValueError("The expected active resource patch is unavailable")
 
 
+def _directory_entries(path):
+    """Index the installed Windows directory, retaining its cached file metadata."""
+    try:
+        with os.scandir(path) as entries:
+            return {entry.name.lower(): entry for entry in entries}
+    except (FileNotFoundError, NotADirectoryError):
+        return {}
+    except PermissionError:
+        # A Windows ACL can allow a known file to be read without listing its directory.
+        return None
+
+
 class Assets:
     """Expose the original installed client files required by this specific active manifest."""
 
@@ -135,22 +147,43 @@ class Assets:
         entries = list(HASH.finditer(active))
         if len(entries) != series.patches[self.patch].bundle_count or len({e[1] for e in entries}) != len(entries):
             raise ValueError("Unexpected 1.1.12 manifest file table")
+        # On Windows, DirEntry.stat() reuses the metadata from directory
+        # enumeration for ordinary files. Most bundles are absent from CacheFiles.
+        # Avoid thousands of negative lookups while keeping normal stat probes on POSIX.
+        packaged_files = _directory_entries(streaming) if os.name == "nt" else None
+        cached_buckets = {}
+        cache_files = cache / "CacheFiles"
         for match in entries:
             name = match[1].decode("ascii")
             length, = struct.unpack("<Q", match[2])
-            patch = cache / "CacheFiles" / name[:2] / name / "__data"
-            packaged = streaming / (name + ".bundle")
-            candidates = [patch, packaged]
+            leaf = name + ".bundle"
+            bucket = name[:2]
+            patch = cache_files / bucket / name / "__data"
+            packaged = streaming / leaf
+            candidates = []
+            if packaged_files is None:
+                candidates.extend(((patch, None), (packaged, None)))
+            else:
+                if bucket not in cached_buckets:
+                    cached_buckets[bucket] = _directory_entries(cache_files / bucket)
+                cached_files = cached_buckets[bucket]
+                if cached_files is None or name in cached_files:
+                    candidates.append((patch, None))
+                entry = packaged_files.get(leaf)
+                if entry is not None:
+                    candidates.append((packaged, entry))
             if self.private_copy:
-                candidates.append(self.stock / (name + ".bundle"))
-            for path in candidates:
+                candidates.append((self.stock / leaf, None))
+            for path, entry in candidates:
                 try:
-                    info = path.stat()
+                    # Preserve Path.stat() for differently-cased names on Windows
+                    # directories configured for case-sensitive lookup.
+                    info = entry.stat() if entry is not None and entry.name == leaf else path.stat()
                     found = info.st_size == length and stat.S_ISREG(info.st_mode)
                 except (FileNotFoundError, NotADirectoryError):
                     found = False
                 if found:
-                    self._bundles[name + ".bundle"] = (path, length, name)
+                    self._bundles[leaf] = (path, length, name)
                     cached_count += int(path == patch)
                     break
             else:
@@ -390,12 +423,18 @@ class GameDispatch:
             if hasattr(self.maintenance, "plaza") and hasattr(self.assets, "select_plaza"):
                 import http.client, sqlite3
                 try:
+                    plan = None
                     if build == BUILD and hasattr(self.maintenance, "resource_release") and isinstance(assets, Assets):
-                        release = self.maintenance.resource_release()
+                        if hasattr(self.maintenance, "resource_settings"):
+                            release, plan = self.maintenance.resource_settings()
+                        else:
+                            release = self.maintenance.resource_release()
                         if release != "auto":
                             assets = self.resource_view(release)
                             resource_url += "/pinned/" + release
-                    version = build + "_" + assets.select_plaza(self.maintenance.plaza())
+                    if plan is None:
+                        plan = self.maintenance.plaza()
+                    version = build + "_" + assets.select_plaza(plan)
                 except (OSError, ValueError, sqlite3.Error, http.client.HTTPException):
                     return 503, {"status": False, "message": "Private resource plan unavailable"}
         if route == "/dispatch/region_info":

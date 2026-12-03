@@ -8,7 +8,7 @@ import tracemalloc
 from unittest.mock import patch
 
 from local_game_service import LocalGameService, MsgId, db, pb
-from local_game_wire import encode, receive
+from local_game_wire import MAX_BODY, encode, receive
 from local_identity import LocalIdentity
 import realm_uids
 from handlers import PlayerMainData
@@ -55,7 +55,7 @@ def game_inventory(sock):
     raise AssertionError("Missing scene after login inventory")
 
 
-def ready_inventory(sock, pid):
+def ready_inventory(sock, pid, *, max_items=128):
     sock.sendall(encode(MsgId.GetCollectItemIdsReq, b"", pid)
                  + encode(MsgId.PlayerPingReq, b"", pid + 1) + encode(MsgId.PlayerPingReq, b"", pid + 2))
     replied, unlocked, items = False, False, []
@@ -68,7 +68,7 @@ def ready_inventory(sock, pid):
             unlocked = 100000040 in pb.PlayerUnlockFunctionNotice.FromString(raw).unlock_functions
         elif replied and head.msg_id == MsgId.PackNotice:
             group = pb.PackNotice.FromString(raw)
-            assert 0 < len(group.items) <= 128
+            assert group.items and (max_items is None or len(group.items) <= max_items)
             items.extend(item.SerializeToString() for item in group.items)
         elif head.msg_id == MsgId.PlayerPingRsp and head.packet_id == pid + 2:
             assert replied
@@ -109,6 +109,42 @@ def add_instances(player):
     raw = treasure.SerializeToString()
     db.conn.execute("INSERT INTO items_s VALUES(?,?,?)", (player, 95000, raw))
     return raw
+
+
+def check_large_inventory(service, identity, profile, player):
+    with service.slot_available:
+        assert service.slot_available.wait_for(lambda: not service.active, timeout=3)
+    # Imported equipment can exceed the native 2 MiB packet size even when all
+    # entries share one tag. Over 16K entries also stress the ready replay queue.
+    template = next(row["i_d"] for row in res["Item"]["item"]["datas"]
+                    if row.get("new_bag_item_tag") == pb.EBagItemTag_Weapon)
+    rows = []
+    for instance in range(200000, 217000):
+        detail = pb.ItemDetail()
+        item = detail.main_item
+        item.item_id, item.item_tag = template, pb.EBagItemTag_Weapon
+        item.weapon.weapon_id, item.weapon.instance_id = template, instance
+        unknown = b"\xa2\x06\x80\x01" + bytes(128)
+        rows.append((player, instance, detail.SerializeToString() + unknown))
+    assert sum(len(blob) for _, _, blob in rows) > MAX_BODY
+    with service.lock, db.conn:
+        db.conn.executemany("INSERT INTO items_s VALUES(?,?,?)", rows)
+        expected = [detail.SerializeToString() for packet in PlayerMainData.inventory_notices(player)
+                    for detail in packet.items]
+    client, _, _ = login(service.port, identity.issue_ticket(*profile))
+    with client:
+        frames = game_inventory(client)
+        reset = next(i for i, frame in enumerate(frames)
+                     if pb.PackNotice.FromString(frame).is_clear_temp_pack)
+        frames = frames[reset + 1:]
+        assert frames and max(map(len, frames)) <= MAX_BODY
+        assert [item.SerializeToString() for frame in frames
+                for item in pb.PackNotice.FromString(frame).items] == expected
+        # The bulk replay follows HUD unlock and must drain in its original order
+        # with a bounded number of frames, or the session's writer closes the socket.
+        assert ready_inventory(client, 210, max_items=None) == (True, expected)
+    print(f"PASS native large inventory: {len(expected)} items, initial largest frame "
+          f"{max(map(len, frames))} bytes, ready replay and next ping.")
 
 
 def performance(player, iterations):
@@ -209,6 +245,7 @@ def run(root, resources, iterations):
             count = sum(len(pb.PackNotice.FromString(raw).items) for raw in expected)
             print(f"PASS {count} items, {len(expected)} ordered original-client packets, legacy repair, "
                   "unknown fields, nested gear, one read, no writes on repeat, real TCP login.")
+        check_large_inventory(service, identity, profile, player)
     finally:
         service.stop()
 

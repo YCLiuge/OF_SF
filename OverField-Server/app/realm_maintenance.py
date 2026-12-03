@@ -383,12 +383,24 @@ class SelectedFeed:
         if len(data)>MAX_FEED:raise ValueError("Public maintenance data too large")
         return checked_feed(json.loads(data))
 
-    def resource_release(self):
-        from realm_resource_versions import PLAN, remote_read
-        plan = json.loads(remote_read(self.remote, PLAN, 512))
-        if not isinstance(plan, dict) or not isinstance(plan.get("release"), str):
+    def _resource_settings(self, *, include_plaza=False):
+        from realm_resource_versions import PLAN, PLAN_FIELDS, PLAN_LIMIT, PLAZA_LIMIT, remote_read
+        headers = {PLAN_FIELDS: "plaza"} if include_plaza else None
+        limit = PLAN_LIMIT + PLAZA_LIMIT if include_plaza else PLAN_LIMIT
+        settings = json.loads(remote_read(self.remote, PLAN, limit, headers=headers))
+        if not isinstance(settings, dict) or not isinstance(settings.get("release"), str):
             raise ValueError("区服资源版本设置无效")
-        return plan["release"]
+        return settings
+
+    def resource_release(self):
+        return self._resource_settings()["release"]
+
+    def resource_settings(self):
+        from realm_blessings import validate_plan
+        settings = self._resource_settings(include_plaza=True)
+        # Older origin servers ignore the opt-in and return only the release.
+        plaza = validate_plan(settings["plaza"]) if "plaza" in settings else self.plaza()
+        return settings["release"], plaza
 
     def resource_delta(self, release):
         from realm_resource_versions import BASE, LIMIT, catalog_files, remote_read
@@ -397,6 +409,7 @@ class SelectedFeed:
 
     def plaza(self):
         from realm_blessings import validate_plan
+        from realm_resource_versions import PLAZA_LIMIT
         with self.remote.channels.open(self.remote.http_port) as channel:
             conn = http.client.HTTPConnection("127.0.0.1", self.remote.http_port, timeout=14)
             conn.sock = channel
@@ -407,8 +420,8 @@ class SelectedFeed:
                     return {}
                 if response.status != 200:
                     raise ValueError("Selected realm plaza schedule unavailable")
-                data = response.read(16385)
-                if len(data) > 16384:
+                data = response.read(PLAZA_LIMIT + 1)
+                if len(data) > PLAZA_LIMIT:
                     raise ValueError("Invalid plaza schedule size")
                 return validate_plan(json.loads(data))
             finally:
@@ -459,7 +472,7 @@ def public_get(handler):
     from photo_media import serve as serve_photo
     if serve_photo(handler):
         return True
-    from realm_resource_versions import PLAN, BASE, CODE_BUNDLES
+    from realm_resource_versions import PLAN, PLAN_FIELDS, BASE, CODE_BUNDLES
     route=handler.path
     delta_route = route.startswith(BASE) and route[len(BASE):] in CODE_BUNDLES
     if not delta_route and route not in (PLAN, "/private/plaza", "/private/maintenance") and not route.startswith((PATH,notice_images.IMAGE_PATH,NATIVE_IMAGE_PATH)):return False
@@ -467,7 +480,11 @@ def public_get(handler):
         handler._reply(403,{"error":"public maintenance does not take credentials"});return True
     try:
         if route == PLAN:
-            handler._reply(200, {"release": handler.server.maintenance.resource_release()})
+            owner = handler.server.maintenance
+            settings = {"release": owner.resource_release()}
+            if handler.headers.get(PLAN_FIELDS) == "plaza":
+                settings["plaza"] = owner.plaza()
+            handler._reply(200, settings)
             return True
         if delta_route:
             blob = handler.server.maintenance.resource_delta(route[len(BASE):])

@@ -14,6 +14,9 @@ from game_dispatch import Assets, HASH, PREFIX
 from release_mirror import CODE_BUNDLES
 
 PLAN = "/private/resource-plan"
+PLAN_FIELDS = "X-OF-Resource-Plan"
+PLAN_LIMIT = 512
+PLAZA_LIMIT = 16384
 BASE = "/private/resource-deltas/"
 LIMIT = 12 * 1024 * 1024
 CONFIG_HASHES = {
@@ -132,12 +135,12 @@ def delta(owner, release):
     return row[0]
 
 
-def remote_read(remote, path, limit):
+def remote_read(remote, path, limit, *, headers=None):
     with remote.channels.open(remote.http_port) as channel:
         conn = http.client.HTTPConnection("127.0.0.1", remote.http_port, timeout=30)
         conn.sock = channel
         try:
-            conn.request("GET", path, headers={"Connection": "close"})
+            conn.request("GET", path, headers={"Connection": "close", **(headers or {})})
             response = conn.getresponse()
             if response.status == 404 and path == PLAN:
                 return b'{"release":"auto"}'

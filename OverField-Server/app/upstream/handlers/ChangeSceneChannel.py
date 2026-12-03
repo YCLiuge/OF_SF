@@ -4,7 +4,6 @@ from network.msg_id import MsgId
 from proto.net_pb2 import (
     ChangeSceneChannelReq,
     ChangeSceneChannelRsp,
-    SceneDataNotice,
     ServerSceneSyncDataNotice,
     StatusCode,
     SceneActionType,
@@ -53,9 +52,7 @@ class Handler(PacketHandler):
         session.send(MsgId.ChangeSceneChannelRsp, rsp, packet_id)
 
         # 更新场景
-        rsp = SceneDataNotice()
-        rsp.CopyFrom(make_SceneDataNotice(session))
-        session.send(MsgId.SceneDataNotice, rsp, 0)
+        session.send(MsgId.SceneDataNotice, make_SceneDataNotice(session), 0)
 
         from private_story_entry import scene_entered
         scene_entered(session, scene)

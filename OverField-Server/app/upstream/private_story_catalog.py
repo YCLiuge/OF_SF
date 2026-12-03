@@ -102,6 +102,17 @@ def accept(session, req, rsp):
     return pb.StatusCode_OK
 
 
+def refresh_skipped_reward(session, story_id, rsp):
+    """Acknowledge an already-settled story on a panel opened before redemption."""
+    if story_id in getattr(session, "full_save_skipped_stories", ()):
+        _, _, steps = catalog()[story_id]
+        quest = saved(session.player_id, steps[-1])
+        if quest and quest.status == pb.QuestStatus_Finish:
+            rsp.quest.CopyFrom(quest)
+            return pb.StatusCode_OK
+    return pb.StatusCode_REPEAT_GET_REWARD
+
+
 def claim(session, req, rsp):
     entry = catalog().get(req.quest_id)
     if req.quest_type != pb.EQuestType_MainQuest or entry is None:

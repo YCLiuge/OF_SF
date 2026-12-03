@@ -12,6 +12,34 @@ from private_collection_queries import moon_scene
 from utils.res_loader import res
 
 
+def check_instance_history(realm, sock, player):
+    from utils.inventory_index import page
+
+    def item(identifier, *, empty=False):
+        detail = pb.ItemDetail()
+        detail.main_item.item_id = identifier
+        if empty:
+            detail.main_item.base_item.num = 0
+        else:
+            detail.main_item.weapon.weapon_id = identifier
+            detail.main_item.weapon.instance_id = identifier
+        return detail.SerializeToString()
+
+    old, new, spent, another = 509901, 509902, 509903, 509904
+    with realm.lock, db.conn:
+        db.conn.executemany("INSERT INTO items_s VALUES(?,?,?)",
+                            ((player, old, item(old)), (player, spent, item(spent, empty=True))))
+        page(db.conn, player, "weapon", None, 0, 0)
+        db.conn.execute("UPDATE items_s SET item_detail_blob=? WHERE player_id=? AND instance_id=?",
+                        (item(new), player, old))
+        db.conn.execute("INSERT INTO items_s VALUES(?,?,?)", (player, another, item(another)))
+    owned = set(call(sock, "GetCollectItemIds", 41).item_ids)
+    assert {new, another} <= owned and not {old, spent} & owned
+    with realm.lock, db.conn:
+        page(db.conn, player, "weapon", None, 0, 0)
+    assert set(call(sock, "GetCollectItemIds", 42).item_ids) == owned
+
+
 def run(root,resources):
     ident=LocalIdentity(root/"identity.sqlite3")
     realm=LocalGameService(ident,root,resources,port=0)
@@ -73,6 +101,7 @@ def run(root,resources):
                 db.set_item_detail(pid,make_item(5012001,1,pid).SerializeToString(),5012001)
                 db.set_item_detail(pid,make_item(5012001,0,pid).SerializeToString(),5012001)
             assert 5012001 in req(sock,"GetCollectItemIds").item_ids
+            check_instance_history(realm, sock, pid)
         peer=ident.create_profile("独立月亮")
         sock,other=connect(peer)
         with sock:

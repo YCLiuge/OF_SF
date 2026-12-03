@@ -2,7 +2,7 @@ from network.msg_id import MsgId
 from network.packet_handler import PacketHandler, packet_handler
 from proto import net_pb2 as pb
 from private_tutorial_recruit import claim_story
-from private_story_catalog import claim
+from private_story_catalog import claim, refresh_skipped_reward
 from private_extra_story_rewards import claim as claim_extra
 
 
@@ -21,4 +21,6 @@ class Handler(PacketHandler):
             if req.quest_id in delegates():
                 operation = claim_commission
         rsp.status = operation(session,req,rsp)
+        if req.quest_type == pb.EQuestType_MainQuest and rsp.status == pb.StatusCode_REPEAT_GET_REWARD:
+            rsp.status = refresh_skipped_reward(session, req.quest_id, rsp)
         session.send(MsgId.ClaimQuestRewardRsp,rsp,packet_id)

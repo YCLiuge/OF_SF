@@ -1216,12 +1216,7 @@ def get_collection(player_id, item_id=None):
             "SELECT collection_type,item_blob FROM collections WHERE player_id=?",
             (player_id,),
         )
-        rows = cur.fetchall()
-        collections = []
-        if rows:
-            for row in rows:
-                collections.append(row)
-        return collections
+        return cur.fetchall()
 
 
 def add_gacha_record(player_id, gacha_id, item_id):

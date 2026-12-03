@@ -1,4 +1,5 @@
 """Authoritative warehouse snapshots for native login and the first client collection query."""
+from local_game_wire import MAX_BODY
 from network.msg_id import MsgId
 from proto import net_pb2 as pb
 from utils import db
@@ -56,18 +57,42 @@ def inventory_notices(player_id, *, occupied=None):
     return notices.values()
 
 
+def _snapshot_part(items, start, end):
+    part = pb.PackNotice(status=pb.StatusCode_OK)
+    part.items.extend(items[start:end])
+    if part.ByteSize() <= MAX_BODY:
+        yield part
+        return
+    if end - start == 1:
+        raise ValueError("warehouse item exceeds the native packet limit")
+    middle = (start + end) // 2
+    yield from _snapshot_part(items, start, middle)
+    yield from _snapshot_part(items, middle, end)
+
+
+def send_snapshot(session, packets, *, initial=False):
+    """Keep item order and absolute values while bounding native packet sizes."""
+    batch = 1024 if initial else 128
+    counts = [len(packet.items) for packet in packets]
+    # Keep ordinary saves on the established batch sizes. Leave enough of
+    # the 128-frame outbox for unlock notices and queued heartbeat replies.
+    if sum((count + batch - 1) // batch for count in counts) > 116:
+        groups = max(1, 80 - len(counts))
+        batch = max(batch, (sum(counts) + groups - 1) // groups)
+    for packet, count in zip(packets, counts):
+        if not count:
+            continue
+        if count <= batch and packet.ByteSize() <= MAX_BODY:
+            session.send(MsgId.PackNotice, packet, 0, inventory_snapshot=True)
+            continue
+        for start in range(0, count, batch):
+            for part in _snapshot_part(packet.items, start, min(start + batch, count)):
+                session.send(MsgId.PackNotice, part, 0, inventory_snapshot=True)
+
+
 def send_ready_snapshot(session, packets):
     # A new scene's first collection query comes from the initialized native item model.
-    # Replay absolute balances and instance IDs after this point. Keep batches small for
-    # the UI, allowing enough room in the host's 512-frame transaction even for large saves.
     from private_request import set_after_commit
-    total = sum(len(packet.items) for packet in packets)
-    batch = max(128, (total + 383) // 384)
-    for packet in packets:
-        for offset in range(0, len(packet.items), batch):
-            part = packet
-            if len(packet.items) > batch:
-                part = pb.PackNotice(status=pb.StatusCode_OK)
-                part.items.extend(packet.items[offset:offset + batch])
-            session.send(MsgId.PackNotice, part, 0, inventory_snapshot=True)
+
+    send_snapshot(session, packets)
     set_after_commit(session, "warehouse_sync_phase", None)

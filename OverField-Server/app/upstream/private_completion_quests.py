@@ -36,7 +36,9 @@ def complete_quests(session, pending):
         data = quest.SerializeToString()
         if data != raw:
             updates.append((player, key, data))
-            notice.quests.add().CopyFrom(quest)
+            # The client receives chapter receipts only with the login snapshot.
+            if key not in main_steps:
+                notice.quests.add().CopyFrom(quest)
         finished.add(key)
         if manual_reward(row):
             receipts.append((player, "commission", str(key)))
@@ -45,6 +47,7 @@ def complete_quests(session, pending):
 
     db.conn.executemany("INSERT OR REPLACE INTO quests(player_id,quest_id,quest_blob) VALUES(?,?,?)", updates)
     db.conn.executemany("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,?,?)", receipts)
+    skipped_stories = set()
     for key, row in res.index("Story", "story_chapter").items():
         chapter = chapter_state(player, key)
         rewarded = set(chapter.rewarded_story_ids)
@@ -52,6 +55,10 @@ def complete_quests(session, pending):
         if missing:
             chapter.rewarded_story_ids.extend(missing)
             db.set_chapter(player, key, chapter.SerializeToString())
+            skipped_stories.update(missing)
+    # Older UI panels can still submit a reward request until they reload. This
+    # is session-local and visible only after the redemption commits.
+    pending.after_commit.append((setattr, (session, "full_save_skipped_stories", frozenset(skipped_stories))))
     if notice.quests:
         pending.notices.append((MsgId.QuestNotice, notice))
     for key in session.quests.keys() & finished:

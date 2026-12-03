@@ -29,12 +29,34 @@ def remember_item(player, blob, *, connection=None):
                         (player,str(item)))
 
 
+def _current_item_ids(player):
+    if not db.conn.execute("SELECT 1 FROM private_inventory_index WHERE player_id=?"
+                           " AND template_id IS NOT NULL LIMIT 1", (player,)).fetchone():
+        # Newly imported saves have no projections yet. One scan costs less than joining them all.
+        return {positive_item(blob) for blob in db.get_item_detail(player)}
+    # Clean instance rows already have their kind and template decoded. Stack
+    # quantities and dirty instance rows still come from the original protobuf.
+    actual = {key for key, in db.conn.execute("""
+        SELECT DISTINCT template_id FROM private_inventory_index
+        WHERE player_id=? AND template_id IS NOT NULL AND kind NOT IN ('', 'base_item')
+        """, (player,))}
+    rows = db.conn.execute("""
+        SELECT item_detail_blob FROM items WHERE player_id=?
+        UNION ALL
+        SELECT i.item_detail_blob FROM items_s i
+        LEFT JOIN private_inventory_index p USING (player_id, instance_id)
+        WHERE i.player_id=? AND (p.kind IS NULL OR p.kind='base_item')
+        """, (player, player))
+    actual.update(positive_item(blob) for blob, in rows)
+    return actual
+
+
 def owned_ids(session,req,rsp, *, warehouse=None):
     player=session.player_id
     known={int(k) for k, in db.conn.execute("SELECT key FROM claimed_rewards WHERE player_id=? AND system='got_ids'",
                                             (player,)) if str(k).isdecimal() and 0<int(k)<=0xffffffff}
     # Migrate positive current inventory and the roster even if they predate the history ledger.
-    actual=({positive_item(b) for b in db.get_item_detail(player)} if warehouse is None else
+    actual=(_current_item_ids(player) if warehouse is None else
             {owned_template(detail.main_item) for pack in warehouse for detail in pack.items})
     actual.update(pb.Character.FromString(b).character_id for b in db.get_characters(player))
     actual.discard(0)

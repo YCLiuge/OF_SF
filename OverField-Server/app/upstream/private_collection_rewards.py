@@ -2,7 +2,7 @@
 from private_activity_rewards import deliver_once
 from private_collection_achievements import discovered, restore
 from private_dungeons import _table, reward_items
-from private_map_progress import collected, collectible, rebuild
+from private_map_progress import catalog as map_catalog, collected, collectible, rebuild
 from proto import net_pb2 as pb
 from utils import db
 
@@ -26,15 +26,19 @@ def region(item):
 
 def in_scene(pid, scene):
     known = _table("CollectionItem", "collection_item")
+    _, locations_by_item, _ = map_catalog()
     extras = dict(db.conn.execute("SELECT CAST(k AS INTEGER), CAST(v AS INTEGER) FROM player_kv "
                                   "WHERE player_id=? AND ns='collection_scene'", (pid,)))
     for kind, raw in db.get_collection(pid):
         data = pb.PBCollectionRewardData.FromString(raw)
         item = data.item_id
-        if item not in known or known[item].get("new_collection_type") != kind:
+        if known.get(item, {}).get("new_collection_type") != kind:
             continue
-        locations = collectible(item)
-        if scene in locations or (not locations and extras.get(item, region(item)) == scene):
+        locations = locations_by_item.get(item)
+        if locations:
+            if scene in locations:
+                yield kind, data
+        elif extras.get(item, region(item)) == scene:
             yield kind, data
 
 

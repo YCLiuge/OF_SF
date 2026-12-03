@@ -43,6 +43,49 @@ class ResourceSelection(unittest.TestCase):
             self.assertFalse(any(v["available"] for v in versions.manage(owner, "resources.catalog", {})["versions"]))
             self.assertEqual(initial, versions.manage(owner, "resources.get", {}))
 
+    def test_remote_plan_requests_plaza_only_when_supported(self):
+        import socket
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from realm_maintenance import SelectedFeed
+
+        class Upstream:
+            def resource_release(self):
+                return PATCH
+
+            def plaza(self):
+                return {"theme": 55, "activities": [], "arcade": 0,
+                        "opens_at": "2001-01-01 00:00:00", "closes_at": "2099-12-31 23:59:59"}
+
+        upstream = Upstream()
+        dispatch = GameDispatch("http://127.0.0.1:18882", "127.0.0.1", 11033)
+        with listening(dispatch, maintenance=upstream) as port:
+            opened = []
+
+            @contextmanager
+            def channel(target):
+                opened.append(target)
+                with socket.create_connection(("127.0.0.1", target), timeout=4) as client:
+                    yield client
+
+            selected = SelectedFeed(SimpleNamespace(http_port=port, channels=SimpleNamespace(open=channel)))
+            self.assertEqual(selected.resource_settings(), (PATCH, upstream.plaza()))
+            self.assertEqual(opened, [port])
+            # The legacy request still gets the original public response shape.
+            self.assertEqual(json.loads(http(port, "GET", versions.PLAN)[2]), {"release": PATCH})
+
+            def old_server(remote, route, limit, *, headers):
+                # An older origin ignores the new header. Keep the same connections
+                # and the same fallback route without needing a second server code tree.
+                return read(remote, route, limit)
+
+            read = versions.remote_read
+            opened.clear()
+            with patch.object(versions, "remote_read", side_effect=old_server):
+                self.assertEqual(selected.resource_settings(), (PATCH, upstream.plaza()))
+            self.assertEqual(opened, [port, port])
+
     def test_native_historical_switch(self):
         if self.client_root is None or self.delta_dir is None:
             self.skipTest("Optional TapTap original and three stock release deltas")
