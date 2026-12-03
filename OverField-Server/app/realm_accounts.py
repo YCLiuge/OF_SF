@@ -61,8 +61,11 @@ def initialize(identity):
         db.execute("""CREATE TABLE IF NOT EXISTS realm_native_resume(
             slot TEXT PRIMARY KEY REFERENCES realm_accounts(slot) ON DELETE CASCADE,
             digest BLOB NOT NULL UNIQUE REFERENCES tickets(ticket_hash) ON DELETE CASCADE,
-            game_digest BLOB NOT NULL, reconnect_until INTEGER NOT NULL DEFAULT 0
+            game_digest BLOB NOT NULL, reconnect_until INTEGER NOT NULL DEFAULT 0,
+            resumed INTEGER NOT NULL DEFAULT 0
         ) WITHOUT ROWID""")
+        if not any(row[1] == "resumed" for row in db.execute("PRAGMA table_info(realm_native_resume)")):
+            db.execute("ALTER TABLE realm_native_resume ADD COLUMN resumed INTEGER NOT NULL DEFAULT 0")
         db.execute("""CREATE TABLE IF NOT EXISTS realm_password_epochs(slot TEXT PRIMARY KEY REFERENCES
             realm_accounts(slot) ON DELETE CASCADE, epoch INTEGER NOT NULL) WITHOUT ROWID""")
         db.execute("""CREATE TRIGGER IF NOT EXISTS realm_rotate_password_epoch AFTER UPDATE OF verifier ON realm_accounts
@@ -420,8 +423,17 @@ def reserve_native(identity,body):
         hashed=_digest(value)
         db.execute("INSERT INTO tickets VALUES(?,?,?)",(hashed,slot,now+300))
         db.execute("INSERT INTO realm_launch_tickets VALUES(?)",(hashed,))
-        db.execute("INSERT INTO realm_native_resume(slot,digest,game_digest) VALUES(?,?,?)",(slot,resume_digest,hashed))
+        db.execute("INSERT INTO realm_native_resume(slot,digest,game_digest,resumed) VALUES(?,?,?,?)",
+                   (slot, resume_digest, hashed, int(field == "resume")))
         return {"realm":"overfield-local-v1","slot":slot,"ticket":value,"expires_in":300,"resume":resume}
+
+
+def is_native_resume(conn, slot, game_digest):
+    if game_digest is None:
+        return False
+    return conn.execute("""SELECT 1 FROM authority.realm_native_resume
+                           WHERE slot=? AND game_digest=? AND resumed=1""",
+                        (slot, game_digest)).fetchone() is not None
 
 
 _end_writers = WeakValueDictionary()

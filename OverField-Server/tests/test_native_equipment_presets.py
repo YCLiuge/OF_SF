@@ -54,8 +54,8 @@ def run(root,resources):
     accounts = [users.create_profile("预案甲"),users.create_profile("预案乙")]
     host = LocalGameService(users,root,resources,port=0)
     first,second = 101001,101002
-    def enter(index):
-        sock,_,pid = login(host.port,users.issue_ticket(*accounts[index]))
+    def enter(index, *, reconnect=False):
+        sock,_,pid = login(host.port,users.issue_ticket(*accounts[index]), reconnect=reconnect)
         main,scene = join_after_intro(sock)
         return sock,pid,main,scene
     host.start()
@@ -162,7 +162,7 @@ def run(root,resources):
         host.stop()
     host.start()
     try:
-        a,again,main,notice = enter(0)
+        a,again,main,notice = enter(0, reconnect=True)
         with a:
             assert again==pid
             chars = {c.character_id:c for c in main.characters}

@@ -174,7 +174,10 @@ class Handler(PacketHandler):
         from private_abyss import refresh_title
         refresh_title(session, login=True)
         rsp = SceneDataNotice()
-        rsp.CopyFrom(make_SceneDataNotice(session))
+        if session.start_at_plaza:
+            from private_bottle_intro import departed
+            departed(session)
+        rsp.CopyFrom(make_SceneDataNotice(session, use_saved_pose=not session.start_at_plaza))
         session.send(MsgId.SceneDataNotice, rsp, 0)
 
         from private_chat import login as init_chat

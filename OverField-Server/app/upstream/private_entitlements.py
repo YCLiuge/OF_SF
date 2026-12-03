@@ -447,6 +447,14 @@ def restore_unfinished_roster(player):
         # their levels, chosen equipment, dyes and presets, filling only holes.
         actor = pb.Character.FromString(existing[0])
         cfg = res.index("Character", "character")[key]
+        # Early builds saved hidden-role progress by position before the spell
+        # IDs were known. Recover those ranks before normalizing by ID.
+        known = {slot.skill_id for slot in actor.character_skill_list}
+        authored = (*cfg["spell_i_ds"][:2], cfg["ex_spell_i_ds"][0])
+        for slot, spell in zip(actor.character_skill_list, authored):
+            if not slot.skill_id and spell not in known:
+                slot.skill_id = spell
+                known.add(spell)
         apply_skill_ranks(actor, cfg)
         if not actor.equipment_presets:
             actor.equipment_presets.add(preset_index=0)

@@ -273,6 +273,7 @@ class Session:
         self.player_id=pid
         self.player_name=name
         self.scene_id=9999
+        self.start_at_plaza=False
         self.channel_id=self.chat_channel_id=1
         self.avatar_id=41101
         self.badge_id=0
@@ -540,7 +541,15 @@ class _Connection(socketserver.BaseRequestHandler):
             # list against local card IDs, so an unversioned client can receive all editions.
             session.expanded_recruit = source_build not in (BUILD, PATCH)
             with host.storage_lock:
-                info = db.get_players_info(session.player_id, "register_time,server_time_zone")
+                info = db.get_players_info(session.player_id, "register_time,server_time_zone,last_login_time")
+                from private_bottle_intro import PLAZA, SCENE
+                from realm_accounts import is_native_resume
+
+                reconnect = login_request.is_reconnect or is_native_resume(db.conn, slot, private_game_digest)
+                first_tutorial = session.scene_id == SCENE and (info[2] or 0) < info[0]
+                if not (reconnect or first_tutorial):
+                    session.start_at_plaza = True
+                    session.scene_id, session.channel_id = PLAZA, session.realm_rules.public_min
             login = pb.PlayerLoginRsp(status=pb.StatusCode_OK, server_time_ms=int(time.time()*1000),
                                       region_name="private", player_name=session.player_name,
                                       register_time=info[0], server_time_zone=info[1],
@@ -1380,6 +1389,10 @@ class LocalGameService:
                                             "WHERE player_id=?", (activity_at, s.player_id))
                     if msg_id in (MsgId.ChangeSceneChannelReq,MsgId.PlayerMainDataReq):
                         db.conn.execute("INSERT OR REPLACE INTO private_locations(player_id,scene,channel) VALUES(?,?,?)",(s.player_id,s.scene_id,s.channel_id))
+                    if msg_id == MsgId.PlayerMainDataReq and s.start_at_plaza:
+                        lead = s.scene_player.team.char1
+                        db.conn.execute("INSERT OR REPLACE INTO private_poses VALUES(?,?,?,?)",
+                                        (s.player_id, s.scene_id, lead.pos.SerializeToString(), lead.rot.SerializeToString()))
                     key = (s.scene_id,s.channel_id) if s.logged_in and not s.dungeon[0] else None
                     if previous_key is not None and previous_key!=key:
                         from private_mp_rooms import scene_departed
@@ -1396,6 +1409,8 @@ class LocalGameService:
                 scene_data._scene.clear()
                 scene_data._rec_list.clear()
                 raise
+            if msg_id == MsgId.PlayerMainDataReq:
+                s.start_at_plaza = False
             if activity_at:
                 s.last_activity_at = max(s.last_activity_at, activity_at)
             scene_data.sync_chat_channels(s)

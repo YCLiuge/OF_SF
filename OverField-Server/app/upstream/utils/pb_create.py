@@ -446,7 +446,7 @@ def make_treasure_box_item(
     return items
 
 
-def make_SceneDataNotice(session):
+def make_SceneDataNotice(session, *, use_saved_pose=True):
     rsp = SceneDataNotice()
     rsp.status = StatusCode.StatusCode_OK
     data = rsp.data
@@ -474,11 +474,12 @@ def make_SceneDataNotice(session):
                 rot.y = int(i["Born"][0]["Rotation"]["y"] * 100)
                 break
     # Use the pose previously committed by this independent private realm.
-    saved = db.db.execute("SELECT pos,rot FROM private_poses WHERE player_id=? AND scene=?",
-                          (session.player_id, session.scene_id)).fetchone()
-    if saved:
-        session.scene_player.team.char1.pos.ParseFromString(saved[0])
-        session.scene_player.team.char1.rot.ParseFromString(saved[1])
+    if use_saved_pose:
+        saved = db.db.execute("SELECT pos,rot FROM private_poses WHERE player_id=? AND scene=?",
+                              (session.player_id, session.scene_id)).fetchone()
+        if saved:
+            session.scene_player.team.char1.pos.ParseFromString(saved[0])
+            session.scene_player.team.char1.rot.ParseFromString(saved[1])
     data.players.add().CopyFrom(session.scene_player)
     from private_fireworks import update as fireworks
     fireworks(session,data)

@@ -11,7 +11,8 @@ from local_game_service import LocalGameService, MsgId, pb
 from local_identity import LocalIdentity
 import private_gifts
 from private_shop import CN
-from realm_events import configure
+from private_events import settings as stock_settings
+from realm_plaza import KOI
 from test_game_realm import join, login, next_msg
 from test_native_events import rpc
 from utils import db
@@ -35,6 +36,11 @@ def run(state, resources):
     game = LocalGameService(identity, state, resources, port=0)
     clock = [datetime(2026, 12, 3, 3, 59, 59, tzinfo=CN)]
     packets = count(100)
+    calendar = {"events": [
+        {"id": activity, "enabled": True, "opens_at": "2026-12-02 05:00:00",
+         "closes_at": "2026-12-22 23:59:59"}
+        for activity in (*[edition[0] for edition in EDITIONS.values()], KOI)
+    ]}
 
     def connect(slot):
         sock, _, player = login(game.port, identity.issue_ticket(*slots[slot]))
@@ -65,7 +71,13 @@ def run(state, resources):
         with game.lock, db.conn:
             return private_gifts.claim(player, board, grid, request or uuid4().hex)
 
-    with patch("private_shop.now", side_effect=lambda: clock[0]):
+    overrides = {}
+
+    def fixture_settings(*args, **kwargs):
+        return {**stock_settings(*args, **kwargs), **overrides}
+
+    with patch("private_shop.now", side_effect=lambda: clock[0]), patch(
+            "private_events.settings", side_effect=fixture_settings):
         game.start()
         try:
             a, player = connect(0)
@@ -79,7 +91,7 @@ def run(state, resources):
                 with game.lock:
                     assert not db.conn.execute("SELECT 1 FROM private_gift_claims WHERE player=?", (player,)).fetchone()
 
-                configure(state, {"mode":"permanent", "events":[]})
+                overrides.update((event["id"], event) for event in calendar["events"])
                 assert set(EDITIONS) <= catalog()
                 first_packet = next(packets)
                 for board, (activity, template, stages) in EDITIONS.items():
@@ -132,8 +144,7 @@ def run(state, resources):
                 clock[0] += timedelta(days=1)
                 assert virtual(player, 400, 5)[0] == pb.StatusCode_OK
 
-                configure(state, {"mode":"calendar", "events":[
-                    {"id":3001, "enabled":False, "opens_at":None, "closes_at":None}]})
+                overrides.update((event["id"], {**event, "enabled": False}) for event in calendar["events"])
                 assert not set(EDITIONS) & catalog()
                 assert purchase(a, 10000, first_packet).status == pb.StatusCode_Not_Payment
                 assert receipt(a) == first_receipt
@@ -142,7 +153,7 @@ def run(state, resources):
         finally:
             game.stop()
 
-        configure(state, {"mode":"permanent", "events":[]})
+        overrides.update((event["id"], event) for event in calendar["events"])
         game.start()
         try:
             a, _ = connect(0)
@@ -152,7 +163,7 @@ def run(state, resources):
                     assert reward(a, activity, template, len(stages)).status == pb.StatusCode_ActivityGift_Rewarded
         finally:
             game.stop()
-    print("PASS six permanent gift entitlements, 26 exact authored rewards, login rollover, storefront limits and replay.")
+    print("PASS six concurrent gift entitlements, 26 exact authored rewards, login rollover, storefront limits and replay.")
 
 
 if __name__ == "__main__":

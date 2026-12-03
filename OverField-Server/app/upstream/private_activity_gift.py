@@ -82,7 +82,7 @@ def claim(session,req,rsp):
     a=res.index("Activity","activity").get(req.activity_id)
     if not a or a.get("new_activity_type")!=2:
         return pb.StatusCode_CFG_NOT_FOUND
-    a=current(a,now,settings(now,session=session))
+    a=current(a,now,settings(now))
     if a is None:
         return pb.StatusCode_Activity_Close
     gift=res.index("ActivityGift","activity_gift")[a["activity_i_d"]]

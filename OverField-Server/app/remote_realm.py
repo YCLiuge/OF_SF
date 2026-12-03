@@ -200,7 +200,7 @@ class RemotePlayer:
         # Build the independent private login. Device, analytics and channel data stay on the client machine.
         from hidden_characters import supports_roster
         from client_build_catalog import BUILD, BILIBILI_EVENING, PRIVATE_RESOURCE_YEARS
-        forward = pb.PlayerLoginReq()
+        forward = pb.PlayerLoginReq(is_reconnect=request.is_reconnect)
         resource_version = request.resource_version
         if (supports_roster(resource_version) or resource_version in PRIVATE_RESOURCE_YEARS
                 or resource_version in (BUILD, BILIBILI_EVENING)):

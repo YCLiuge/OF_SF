@@ -36,7 +36,7 @@ def temporary_realm():
                 time.sleep(0.05)
 
 
-def login(port,ticket,*,resource_version="5000-01-01-00-00-00",sdk_uid=""):
+def login(port,ticket,*,resource_version="5000-01-01-00-00-00",sdk_uid="", reconnect=False):
     c=socket.create_connection(("127.0.0.1",port),timeout=10)
     c.settimeout(15)
     req=pb.VerifyLoginTokenReq(login_token=ticket,sdk_uid=sdk_uid)
@@ -46,7 +46,7 @@ def login(port,ticket,*,resource_version="5000-01-01-00-00-00",sdk_uid=""):
     auth=pb.VerifyLoginTokenRsp.FromString(b)
     if auth.status!=pb.StatusCode_OK:
         c.close();return None
-    c.sendall(encode(MsgId.PlayerLoginReq,pb.PlayerLoginReq(resource_version=resource_version).SerializeToString(),2))
+    c.sendall(encode(MsgId.PlayerLoginReq,pb.PlayerLoginReq(resource_version=resource_version, is_reconnect=reconnect).SerializeToString(),2))
     h,b=receive(c);assert h.msg_id==MsgId.PlayerLoginRsp and h.packet_id==2
     info=pb.PlayerLoginRsp.FromString(b)
     assert info.status==pb.StatusCode_OK and info.player_name.strip() and info.region_name=="private"
@@ -214,12 +214,53 @@ def run(root,res):
         db.execute("UPDATE players SET player_name=' ' WHERE player_id=?",(pid,))
     start()
     try:
-        c,info,again=login(service.port,identity.issue_ticket(slot,key))
+        c,info,again=login(service.port,identity.issue_ticket(slot,key),reconnect=True)
         with c:
             assert again==pid and info.player_name=="私服队长"
             main,scene=join_after_intro(c); actor=scene.data.players[0].team.char1
             assert (actor.pos.x,actor.pos.y,actor.pos.z,actor.rot.y)==(0,502,-741,8800)
     finally:service.stop()
+    # A native resume ticket must work even when an older gateway omits the
+    # reconnect flag. A fresh login always uses the authored plaza spawn.
+    from realm_accounts import reserve_native
+    with identity._write() as auth:
+        auth.execute("INSERT INTO realm_accounts VALUES(?,?,x'00',x'00',32768,8,1)", ("Spawn",slot))
+    start()
+    try:
+        grant = reserve_native(identity, {"slot": slot, "ticket": identity.issue_ticket(slot,key)})
+        c,info,again=login(service.port,grant["ticket"])
+        with c:
+            _, scene = join(c)
+            assert again==pid and info.scene_id == scene.data.scene_id == 9999
+            assert scene.data.players[0].team.char1.pos.x == 2415
+            c.sendall(encode(MsgId.ChangeSceneChannelReq, pb.ChangeSceneChannelReq(scene_id=2).SerializeToString(), 9))
+            assert next_msg(c, MsgId.ChangeSceneChannelRsp, pb.ChangeSceneChannelRsp).scene_id == 2
+            assert next_msg(c, MsgId.SceneDataNotice, pb.SceneDataNotice).data.scene_id == 2
+            request = pb.PlayerSceneRecordReq()
+            pose = request.data.char_recorder_data_lst.add(char_id=101001)
+            pose.pos.x, pose.pos.y, pose.pos.z, pose.rot.y = 816, 380, -773, 6100
+            c.sendall(encode(MsgId.PlayerSceneRecordReq, request.SerializeToString(), 10))
+            next_msg(c, MsgId.PlayerSceneSyncDataNotice, pb.PlayerSceneSyncDataNotice)
+        with service.connections_lock:
+            assert service.connections_lock.wait_for(lambda: not service.connections, timeout=5)
+        resumed = reserve_native(identity, {"slot": slot, "resume": grant["resume"]})
+        c,info,_=login(service.port,resumed["ticket"])
+        with c:
+            _, scene = join(c)
+            actor = scene.data.players[0].team.char1
+            assert info.scene_id == scene.data.scene_id == 2
+            assert (actor.pos.x,actor.pos.y,actor.pos.z,actor.rot.y)==(816,380,-773,6100)
+            c.sendall(encode(MsgId.PlayerOfflineReq, pb.PlayerOfflineReq().SerializeToString(), 11))
+            assert next_msg(c, MsgId.PlayerOfflineRsp, pb.PlayerOfflineRsp).status == pb.StatusCode_OK
+        c,info,_=login(service.port,identity.issue_ticket(slot,key))
+        with c:
+            _, scene = join(c)
+            assert info.scene_id == scene.data.scene_id == 9999
+            assert scene.data.players[0].team.char1.pos.x == 2415
+    finally:
+        service.stop()
+    with identity._write() as auth:
+        auth.execute("DELETE FROM realm_accounts WHERE slot=?", (slot,))
     with closing(sqlite3.connect(root/"game.sqlite")) as db, db:
         db.execute("UPDATE players SET player_name='已有名字' WHERE player_id=?",(pid,))
     start()

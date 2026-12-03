@@ -90,7 +90,7 @@ def info(session,req,rsp):
     gift = private_activity_gift.by_shop().get(req.shop_id)
     template, season = shop_season(req.shop_id, instant)
     if gift:
-        if private_activity_gift.open_edition(gift, instant, settings(instant, session=session)) is None:
+        if private_activity_gift.open_edition(gift, instant, settings(instant)) is None:
             return pb.StatusCode_OK
     elif (template and not season) or (not template and not in_window(res.index("Shop","info").get(req.shop_id,{}),instant)):
         return pb.StatusCode_OK
