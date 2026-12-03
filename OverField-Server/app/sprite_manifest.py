@@ -1,5 +1,7 @@
 """Append independently addressed sprite bundles to a verified retail PC manifest."""
+from functools import lru_cache
 import hashlib
+from pathlib import Path
 import struct
 import zlib
 
@@ -12,6 +14,23 @@ PINNED_MANIFESTS = {
     NOVEMBER_PATCH: "deb02d6966fc28abd86467613fd44f19749264329f07a2ceff6c3cd5c7f5565c",
     EVENING_PATCH: "ecdcf110c1ca9ea0e93b9ce3157e4dbe7b4bdd14fa9dc2d24ff9497dcef74d7d",
 }
+
+
+# Activity 260514013 (wheel 7024) references these four CN sprites in both PC
+# clients. The national manifests omit the bundle; both Steam manifests ship it.
+ZONGZI_WHEEL_PATH = "Texture/Background/activity/扭蛋机21-浓浓粽意/"
+ZONGZI_WHEEL_ICONS = ("btn_activity_cebianlan", "bg_activity_beijing_2", "img_phone_banner", "bg_activity_logo")
+
+
+@lru_cache(maxsize=1)
+def zongzi_wheel_bundle():
+    source = Path(__file__).resolve().parents[1] / "resources/operator/zongzi-wheel.bundle"
+    data = source.read_bytes()
+    if hashlib.sha256(data).hexdigest() != "d5be95fee55b6064c60d5205cd0fa3f5151ab2cda496c7d6ebec13b122b2811f":
+        raise ValueError("Unexpected retail Dragon Boat Festival capsule artwork")
+    name = "assets_development_arts_ui_atlas_cn_resbundle_texture_background_activity_扭蛋机21-浓浓粽意.bundle"
+    paths = tuple((ZONGZI_WHEEL_PATH + icon).encode("utf-8") for icon in ZONGZI_WHEEL_ICONS)
+    return name.encode("utf-8"), 0xcd9c8adc, data, paths
 
 
 def _string(data):

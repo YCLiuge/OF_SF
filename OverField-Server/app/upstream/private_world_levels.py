@@ -9,6 +9,15 @@ def tiers():
     return {row.get("level", 0): row for row in res["Level"]["world_level"]["datas"]}
 
 
+def map_chest_equipment_cap(captain, tier, world_cap):
+    # The native world-level description has its own map chest level cap.
+    if tier == 3:
+        return 69 if captain < 39 else 79
+    if tier == 4:
+        return 79 if captain < 42 else 89
+    return world_cap
+
+
 def normalize_saved_levels(conn):
     maximum = max(tiers())
     conn.execute("""UPDATE players SET world_level=min(?,max(0,cast(coalesce(world_level,0) AS INTEGER)))

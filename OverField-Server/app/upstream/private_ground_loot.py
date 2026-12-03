@@ -47,17 +47,21 @@ def source(session, req):
 
 
 _pool_cache = None
+_PURPLE_QUALITY = 4
+_FIELD_RARE_BOOST = (0, 19, 36, 52, 67, 80)
 
 
-def loot_limits(player):
+def loot_limits(player, *, world_bonuses=False):
     from private_world_levels import tiers
     captain, selected = db.get_players_info(player, "level,world_level")
     levels = tiers()
     tier = min(max(selected, min(levels)), max(levels))
-    return captain, tier + 1, min(max(1, captain), levels[tier]["monster_level"])
+    world_cap = levels[tier]["monster_level"]
+    maximum = world_cap if world_bonuses else min(max(1, captain), world_cap)
+    return captain, tier + 1, maximum
 
 
-def drop_pools(grade):
+def _catalogue():
     global _pool_cache
     items = res.index("Item","item")
     if _pool_cache is None or _pool_cache[0] is not items:
@@ -70,12 +74,33 @@ def drop_pools(grade):
             tag = row.get("new_bag_item_tag")
             if tag in pools:
                 pools[tag].append((item_id,row.get("quality",0)))
-        _pool_cache = (items, pools, {})
-    _, pools, levels = _pool_cache
+        field_equipment = {
+            tag: ([item for item, quality in pools[tag] if quality < _PURPLE_QUALITY],
+                  [item for item, quality in pools[tag] if quality >= _PURPLE_QUALITY])
+            for tag in (2, 3)
+        }
+        _pool_cache = (items, pools, {}, field_equipment)
+    return _pool_cache
+
+
+def drop_pools(grade):
+    _, pools, levels, _ = _catalogue()
     if grade not in levels:
         levels[grade] = {tag:[key for key,quality in values if tag==8 or quality <= grade]
                          for tag,values in pools.items()}
     return levels[grade]
+
+
+def field_equipment(tag, tier, rng):
+    _, _, _, eligible = _catalogue()
+    ordinary, rare = eligible[tag]
+    if not ordinary or not rare:
+        return rng.choice(ordinary or rare)
+    # Use the published equipment catalogue's rarity ratio as this realm's
+    # base. The retail text gives the relative bonus, but no base probability.
+    population = len(ordinary) + len(rare)
+    rare_weight = len(rare) * (100 + _FIELD_RARE_BOOST[tier])
+    return rng.choice(rare if rng.randrange(population * 100) < rare_weight else ordinary)
 
 
 def equipment_level(item, tag, maximum):
@@ -91,13 +116,13 @@ def equipment_level(item, tag, maximum):
     return random.randint(1,maximum)
 
 
-def roll(session):
+def roll(session, *, encounter=False):
     # of-ps cc4dc52e ordinary monster policy. Reward pools for 9007 and 9010
     # have no verified spawn in these prefabs and cannot enter this path.
     if random.randrange(100) >= session.realm_rules.ordinary_ground_drop_percent:
         return []
     player = session.player_id
-    _, grade, maximum = loot_limits(player)
+    _, grade, maximum = loot_limits(player, world_bonuses=encounter)
     pools = drop_pools(grade)
     categories = [(tag,weight) for tag,weight in ((2,1),(3,4),(8,2)) if pools[tag]]
     if not categories:
@@ -106,7 +131,8 @@ def roll(session):
     items = []
     for _ in range(random.randint(1,2)):
         tag = random.choices(tags,weights)[0]
-        template = random.choice(pools[tag])
+        template = (field_equipment(tag, grade - 1, random) if encounter and tag in (2, 3)
+                    else random.choice(pools[tag]))
         item = make_item(template,random.randint(1,3) if tag==8 else 1,player,
                          equipment_level=None if tag==8 else equipment_level(template,tag,maximum))
         item.pack_type = pb.ItemDetail.PackType_TempStorageArea
@@ -146,7 +172,7 @@ def monster(session,req,rsp):
     from private_encounter_gifts import for_battle
     if cycle is not None and for_battle(session,encounter,cycle,started):
         return pb.StatusCode_OK
-    items = roll(session)
+    items = roll(session, encounter=cycle is not None)
     if items:
         row = db.conn.execute("INSERT INTO player_kv(player_id,ns,k,v) VALUES(?,'ground','seq',1) "
                               "ON CONFLICT(player_id,ns,k) DO UPDATE SET v=v+1 RETURNING v",

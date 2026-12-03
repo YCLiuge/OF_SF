@@ -584,6 +584,12 @@
       "source": "Retail PC 2025 Sagel illustration, five BWIKI 开放空间 illustrations, and the original Panen bustshot and sprite geometry from TapTap PC 1.1.12",
       "detail": "tools/hidden-portrait-sources.json, tools/prepare_hidden_portraits.py and tools/build_role_portraits.py"
     },
+    "resources/operator/zongzi-wheel.bundle": {
+      "sha256": "d5be95fee55b6064c60d5205cd0fa3f5151ab2cda496c7d6ebec13b122b2811f",
+      "bytes": 1376175,
+      "source": "Steam PC 26178963 (2026-10-24-12-00-58 and 2026-11-25-17-28-12)",
+      "detail": "Unmodified launcher_Data/StreamingAssets/yoo/DefaultPackage/5f1f59dcffd3fa5a371c2edc4306c359.bundle. Four native CN sprites for Activity 260514013 / wheel 7024, no dependencies."
+    },
     "resources/operator/phone-case-previews.bundle": {
       "sha256": "9508ac9fbe1ff05185bc44112b7da48a2ef537a911033e6f62d6913e039bbe88",
       "bytes": 321250,

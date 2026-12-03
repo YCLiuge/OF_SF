@@ -449,6 +449,61 @@ class MountedClient(unittest.TestCase):
             self.assertIn(record + struct.pack("<I", self.series.patches[assets.patch].bundle_count+1), manifest)
         self.assertEqual(assets.select_plaza({}, instant=before_replay), version)
 
+    def test_zongzi_capsule_native_art_over_http(self):
+        from copy import copy
+        from struct import pack, unpack_from
+        from types import SimpleNamespace
+        from client_build_catalog import STEAM_BASE
+        from sprite_manifest import ART_ROOT, zongzi_wheel_bundle
+        from hidden_character_assets import _parts, text_asset
+        from test_native_blessing_calendar import inspect_bundle
+
+        dispatch = copy(self.dispatch)
+        dispatch.assets = copy(self.dispatch.assets)
+        assets = dispatch.assets
+        assets.plaza_config = None
+        assets.plaza_versions = {}
+        dispatch.maintenance = SimpleNamespace(plaza=lambda: {})
+        steam = assets.build == STEAM_BASE
+        name, crc, expected, paths = zongzi_wheel_bundle()
+        digest = hashlib.md5(expected).hexdigest()
+        with assets.open_stock(f"{PREFIX}_{assets.patch}.bytes") as stream:
+            stock = stream.read()
+        self.assertEqual(stock.count(name), int(steam))
+        cfg = self.series.patches[assets.patch]
+        with assets.open_stock(cfg.plaza_bundle + ".bundle") as stream:
+            node = inspect_bundle(stream.read())
+        _, _, _, start, size = text_asset(node, "UI")
+        group = next(value for field, value, _ in _parts(node[start:start+size]) if field == 33)
+        icons = {next(_parts(row))[1]: tuple(value for field, value, _ in _parts(row) if field == 2)
+                 for _, row, _ in _parts(group)}
+        # Steam ships the Chinese artwork even on editions without the corresponding national activity.
+        if not steam:
+            self.assertEqual(icons[260514013], paths)
+        with listening(dispatch) as port:
+            status, _, response = http(port, "POST", "/dispatch/client_hot_update")
+            self.assertEqual(status, 200)
+            revision = json.loads(response)["currentVersion"].split("_")[-1]
+            folder = f"/Resources/{assets.build}/"
+            status, _, manifest = http(port, "GET", folder + PREFIX + "_" + revision + ".bytes")
+            self.assertEqual(status, 200)
+            self.assertEqual(manifest.count(name), 1)
+            self.assertIn(name + pack("<IH", crc, 32) + digest.encode(), manifest)
+            for path in paths:
+                address = ART_ROOT + path + b".png"
+                record = bytes(2) + pack("<H", len(address)) + address + bytes(4)
+                self.assertEqual(stock.count(record), int(steam))
+                self.assertEqual(manifest.count(record), 1)
+                index_at = manifest.index(record) + len(record)
+                index, = unpack_from("<I", manifest, index_at)
+                if steam:
+                    self.assertEqual(stock[stock.index(record)+len(record):][:4], pack("<I", index))
+                else:
+                    self.assertEqual(index, cfg.bundle_count + 2)
+            status, _, image = http(port, "GET", folder + digest + ".bundle")
+            self.assertEqual(status, 200)
+            self.assertEqual(hashlib.sha256(image).hexdigest(), "d5be95fee55b6064c60d5205cd0fa3f5151ab2cda496c7d6ebec13b122b2811f")
+
     def test_scheduled_plaza_package(self):
         import struct
         import zlib

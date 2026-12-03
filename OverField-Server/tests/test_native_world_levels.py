@@ -77,8 +77,14 @@ def run(root, resources):
         with peer:
             assert join(peer)[0].world_level == 5
             assert list(call(peer, "WorldLevelAchieveList", 28).unlock_world_levels) == list(range(6))
-            assert call(peer, "ChangeWorldLevel", 29, world_level=0).status == pb.StatusCode_OK
-            assert call(peer, "ChangeWorldLevel", 30, world_level=5).status == pb.StatusCode_OK
+            lower = call(peer, "ChangeWorldLevel", 29, world_level=0)
+            higher = call(peer, "ChangeWorldLevel", 30, world_level=5)
+            assert lower.status == higher.status == pb.StatusCode_OK
+            assert (lower.world_level, higher.world_level) == (0, 5)
+        for profile, selected in ((first, 1), (second, 5)):
+            reconnected, _, _ = login(game.port, identity.issue_ticket(*profile), reconnect=True)
+            with reconnected:
+                assert join(reconnected)[0].world_level == selected
     finally:
         game.stop()
     print("PASS native world-level trial, captain gates, tier switch, replay, old saves, player isolation and restart.")

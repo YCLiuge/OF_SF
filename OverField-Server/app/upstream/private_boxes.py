@@ -89,9 +89,12 @@ def level_reward(pool, grade, level):
 
 
 def field_chest_loot(session, supply):
-    from private_ground_loot import drop_pools, equipment_level, loot_limits
+    from private_ground_loot import drop_pools, equipment_level, field_equipment, loot_limits
+    from private_world_levels import map_chest_equipment_cap
     pid = session.player_id
-    level, grade, max_level = loot_limits(pid)
+    level, grade, max_level = loot_limits(pid, world_bonuses=True)
+    if supply:
+        max_level = map_chest_equipment_cap(level, grade - 1, max_level)
     coins = level_reward(1000001,grade,level)["item_max_count"]
     if supply:
         # The official sample contains 76 coins; its exact variance/fatigue
@@ -102,7 +105,7 @@ def field_chest_loot(session, supply):
     tags = [tag for tag in (2,3) if gear[tag]]
     for _ in range(random.randint(1,2) if tags else 0):
         tag = random.choice(tags)
-        item = random.choice(gear[tag])
+        item = field_equipment(tag, grade - 1, random)
         rewards.append(make_item(item,1,pid,equipment_level=equipment_level(item,tag,max_level)))
     if supply:
         stone = level_reward(1000011,grade,level)
