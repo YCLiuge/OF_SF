@@ -186,8 +186,8 @@ def run(root, resources):
     host.pose_flush_interval = 3600
     profiles = [identity.create_profile(name) for name in ("姿态甲", "姿态乙", "姿态丙")]
 
-    def connect(profile):
-        sock, _, uid = login(host.port, identity.issue_ticket(*profile))
+    def connect(profile, *, reconnect=False):
+        sock, _, uid = login(host.port, identity.issue_ticket(*profile), reconnect=reconnect)
         _, view = join_after_intro(sock)
         return sock, uid, view
 
@@ -291,7 +291,7 @@ def run(root, resources):
             with host.lock:
                 assert not host.pending_publish
                 assert not any(p.player_id == bid for group in host.scene_members.values() for p in group)
-            b2, uid2, initial = connect(profiles[1])
+            b2, uid2, initial = connect(profiles[1], reconnect=True)
             sockets.enter_context(b2)
             assert bid == uid2 and initial.data.channel_label == 1
 
@@ -320,7 +320,7 @@ def run(root, resources):
             with host.lock:
                 assert uid in host.pending_poses and uid in host.pending_reclaims and not host.pending_publish
                 db.conn.execute("DROP TRIGGER fail_exit")
-            a2, uid2, saved = connect(profiles[0])
+            a2, uid2, saved = connect(profiles[0], reconnect=True)
             sockets.enter_context(a2)
             lead = next(p for p in saved.data.players if p.player_id == uid).team.char1
             assert uid2 == uid and (lead.pos.x, lead.rot.y) == (42, 83)
@@ -359,7 +359,7 @@ def run(root, resources):
             pass
 
         # Keep a dirty pose through permanent storage failure at shutdown, then retry on restart.
-        connected, _, _ = connect(profiles[0])
+        connected, _, _ = connect(profiles[0], reconnect=True)
         with connected:
             movement(connected,pos=44)
             fence(connected)
@@ -383,8 +383,8 @@ def late_join(root, resources):
     pos = pb.Vector3(x=16055, y=3702, z=-4223, decimal_places=3)
     rot = pb.Vector3(x=-1, y=80, z=22, decimal_places=2)
 
-    def connect(index):
-        sock, _, uid = login(host.port, identity.issue_ticket(*profiles[index]))
+    def connect(index, *, reconnect=False):
+        sock, _, uid = login(host.port, identity.issue_ticket(*profiles[index]), reconnect=reconnect)
         _, scene = join_after_intro(sock)
         return sock, uid, scene.data
 
@@ -460,14 +460,14 @@ def late_join(root, resources):
             assert event(a, bid, pb.SceneActionType_ENTER).player.player_id == bid
             b.close()
             event(a, bid, pb.SceneActionType_LEAVE)
-            b, same, restored = connect(1)
+            b, same, restored = connect(1, reconnect=True)
             stack.enter_context(b)
             assert bid == same and {p.player_id for p in restored.players} == {aid, bid}
             has_pose(actor(restored, aid))
             assert event(a, bid, pb.SceneActionType_ENTER).player.player_id == bid
             a.close()
             event(b, aid, pb.SceneActionType_LEAVE)
-            a, same, restored = connect(0)
+            a, same, restored = connect(0, reconnect=True)
             stack.enter_context(a)
             assert same == aid
             has_pose(actor(restored, aid))

@@ -37,8 +37,8 @@ def run(root,resources):
     accounts=[identity.create_profile(n) for n in ("标记甲","标记乙")]
     configure(root,{"monster_gift_percent":50,"ordinary_ground_drop_percent":100})
     host=LocalGameService(identity,root,resources,port=0)
-    def connect(i):
-        sock,_,pid=login(host.port,identity.issue_ticket(*accounts[i]))
+    def connect(i, *, reconnect=False):
+        sock,_,pid=login(host.port,identity.issue_ticket(*accounts[i]), reconnect=reconnect)
         return sock,pid,join(sock)[1].data
     host.start()
     try:
@@ -77,8 +77,9 @@ def run(root,resources):
         host.stop()
         host=LocalGameService(identity,root,resources,port=0)
         host.start()
-        a,_,_=connect(0)
+        a,_,scene=connect(0, reconnect=True)
         with a,patch("private_encounter_gifts.random",Mock()) as rng:
+            assert scene.scene_id == 1
             rng.randrange.side_effect=[99]
             assert marks(a,25,[1001,1002])=={1001:BOX,1002:0}
             opened=open_chest(a,26,idx)

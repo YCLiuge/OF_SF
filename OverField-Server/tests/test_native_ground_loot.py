@@ -78,8 +78,8 @@ def run(root,resources):
     accounts = [identity.create_profile(name) for name in ("掉落甲","掉落乙")]
     configure(root,{"monster_gift_percent":0,"ordinary_ground_drop_percent":100})
     host = LocalGameService(identity,root,resources,port=0)
-    def connect(i):
-        sock,_,pid = login(host.port,identity.issue_ticket(*accounts[i]))
+    def connect(i, *, reconnect=False):
+        sock,_,pid = login(host.port,identity.issue_ticket(*accounts[i]), reconnect=reconnect)
         main,scene = join(sock)
         assert (main.player_drop_rate_info.kill_drop_rate,main.player_drop_rate_info.treasure_drop_rate)==(100,100)
         return sock,pid,scene.data
@@ -156,7 +156,7 @@ def run(root,resources):
         host.stop()
         host = LocalGameService(identity,root,resources,port=0)
         host.start()
-        a,_,scene = connect(0)
+        a,_,scene = connect(0, reconnect=True)
         with a:
             assert len(scene.drop_items)==1 and scene.drop_items[0].index==gift.index
             assert list(scene.drop_items[0].items)==[gift.items[1]]

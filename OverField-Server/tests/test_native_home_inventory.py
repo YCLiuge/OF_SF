@@ -144,6 +144,7 @@ def run(state, resources):
         a, again, totals, occupied = connect(owner)
         with a:
             assert again == uid and totals == [FURNITURE_COPIES] and occupied[ARCADE] == 1
+            switch(a, uid)
             reply, totals, release = request(a, "TakeOutFurniture", furniture_id=fid, is_put_in_package=True)
             assert reply.status == ok and totals == [FURNITURE_COPIES] and release == [1]
             retry, _, release = request(a, "TakeOutFurniture", furniture_id=fid, is_put_in_package=True)
