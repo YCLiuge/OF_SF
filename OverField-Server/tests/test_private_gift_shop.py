@@ -78,11 +78,30 @@ def run(root, resources):
                 assert send(other, "MonthCardReward", 49).status == pb.StatusCode_OK
                 for packet, title in enumerate(("菱石 ×60", "花之时", "高级通行证 2026-11-01"), 50):
                     offer = offers[title]
-                    assert send(other, "OperateMails", packet, operate_type=pb.MailOperateType_CLAIM, mail_id=offer.mail_id).status == pb.StatusCode_OK
+                    purchase = send(other, "OperateMails", packet, operate_type=pb.MailOperateType_CLAIM, mail_id=offer.mail_id)
+                    assert purchase.status == pb.StatusCode_OK
+                    if title.startswith("高级通行证"):
+                        assert [(r.main_item.item_id, r.main_item.base_item.num) for r in purchase.claim_result] == [(108, 680)]
                 assert coins(second) == before + 300 + 120 + 680
                 with game.lock, db.conn:
-                    assert db.conn.execute("SELECT v FROM player_kv WHERE player_id=? AND ns='private_pass' AND k='10190'", (second,)).fetchone()[0] == 1
+                    from private_battle_pass import LEVEL_GATED_PURCHASE
+                    assert db.conn.execute("SELECT v FROM player_kv WHERE player_id=? AND ns='private_pass' AND k='10190'", (second,)).fetchone()[0] == LEVEL_GATED_PURCHASE
                     assert private_gifts.claim(second,300,1,uuid4().hex)[0] == pb.StatusCode_SHOP_GRID_BUY_NUM_LIMIT
+                season = 260815070
+                tier = "GetActivityBattlePassLevelReward"
+                locked = send(other, tier, 70, activity_battle_pass_id=season, level=1)
+                assert locked.status == pb.StatusCode_BattlePass_LevelLimit and not locked.rewards
+                empty = send(other, tier, 71, activity_battle_pass_id=season)
+                assert empty.status == pb.StatusCode_OK and not empty.rewards
+                level = send(other, "ActivityBattlePassBuyExp", 72, activity_battle_pass_id=season)
+                assert level.status == pb.StatusCode_OK and level.battle_pass_lv == 1
+                locked = send(other, tier, 73, activity_battle_pass_id=season, level=2)
+                assert locked.status == pb.StatusCode_BattlePass_LevelLimit and not locked.rewards
+                earned = send(other, tier, 74, activity_battle_pass_id=season)
+                assert earned.status == pb.StatusCode_OK
+                assert [reward.main_item.item_id for reward in earned.rewards] == [101, 4201072]
+                repeat = send(other, tier, 75, activity_battle_pass_id=season, level=1)
+                assert repeat.status == pb.StatusCode_BattlePass_LvRewarded and not repeat.rewards
                 assert send(other, "UseRedemptionCode", 55, code="OFPASS").status == pb.StatusCode_SHOP_GRID_BUY_NUM_LIMIT
                 # A failed ordinary attachment rolls back every preceding shop gift in a bulk operation.
                 with game.lock, db.conn:

@@ -14,6 +14,9 @@ from utils.res_loader import res
 
 
 WISH = 260326131
+# Value 1 records purchases that already paid the entire premium track.
+LEGACY_PREPAID = 1
+LEVEL_GATED_PURCHASE = 2
 
 
 def _read(player, ns, key, default=0):
@@ -172,15 +175,15 @@ def _pass_info(session, notice, row, template, instant):
     info.total_exp = _read(player, "pass_xp", aid)
     info.level, info.current_exp = _level(template, info.total_exp)
     info.week_exp = _read(player, "pass_week_xp", f"{aid}:{_period(instant)[1]}")
-    prepaid = bool(_read(player, "private_pass", payment_key(row, template)))
-    info.has_buy = prepaid or bool(_read(player, "pass_card", aid))
+    purchase = _read(player, "private_pass", payment_key(row, template))
+    info.has_buy = bool(purchase or _read(player, "pass_card", aid))
     keys = _claim_keys(player, "pass_level", aid)
     for tier in template["battle_pass_level_ups"]:
         level = tier["level"]
         if f"{aid}:{level}:free" in keys:
             info.free_lv_reward_lst.append(level)
-        # The existing private gift grants the entire premium track on purchase.
-        if (prepaid and len(tier.get("battle_pass_reward", ())) > 1) or f"{aid}:{level}:paid" in keys:
+        if (purchase == LEGACY_PREPAID and len(tier.get("battle_pass_reward", ())) > 1
+                or f"{aid}:{level}:paid" in keys):
             info.payment_lv_reward_lst.append(level)
     claims = _claim_keys(player, "pass_goal", aid)
     goals = list(_goals(template, instant))
@@ -300,8 +303,9 @@ def level_reward(session, req, rsp):
     player, aid = session.player_id, season_key(row)
     level, _ = _level(template, _read(player, "pass_xp", aid))
     tiers = template["battle_pass_level_ups"]
-    prepaid = bool(_read(player, "private_pass", payment_key(row, template)))
-    activated = not prepaid and bool(_read(player, "pass_card", aid))
+    purchase = _read(player, "private_pass", payment_key(row, template))
+    prepaid = purchase == LEGACY_PREPAID
+    activated = not prepaid and bool(purchase or _read(player, "pass_card", aid))
     if req.level:
         tier = next((t for t in tiers if t["level"] == req.level), None)
         if not tier:
