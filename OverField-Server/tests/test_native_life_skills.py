@@ -24,6 +24,14 @@ def run(root, resources):
     now = [epoch]
     ok = pb.StatusCode_OK
     skills = {1:30100, 2:30100, 3:34300, 4:35100, 5:33100, 6:36100}
+    catalog = {
+        1: (30100, 30200, 30300, 30400, 30500, 30600),
+        2: (30100, 30200, 30300, 30400, 30500, 30600),
+        3: (34100, 34200, 34300, 34400, 34500),
+        4: (35100, 35200, 35300, 35400, 35500),
+        5: (33100, 33200, 33300, 33400, 33500),
+        6: (36100,),
+    }
 
     def connect(index):
         sock, _, uid = login(game.port, identity.issue_ticket(*profiles[index]))
@@ -42,10 +50,20 @@ def run(root, resources):
     def learn(sock, kind, skill, packet=99, fast=False):
         return call(sock, "LifeSkillLevelUp", packet, life_type=kind, skill_id=skill, is_force_study=fast)
 
+    def study_progress(kind, entries):
+        assert tuple(skill.skill_id for skill in entries) == catalog[kind]
+        return {skill.skill_id: (skill.lv, skill.start_study_time)
+                for skill in entries if skill.lv or skill.start_study_time}
+
     def listing(sock, kind):
         rsp = call(sock, "GetLifeSkill", 7, life_type=kind)
         assert rsp.status == ok and rsp.life_type == kind
-        return {s.skill_id:(s.lv,s.start_study_time) for s in rsp.skill_info}
+        return study_progress(kind, rsp.skill_info)
+
+    def life_info(sock, kind):
+        rsp = call(sock, "GetLifeInfo", 130, life_type=kind)
+        assert rsp.status == ok and rsp.life_base_info.life_type == rsp.life_skill.life_type == kind
+        return study_progress(kind, rsp.life_skill.life_skill_info)
 
     def quota(sock, owner):
         assert call(sock, "ChangeSceneChannel", 8, scene_id=9999, channel_label=owner).status == ok
@@ -57,6 +75,12 @@ def run(root, resources):
             a, owner = connect(0)
             b, other = connect(1)
             with a, b:
+                # An old miscategorized row must not populate another profession tab.
+                with game.lock, db.conn:
+                    db.conn.execute("INSERT INTO realm_life_study(player,kind,skill,level) VALUES(?,?,?,?)",
+                                    (owner, pb.LIFE_TYPE_Cooking, 33100, 1))
+                for kind in catalog:
+                    assert not listing(a, kind) and not life_info(a, kind)
                 assert learn(a, 0, 34300).status == pb.StatusCode_BAD_REQ
                 assert learn(a, 3, 36100).status == pb.StatusCode_PlayerLifeSkillNotExist
                 assert learn(a, 3, 34300, fast=True).status == pb.StatusCode_BAD_REQ
@@ -126,8 +150,7 @@ def run(root, resources):
                 notice=next_msg(a,MsgId.LifeSkillLevelUpNotice,pb.LifeSkillLevelUpNotice)
                 assert {row.life_type:[(s.skill_id,s.lv,s.start_study_time) for s in row.life_skill_info]
                         for row in notice.life_skills} == {k:[(v,1,0)] for k,v in skills.items() if k!=3}
-                entry=call(a,"GetLifeInfo",130,life_type=3).life_skill
-                assert [(r.skill_id,r.lv,r.start_study_time) for r in entry.life_skill_info]==[(34300,1,epoch+18)]
+                assert life_info(a, 3) == {34300: (1, epoch + 18)}
                 now[0]=epoch+18+3600
                 assert listing(a,3)=={34300:(2,0)}
                 assert quota(a,other)==13 and quota(b,owner)==27

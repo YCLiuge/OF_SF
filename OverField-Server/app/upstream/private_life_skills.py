@@ -32,10 +32,14 @@ def clock():
     return int(time.time())
 
 
-def tiers(kind, skill):
+def catalog(kind):
     resource, prefix, _ = DISCIPLINES[kind]
-    group = prefix + "_spell"
-    return res.index(resource, group).get(skill, {}).get(group + "_items", ())
+    return res.index(resource, prefix + "_spell")
+
+
+def tiers(kind, skill):
+    _, prefix, _ = DISCIPLINES[kind]
+    return catalog(kind).get(skill, {}).get(prefix + "_spell_items", ())
 
 
 def import_legacy(player):
@@ -63,8 +67,14 @@ def import_legacy(player):
 
 
 def write_entries(player, kind, output):
-    for skill, level, start in db.conn.execute(
-            "SELECT skill,level,start FROM realm_life_study WHERE player=? AND kind=? ORDER BY skill", (player, kind)):
+    # The native profession models initialize from these snapshots. Persisted rows
+    # only describe study progress, so include the unlearned entries as level zero.
+    rows = db.conn.execute(
+        "SELECT skill,level,start FROM realm_life_study WHERE player=? AND kind=?", (player, kind),
+    )
+    progress = {skill: (level, start) for skill, level, start in rows}
+    for skill in catalog(kind):
+        level, start = progress.get(skill, (0, 0))
         output.add(skill_id=skill, lv=level, start_study_time=start)
 
 

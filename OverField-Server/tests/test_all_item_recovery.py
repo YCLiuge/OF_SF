@@ -110,7 +110,8 @@ def run(state, resources):
             assert unlocked and len(visible) >= 7000
             assert {i.item_id:i.base_item.num for i in visible if i.item_id in wallet} == wallet
             counts = {i.item_id:i.base_item.num for i in visible if i.item_tag == pb.EBagItemTag_Furniture}
-            assert len(counts) == 768 and counts[used] == FURNITURE_COPIES
+            assert len(counts) == 732 and counts[used] == FURNITURE_COPIES
+            assert 5046021 in counts and 5046031 not in counts
             assert counts[free] == FURNITURE_COPIES+1 and counts[orphan] == 13
             assert ready_inventory(sock, 300) == (False, [])
     finally:

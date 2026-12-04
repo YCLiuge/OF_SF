@@ -1,10 +1,13 @@
 """Private home load is measured in national furniture points; owner object quotas are separate."""
+from private_furniture_catalog import MISSING_FURNITURE_MODELS
 from proto import net_pb2 as pb
 from utils import db
 from utils.res_loader import res
 
 
 def points(template):
+    if template in MISSING_FURNITURE_MODELS:
+        return 0
     row = res.index("HomeItem", "home_item", "item_i_d").get(template, {})
     return row.get("home_item_point_num", 0)
 

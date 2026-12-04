@@ -1,6 +1,7 @@
 """Validate and restore the exporting player's home layout."""
 from collections import Counter
 
+from private_furniture_catalog import MISSING_FURNITURE_MODELS
 from proto import net_pb2 as pb
 from save_import_data import HOME_LIMIT
 from utils import db
@@ -43,8 +44,16 @@ def restore(player, channel, layout):
     for template, count in Counter(entry[1] for entry in layout).items():
         raw = db.get_item_detail(player, template)
         available = pb.ItemDetail.FromString(raw).main_item.base_item.num if raw else 0
-        bag_adjust(player, template, -min(available, count))
+        if template in MISSING_FURNITURE_MODELS:
+            # Imported stacks describe total ownership, including placed copies.
+            # If the bag capture omitted it, preserve the copies known from the layout.
+            if count > available:
+                bag_adjust(player, template, count - available)
+        else:
+            bag_adjust(player, template, -min(available, count))
     for _, template, pos, rotation, layer in layout:
+        if template in MISSING_FURNITURE_MODELS:
+            continue
         fid = fresh_id(player, HOME, channel)
         item = pb.FurnitureDetailsInfo(furniture_id=fid, furniture_item_id=template, layer_num=layer)
         item.pos.x, item.pos.y, item.pos.z, item.pos.decimal_places = pos

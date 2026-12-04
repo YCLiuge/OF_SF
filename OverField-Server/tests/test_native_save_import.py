@@ -199,6 +199,12 @@ def run(root,resources):
     try:project_file(root/"ambiguous.zip");raise AssertionError("multiple snapshots accepted")
     except ValueError:pass
     data["identity"]["public_label"] = data["identity"].pop("uid")
+    missing_trophy, missing_trophy_with_stock = 5046031, 5046032
+    data["home"].extend([
+        [3, missing_trophy, [0,0,0,0], [0,0,0,0], 0],
+        [4, missing_trophy_with_stock, [0,0,0,0], [0,0,0,0], 0],
+    ])
+    data["stacks"].append([missing_trophy_with_stock, 7])
     credentials={"username":"import_test_a","password":"private-example-pass"}
     other={"username":"import_test_b","password":"private-example-pass"}
     state=root/"realm";state.mkdir()
@@ -235,6 +241,7 @@ def run(root,resources):
         assert info["counts"]["可恢复宠物"]==1 and info["counts"]["缺少可用明细的宠物"]==2
         assert info["counts"]["成就获得日期"] == 1
         assert info["counts"]["家园家具"]==2 and info["counts"]["外观选择"]==6
+        assert info["counts"]["转入仓库的未实装家具"] == 2
         assert any("共 3 只" in msg and "明细 1 只" in msg for msg in info["warnings"])
         assert db.conn.execute("SELECT COUNT(*) FROM private_slots").fetchone()[0]==0
         key={"preview_id":info["preview_id"]}
@@ -265,6 +272,8 @@ def run(root,resources):
             assert (item.rotation.x,item.rotation.y,item.rotation.z,item.rotation.decimal_places)==(-20,160,-40,1)
         assert db.conn.execute("SELECT furniture_num FROM garden_info WHERE player_id=?",(pid,)).fetchone()==(2,)
         assert pb.ItemDetail.FromString(db.get_item_detail(pid,chair)).main_item.base_item.num==FURNITURE_COPIES+2
+        assert pb.ItemDetail.FromString(db.get_item_detail(pid, missing_trophy)).main_item.base_item.num == 1
+        assert pb.ItemDetail.FromString(db.get_item_detail(pid, missing_trophy_with_stock)).main_item.base_item.num == 7
         assert pb.ItemDetail.FromString(db.get_item_detail(pid,5001)).main_item.base_item.num==1
         assert db.get_players_info(pid,"phone_background,team_leader_badge")==[8203,5001]
         from private_appearance import phone_case

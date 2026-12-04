@@ -49,7 +49,8 @@ def run(directory,resources):
         definitions=game.entitlements
         assert {101,102,109,104,107,108,110,126}<=set(CURRENCY_IDS)
         assert not {1,10,11,115,116,6001,6002,6003,6004,6005,62101} & set(CURRENCY_IDS)
-        assert len(definitions.furniture)==768 and len(definitions.emoji)==314
+        assert len(definitions.furniture)==732 and len(definitions.emoji)==314
+        assert 5046021 in definitions.furniture and 5046031 not in definitions.furniture
         assert len(definitions.phone_items)==167
         tags = {tag: 0 for tag in (pb.EBagItemTag_Badge, pb.EBagItemTag_Umbrella, pb.EBagItemTag_Pendant, pb.EBagItemTag_AvatarFrame)}
         for raw in definitions.appearance_items.values():

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 
 from network.msg_id import MsgId
+from private_furniture_catalog import MISSING_FURNITURE_MODELS
 from proto import net_pb2 as pb
 from utils.res_loader import res
 
@@ -78,7 +79,8 @@ def catalog(starter_teachable_actions=True):
     achievements = {row["i_d"]:row for row in _rows("Achieve","achieve") if row.get("i_d")}
     animations = {row["i_d"] for row in _rows("Action","action_info") if row.get("anim_prefab")}
     furniture = {row["item_i_d"] for row in _rows("HomeItem","home_item")
-                 if row.get("path") and items.get(row.get("item_i_d"),{}).get("new_bag_item_tag")==pb.EBagItemTag_Furniture}
+                 if row.get("path") and row["item_i_d"] not in MISSING_FURNITURE_MODELS
+                 and items.get(row["item_i_d"], {}).get("new_bag_item_tag") == pb.EBagItemTag_Furniture}
     fashion = {row["item_i_d"] for row in _rows("Fashion","fashion_info")
                if row.get("asset_full_name") and items.get(row.get("item_i_d"),{}).get("new_bag_item_tag")==pb.EBagItemTag_Fashion}
     amounts = dict.fromkeys(furniture, FURNITURE_COPIES) | dict.fromkeys(fashion, 1)

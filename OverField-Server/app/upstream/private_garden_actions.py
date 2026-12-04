@@ -7,6 +7,7 @@ from proto import net_pb2 as pb
 from server.scene_data import room_members
 from utils import db
 from private_dungeons import grant
+from private_furniture_catalog import MISSING_FURNITURE_MODELS
 from private_channels import bag_adjust, count_here, held_furniture, return_hand, room_limit, tally, vacate_held
 from private_initial_queries import supply,table
 
@@ -37,6 +38,8 @@ def debit(s,item_id):
 
 def hand(session,req,rsp):
     if session.scene_id!=9999 or session.dungeon[0]:return pb.StatusCode_BAD_REQ
+    if req.item_id in MISSING_FURNITURE_MODELS:
+        return pb.StatusCode_CFG_NOT_FOUND
     pid=session.player_id
     row=held_furniture(pid)
     if row:
@@ -63,6 +66,8 @@ def put_away(session,req,rsp):
 def place(session, req, rsp):
     if session.scene_id!=9999 or session.dungeon[0] or req.furniture_id<0 or not req.furniture_item_id:
         return pb.StatusCode_BAD_REQ
+    if req.furniture_item_id in MISSING_FURNITURE_MODELS:
+        return pb.StatusCode_CFG_NOT_FOUND
     pid=session.player_id
     fid=req.furniture_id
     from private_garden_ids import chair_ids
@@ -113,6 +118,8 @@ def remove(session, req, rsp):
     if not row or session.dungeon[0]:return pb.StatusCode_FURNITURE_NOT_EXIST
     details=pb.FurnitureDetailsInfo.FromString(row[-1])
     if not req.is_put_in_package:
+        if details.furniture_item_id in MISSING_FURNITURE_MODELS:
+            return pb.StatusCode_CFG_NOT_FOUND
         if db.conn.execute("SELECT 1 FROM realm_hand_furniture WHERE player=?",(session.player_id,)).fetchone():
             return pb.StatusCode_CANT_HANDING_MORE
         db.conn.execute("INSERT INTO realm_hand_furniture VALUES(?,?,?)",(session.player_id,req.furniture_id,details.furniture_item_id))

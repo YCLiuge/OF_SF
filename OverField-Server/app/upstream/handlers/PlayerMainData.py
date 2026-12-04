@@ -148,7 +148,8 @@ class Handler(PacketHandler):
         rsp.phone_case=phone_case(player_id)
         from private_secondary_password import snapshot as secondary_status
         secondary_status(session, rsp)
-        from private_channels import occupied, return_hand
+        from private_channels import occupied, recover_missing_furniture, return_hand
+        recover_missing_furniture(player_id)
         return_hand(player_id)
         reserved = occupied(player_id)
         for template, count in reserved.items():

@@ -5,6 +5,7 @@ import unicodedata
 from network.msg_id import MsgId
 from private_channels import HOME, bag_adjust, room_limit, tally
 from utils.res_loader import res
+from private_furniture_catalog import MISSING_FURNITURE_MODELS
 from private_garden_actions import fresh_id, publish
 from proto import net_pb2 as pb
 from realm_uids import public_uid
@@ -92,6 +93,8 @@ def remove_all(session, req, rsp):
 
 
 def replace_layout(session, target):
+    if any(obj.furniture_item_id in MISSING_FURNITURE_MODELS for obj in target):
+        return pb.StatusCode_CFG_NOT_FOUND
     pid, channel = session.player_id, session.channel_id
     limit = room_limit(session)
     if limit is not None and len(target) > limit:

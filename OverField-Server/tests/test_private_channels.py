@@ -19,8 +19,8 @@ def run(root,resources):
     game=LocalGameService(ident,root,resources,port=0)
     templates=json.loads((resources/"data/PlazaMusic.json").read_bytes())["instruments"]
     t=templates[0]
-    def connect(n):
-        sock,auth,pid=login(game.port,ident.issue_ticket(*profiles[n]))
+    def connect(n, *, reconnect=False):
+        sock,auth,pid=login(game.port,ident.issue_ticket(*profiles[n]),reconnect=reconnect)
         main,scene=join_after_intro(sock)
         assert main.channel_label==main.channel_id==scene.data.channel_label==scene.data.channel_id
         return sock,pid,scene.data
@@ -106,7 +106,7 @@ def run(root,resources):
             assert put(b,303).status==pb.StatusCode_OK
             assert bag(bid)==5
         game.stop();game.start()
-        b,bid,scene=connect(1)
+        b,bid,scene=connect(1,reconnect=True)
         with b:
             # The earlier cross-scene departure refunded once; reconnecting another character or restarting cannot replay it.
             assert bag(aid)==5
@@ -155,7 +155,7 @@ def run(root,resources):
         with closing(sqlite3.connect(root/"game.sqlite")) as db,db:db.execute("DELETE FROM realm_garden_migration")
         stored_public(423)
         game.start()
-        a,_,scene=connect(0)
+        a,_,scene=connect(0,reconnect=True)
         with a:
             assert bag(aid)==5
             assert scene.channel_id==aid and set(scene.scene_garden_data.garden_furniture_info_map)=={200,201,423}

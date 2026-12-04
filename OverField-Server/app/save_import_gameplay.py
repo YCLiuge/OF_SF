@@ -357,7 +357,12 @@ def validate(data, *, entitlements=None):
         totals["可恢复宠物"]=len(pets["entries"])
         totals["缺少可用明细的宠物"]=pets["total"]-len(pets["entries"])
     if out.get("gather_totals"):totals["场景采集记录"]=len(out["gather_totals"])
-    if out.get("home"):totals["家园家具"]=len(out["home"])
+    if out.get("home"):
+        from private_furniture_catalog import MISSING_FURNITURE_MODELS
+        unavailable = sum(entry[1] in MISSING_FURNITURE_MODELS for entry in out["home"])
+        totals["家园家具"] = len(out["home"]) - unavailable
+        if unavailable:
+            totals["转入仓库的未实装家具"] = unavailable
     skipped=sum(len(data[k])-len(out[k]) for k in LABELS)-len(out.get("additional_quests",()))-len(out.get(HISTORY,()))
     if "profile_birthday" in out: totals["个人生日"] = 1
     if "profile_sign" in out:totals["个人签名"]=1

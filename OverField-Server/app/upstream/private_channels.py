@@ -1,6 +1,7 @@
 """Numbered public plazas and player-owned homes on original PC game channels."""
 from collections import Counter
 from network.msg_id import MsgId
+from private_furniture_catalog import MISSING_FURNITURE_MODELS
 from proto import net_pb2 as pb
 from server.scene_data import get_session
 from utils import db
@@ -204,6 +205,27 @@ def return_hand(player, session=None, *, expected=None):
     return fid
 
 
+def recover_missing_furniture(player):
+    """Refund placements when their owner enters, after the import receipt is sealed."""
+    placeholders = ",".join("?" for _ in MISSING_FURNITURE_MODELS)
+    rows = db.conn.execute(
+        f"SELECT channel,fid,template FROM temp.home_weights WHERE owner=? AND template IN ({placeholders})",
+        (player, *MISSING_FURNITURE_MODELS),
+    ).fetchall()
+    if not rows:
+        return
+    home = public_uid(player)
+    refunds = Counter()
+    for channel, fid, template in rows:
+        if channel == home:
+            db.conn.execute("DELETE FROM garden_residents WHERE owner=? AND furniture=?", (player, fid))
+        db.del_furniture(HOME, channel, player, fid)
+        refunds[template] += 1
+    for template, quantity in refunds.items():
+        bag_adjust(player, template, quantity)
+    tally(player, channel=home)
+
+
 def reclaim(pid,channel,player=None,*,notify_peers=False):
     rows=db.conn.execute("SELECT furniture_id,furniture_detail_blob FROM furnitures WHERE scene_id=? AND channel_id=? AND player_id=?",(HOME,channel,pid)).fetchall()
     if not rows:return []
@@ -258,6 +280,9 @@ def fill_garden(s,world):
     for _,_,pid,fid,raw in db.get_furniture(HOME,s.channel_id):
         obj=world.garden_furniture_info_map[fid]
         obj.ParseFromString(raw)
+        if obj.furniture_item_id in MISSING_FURNITURE_MODELS:
+            del world.garden_furniture_info_map[fid]
+            continue
         world.furniture_player_map[fid]=pid
         if pid!=owner:
             other=world.other_player_furniture_info_map[fid];other.player_id=pid;other.furniture_info.CopyFrom(obj)
@@ -278,6 +303,8 @@ def fill_garden(s,world):
         for player in players:
             if player in held:
                 fid,item=held[player]
+                if item in MISSING_FURNITURE_MODELS:
+                    continue
                 shown=world.player_handing_furniture_info_map[fid]
                 shown.player_id=player
                 shown.furniture_info.furniture_id=fid
