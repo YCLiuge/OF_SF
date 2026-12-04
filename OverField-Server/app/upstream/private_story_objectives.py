@@ -13,7 +13,7 @@ OBJECTIVES = {100032:(11000321,44,100033), 100034:(11000341,40,100035),
 MECHANISMS = {1000341:100034, 1000351:100035}
 
 
-def _record(session, step, value, notify=True):
+def _record(session, step, value, notify=True, *, update=None):
     aid, kind, next_step = OBJECTIVES[step]
     q = saved(session.player_id,step)
     if (q is None or q.status != pb.QuestStatus_InProgress or len(q.conditions)!=1
@@ -35,7 +35,14 @@ def _record(session, step, value, notify=True):
         c.status = q.status = pb.QuestStatus_Finish
         q.complete_count = 1
     save(session,q)
-    notice = pb.QuestNotice(status=pb.StatusCode_OK,quests=[q])
+    notice = update if update is not None else pb.QuestNotice(status=pb.StatusCode_OK)
+    # A batched quest event may already contain this step as in progress.
+    # Publish only its final state when the role already meets the objective.
+    announced = next((entry for entry in notice.quests if entry.quest_id == step), None)
+    if announced is None:
+        notice.quests.add().CopyFrom(q)
+    else:
+        announced.CopyFrom(q)
     if completed and next_step:
         successor = make_Quest(session.player_id,next_step)
         save(session,successor)
@@ -55,13 +62,13 @@ def at_fount(session):
             and abs(0.67179809*dx+0.74073431*dz)<=2.670020 and pos.y/100<=4.58632)
 
 
-def learned(session, notify=True):
+def learned(session, notify=True, *, update=None):
     from private_badge_tree import _owned
     if saved(session.player_id,100032) is None:
         return
     rule = res.index("Achieve","achieve")[11000321]
     if rule.get("param")==[101000000] and _owned(session.player_id,101000000):
-        _record(session,100032,1,notify)
+        _record(session,100032,1,notify,update=update)
 
 
 def explored(session, scene=1, notify=True):

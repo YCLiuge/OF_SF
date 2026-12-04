@@ -15,12 +15,14 @@ def run(root, resources):
     game.start()
     from itertools import count
     sequence=count(100)
-    def request(sock,name,wire_id=None,**fields):
+    def request(sock,name,wire_id=None,*,quest_updates=None,**fields):
         wire=next(sequence) if wire_id is None else wire_id
         raw=getattr(pb,name+"Req")(**fields).SerializeToString()
         sock.sendall(encode(getattr(MsgId,name+"Req"),raw,wire))
         for _ in range(256):
             hdr,raw=receive(sock)
+            if quest_updates is not None and hdr.msg_id==MsgId.QuestNotice:
+                quest_updates.extend(pb.QuestNotice.FromString(raw).quests)
             if hdr.msg_id==getattr(MsgId,name+"Rsp") and hdr.packet_id==wire:
                 return getattr(pb,name+"Rsp").FromString(raw)
         raise AssertionError(name)
@@ -108,7 +110,14 @@ def run(root, resources):
             assert accept(sock,1000003).quest.quest_id==100031
             assert request(sock,"NpcTalk",id=11000311).status==pb.StatusCode_BAD_REQ
             movement(sock,-2538,-2614,278)
-            assert request(sock,"NpcTalk",id=11000311).status==pb.StatusCode_OK
+            quest_updates = []
+            assert request(sock,"NpcTalk",id=11000311,quest_updates=quest_updates).status==pb.StatusCode_OK
+            request(sock,"PlayerPing",quest_updates=quest_updates)
+            assert [(q.quest_id,q.status) for q in quest_updates if q.quest_id in (100031,100032,100033)] == [
+                (100031,pb.QuestStatus_Finish),
+                (100032,pb.QuestStatus_Finish),
+                (100033,pb.QuestStatus_InProgress),
+            ]
             # The realm's unlocked star tree already satisfies the double-jump step.
             assert accept(sock,1000003).quest.quest_id==100033
             assert request(sock,"AbilityBadgePageBoxActive",page=1,box_id=31).status==pb.StatusCode_OK

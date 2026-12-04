@@ -68,8 +68,8 @@ def run(root, resources):
 
     def enter(profile):
         client, player, _ = login(server.port, ident.issue_ticket(*profile))
-        assert player.scene_id == 100
-        join(client)
+        main, scene = join(client)
+        assert player.scene_id == main.scene_id == scene.data.scene_id
         return client
 
     # An existing 1.1.12 player can already have a game database, scene and name when upgraded.
@@ -94,7 +94,9 @@ def run(root, resources):
             imported = get(a, "BeginnerGuideKey")
             assert (imported.status, imported.key, imported.value) == (pb.StatusCode_OK, "BeginnerGuideKey", "1001,2;1002,1")
             assert get(b, "BeginnerGuideKey").value == ""
-            assert put(a, "BeginnerGuideKey", "").status == pb.StatusCode_OK
+            cleared = put(a, "BeginnerGuideKey", "")
+            assert (cleared.status, cleared.value) == (pb.StatusCode_OK, "1001,2;")
+            assert get(a, "BeginnerGuideKey").value == "1001,2;"
             assert get(a, "ButtonModeState").value == ""
             stored = put(a, "ButtonModeState", "手动")
             assert (stored.status, stored.key, stored.value) == (pb.StatusCode_OK, "ButtonModeState", "手动")
@@ -128,9 +130,10 @@ def run(root, resources):
                 for chapter_id, reward in ((10000, 1000001), (10001, 1000101)):
                     chapter = pb.Chapter(chapter_id=chapter_id, rewarded_story_ids=[reward])
                     db.set_chapter(pid, chapter_id, chapter.SerializeToString())
-            assert get(a, "BeginnerGuideKey").value == "1003;"
-            assert put(a, "BeginnerGuideKey", "1001;1002,1003,1004").status == pb.StatusCode_OK
-            assert get(a, "BeginnerGuideKey").value == "1001,1003;1002,1004"
+            assert get(a, "BeginnerGuideKey").value == "1001,2,1003;"
+            stale = put(a, "BeginnerGuideKey", "1001;1001,1002,1003,1004")
+            assert (stale.status, stale.value) == (pb.StatusCode_OK, "1001,2,1003;1002,1004")
+            assert get(a, "BeginnerGuideKey").value == stale.value
             assert get(b, "BeginnerGuideKey").value == ""
     finally:
         server.stop()
@@ -142,7 +145,7 @@ def run(root, resources):
             assert get(b, "ButtonModeState").value == "自动"
             assert get(a, "BlessingTreeTutotal").value == ""
             assert get(b, "BlessingTreeTutotal").value == "1"
-            assert get(a, "BeginnerGuideKey").value == "1001,1003;1002,1004"
+            assert get(a, "BeginnerGuideKey").value == "1001,2,1003;1002,1004"
     finally:
         server.stop()
     # In the native client a verified reconnect can ask for archive settings before PlayerLogin.
@@ -158,6 +161,8 @@ def run(root, resources):
                 assert h.msg_id==MsgId.VerifyLoginTokenRsp and pb.VerifyLoginTokenRsp.FromString(b).status==pb.StatusCode_OK
                 with server.storage_lock:
                     assert get(c,"ButtonModeState").value==expected
+                    assert get(c, "BeginnerGuideKey").value == (
+                        "1001,2,1003;1002,1004" if profile == first else "")
                 assert get(c,"unused-key").value==""
                 c.sendall(encode(MsgId.PlayerLoginReq,b"",2))
                 h,b=receive(c)

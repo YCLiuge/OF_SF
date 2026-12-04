@@ -11,9 +11,9 @@ class Handler(PacketHandler):
         request = SetArchiveInfoReq.FromString(data)
         response = SetArchiveInfoRsp(status=StatusCode.StatusCode_OK)
         try:
-            set_value(session.player_id, request.key, request.value)
+            value = set_value(session.player_id, request.key, request.value)
         except ValueError:
             response.status = StatusCode.StatusCode_FAIL
         else:
-            response.key, response.value = request.key, request.value
+            response.key, response.value = request.key, value
         session.send(MsgId.SetArchiveInfoRsp, response, packet_id)

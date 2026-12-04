@@ -112,10 +112,9 @@ def starter_talk(session, req, packet_id):
     if req.talk_type != pb.NpcTalkReq.NpcTalkType_Npc or not goal or not at_fount(session):
         session.send(MsgId.NpcTalkRsp, pb.NpcTalkRsp(status=pb.StatusCode_BAD_REQ), packet_id)
         return
+    notice = None
     if goal.status == pb.QuestStatus_InProgress:
         notice = make_QuestNotice(session, [req.id])
-        if notice and notice.quests:
-            session.send(MsgId.QuestNotice, notice, 0)
     elif goal.status not in (pb.QuestStatus_Finish, pb.QuestStatus_Completed):
         session.send(MsgId.NpcTalkRsp, pb.NpcTalkRsp(status=pb.StatusCode_BAD_REQ), packet_id)
         return
@@ -126,14 +125,20 @@ def starter_talk(session, req, packet_id):
     new_unlock = TREE_UNLOCK not in functions
     if new_unlock:
         db.set_players_info(player, "unlock_functions", [*functions, TREE_UNLOCK])
+    from private_story_objectives import learned
+    # The default tree has already unlocked double jump. Sending an intermediate
+    # step forces the retail guide to open a node the player cannot activate twice.
+    if notice and notice.quests:
+        learned(session, notify=False, update=notice)
+        session.send(MsgId.QuestNotice, notice, 0)
+    else:
+        learned(session)
     session.send(MsgId.NpcTalkRsp, pb.NpcTalkRsp(status=pb.StatusCode_OK), packet_id)
     if pack.items:
         session.send(MsgId.PackNotice, pack, 0)
     if new_unlock:
         session.send(MsgId.PlayerUnlockFunctionNotice,
                      pb.PlayerUnlockFunctionNotice(status=pb.StatusCode_OK, unlock_functions=[TREE_UNLOCK]), 0)
-    from private_story_objectives import learned
-    learned(session)
 
 
 def list_badges(session, req, rsp):

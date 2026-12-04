@@ -8,6 +8,7 @@ MAX_KEY_BYTES = 256
 MAX_VALUE_BYTES = 32768
 # Guide.bytes, November 7 PC release, AllGuideDatas.guide.datas[*].i_d.
 NATIVE_GUIDES = ("1001", "1002", "1003")
+BEGINNER_GUIDE = "BeginnerGuideKey"
 
 
 def guide_ids(value):
@@ -16,7 +17,7 @@ def guide_ids(value):
 
 
 def _completed_guides(player, key, reader=None):
-    if key not in ("BeginnerGuideKey", "BlessingTreeTutotal"):
+    if key not in (BEGINNER_GUIDE, "BlessingTreeTutotal"):
         return False
     conn = reader if reader is not None else db.conn
     return bool(conn.execute("SELECT 1 FROM player_kv WHERE player_id=? AND ns='profile' AND k='guides_completed'",
@@ -31,6 +32,16 @@ def _finished_value(*values):
         done.update(guide_ids(pending))
     done.update(dict.fromkeys(NATIVE_GUIDES))
     return ",".join(done) + ";"
+
+
+def _merge_guide_progress(previous, value):
+    """Keep finished lessons if a reconnect submits a stale or empty queue."""
+    if not previous and not value:
+        return ""
+    finished, _, pending = value.partition(";")
+    done = guide_ids(previous.partition(";")[0]) | guide_ids(finished)
+    queued = (key for key in guide_ids(pending) if key not in done)
+    return ",".join(done) + ";" + ",".join(queued)
 
 
 def chapter_guide(player_id, value, reader):
@@ -85,16 +96,14 @@ def _execute(statement, params, reader=None):
 def get_value(player_id, key, reader=None):
     if len(key.encode("utf-8")) > MAX_KEY_BYTES:
         raise ValueError("Archive key too long")
-    # Both formats are read from one SQLite snapshot. An empty modern value
-    # overrides a legacy entry, and only the legacy format accepts UTF-8 blobs.
+    # Read both formats from one snapshot. A modern guide queue replaces the
+    # old queue but cannot discard completions already recorded in either save.
     current, value = _execute("""
-        SELECT a.value, CASE WHEN a.value IS NULL THEN
+        SELECT a.value, CASE WHEN a.value IS NULL OR ?2 = 'BeginnerGuideKey' THEN
             (SELECT v FROM player_kv WHERE player_id=?1 AND ns='archive' AND k=?2) END
         FROM (SELECT 1) LEFT JOIN private_archive a ON a.player_id=?1 AND a.key=?2
         """, (player_id, key), reader).fetchone()
-    if current is not None:
-        value = current
-    elif value is not None:
+    if value is not None:
         if isinstance(value, bytes) and len(value) <= MAX_VALUE_BYTES:
             try:
                 value = value.decode("utf-8")
@@ -102,9 +111,13 @@ def get_value(player_id, key, reader=None):
                 value = None
         if not isinstance(value, str) or len(value.encode("utf-8")) > MAX_VALUE_BYTES:
             value = None
+    if key == BEGINNER_GUIDE:
+        value = _merge_guide_progress(value or "", current if current is not None else value or "")
+    elif current is not None:
+        value = current
     if _completed_guides(player_id, key, reader):
         return "1" if key == "BlessingTreeTutotal" else _finished_value(value)
-    if key == "BeginnerGuideKey":
+    if key == BEGINNER_GUIDE:
         return chapter_guide(player_id, value or "", reader)
     return value if value is not None else ("1" if key == "BlessingTreeTutotal" else "")
 
@@ -115,14 +128,17 @@ def set_value(player_id, key, value):
     # A still-open client can save its old prompt queue after redeeming full progress.
     if _completed_guides(player_id, key):
         value = "1" if key == "BlessingTreeTutotal" else _finished_value(get_value(player_id, key), value)
-        if len(value) > MAX_VALUE_BYTES:
-            raise ValueError("Archive value too long")
+    elif key == BEGINNER_GUIDE:
+        value = _merge_guide_progress(get_value(player_id, key), value)
+    if len(value.encode("utf-8")) > MAX_VALUE_BYTES:
+        raise ValueError("Archive value too long")
     changed = _execute(
         "UPDATE private_archive SET value = ? WHERE player_id = ? AND key = ?", (value, player_id, key)
     ).rowcount
     if changed:
-        return
+        return value
     count, = db.conn.execute("SELECT count(*) FROM private_archive WHERE player_id = ?", (player_id,)).fetchone()
     if count >= MAX_KEYS:
         raise ValueError("Archive entry limit reached")
     db.conn.execute("INSERT INTO private_archive(player_id, key, value) VALUES (?, ?, ?)", (player_id, key, value))
+    return value
