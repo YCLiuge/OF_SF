@@ -28,10 +28,9 @@ class AccessError(ValueError):
 
 
 def grantable(operations):
-    # These two take an operator-chosen path on the server. Ordinary operators
-    # can select an existing resource version, but cannot export host files.
+    # File publication/import and scheduled realm update warnings are core operations.
     return {k for k, spec in operations.items() if spec["availability"] != "stopped"
-            and k not in {"release.publish", "resources.import"}}
+            and k not in {"release.publish", "resources.import", "update-warning"}}
 
 
 def validated_permissions(values, operations):

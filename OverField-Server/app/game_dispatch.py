@@ -265,8 +265,7 @@ class Assets:
                     raise
                 combat_audio_assets = None  # Older server source trees lack the audio correction.
             audio = (combat_audio_assets is not None and self.private_copy
-                     and getattr(self, "build", BUILD) == combat_audio_assets.BUILD
-                     and self.patch == combat_audio_assets.PATCH)
+                     and self.patch in combat_audio_assets.AUDIO_PATCHES)
             if edit_plaza or audio:
                 manifest_name = PREFIX + "_" + self.patch + ".bytes"
                 bundle_name = stock_bundle + ".bundle"
@@ -277,18 +276,20 @@ class Assets:
                 version, files = self.patch, {}
                 if edit_plaza:
                     version, files = plaza_assets.build(manifest, bundle, config, self.patch, PREFIX)
+                sound_inputs = ()
                 if audio:
-                    version, files = combat_audio_assets.apply(manifest, version, files, self.open_stock, PREFIX)
+                    version, files, sound_inputs = combat_audio_assets.apply(
+                        manifest, self.patch, version, files, self.open_stock, PREFIX)
                 if not files:
                     self.plaza_config, self.plaza_version = config, self.patch
                     return self.patch
                 if self.private_copy:
-                    # YooAsset may prune unreferenced cached assets. Preserve the three
-                    # stock inputs needed for switching calendars and returning to automatic mode.
+                    # YooAsset may prune original cached assets after an overlay.
                     issued = f"{PREFIX}_{version}"
                     receipt = hashlib.sha256(files[issued + ".bytes"]).hexdigest().encode()
                     self.preserve_stock(((manifest_name, manifest), (manifest_name[:-6]+".hash", hashlib.md5(manifest).hexdigest().encode()),
-                                         (bundle_name, bundle), (issued+".base", self.baseline_patch.encode()), (issued+".sha256", receipt)))
+                                         (bundle_name, bundle), *sound_inputs,
+                                         (issued+".base", self.baseline_patch.encode()), (issued+".sha256", receipt)))
                     # Continue serving the verified baseline even if a running player prunes its old cache.
                     self._meta[manifest_name] = (self.stock / manifest_name, series.patches[self.patch].digest)
                     hash_name = manifest_name[:-6] + ".hash"

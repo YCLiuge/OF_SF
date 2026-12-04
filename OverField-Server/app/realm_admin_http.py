@@ -294,7 +294,7 @@ class Handler(BaseHTTPRequestHandler):
         spec = admin.OPERATIONS.get(name) if path.startswith(OPERATIONS) else None
         if spec is None:
             return self.fail(404, "unknown_operation", "Unknown administration route.")
-        if name not in allowed:
+        if name not in allowed or (name == "update-warning" and principal["role"] != "root"):
             return self.fail(403, "forbidden", "Missing permission for this operation.")
         expected = "GET" if spec["readOnly"] else "POST"
         if self.command != expected:

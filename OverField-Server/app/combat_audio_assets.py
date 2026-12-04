@@ -1,28 +1,55 @@
-"""Derive two TapTap combat sound flags from the player's installed, verified resources."""
-from datetime import datetime, timedelta
+"""Restore authored PC axe swing sounds in the local YooAsset resource mirror."""
 import hashlib
 import struct
 import zlib
 
+from client_build_catalog import BILIBILI_EVENING, EVENING_PATCH, NOVEMBER_PATCH, PATCH, RESOURCE_SERIES
 from plaza_assets import _lz4
+from sprite_manifest import PINNED_MANIFESTS
 
-BUILD = "2026-10-21-14-05-50"
-PATCH = "2026-11-25-19-54-41"
-MANIFEST_SHA256 = "c5c6219f13c7cbac864e4cb04929979997fbe22e0d137ce5023edc89f52668c5"
-# Offsets in the uncompressed UnityFS data. In each pinned file exactly one byte
-# changes when the release phase's 使用音效 field is serialized as true.
-SKILLS = (
-    ("8e19ec0b83473bb7b96c19e507840b7f",
-     "dc46c00547acb81077b2b04c59e94c8719248ffb9466ff495da1d84e1222b2a2", 123424),
-    ("88e07470f9ced95ac67bfa9449d5a20c",
-     "8af7159f8f10960699340f3cf2865733fda239da3c9b6af159e4cd864cff07fa", 135356),
-)
+AUDIO_PATCHES = {PATCH, NOVEMBER_PATCH, EVENING_PATCH, BILIBILI_EVENING}
+
+_ENABLE = (b"\x00", b"\x01")
+_LOUDER = (struct.pack("<f", 0.30), struct.pack("<f", 0.45))
+# The offsets refer to decoded UnityFS data, pinned to the exact retail bytes.
+# 2020100–2: retain the stock clips and enable the three ground releases.
+# 2020300–3: enable the first release and raise only the swing clip gain.
+SKILLS = {
+    "8e19ec0b83473bb7b96c19e507840b7f": (
+        "dc46c00547acb81077b2b04c59e94c8719248ffb9466ff495da1d84e1222b2a2",
+        ((123424, *_ENABLE),),
+    ),
+    "88e07470f9ced95ac67bfa9449d5a20c": (
+        "8af7159f8f10960699340f3cf2865733fda239da3c9b6af159e4cd864cff07fa",
+        ((135356, *_ENABLE),),
+    ),
+    "9821ea4f9f8e614ce5ad67653e74781c": (
+        "00585d013d6d41f3268d43445ee7f915aa1ce139ee8656a620e3b5a3a51f5a6f",
+        ((131668, *_ENABLE),),
+    ),
+    "7b01fa32deb5b8dc8c638e389f75b9e7": (
+        "5fa1acf50e463bb251166b71cdcc96df19f784b07a28b4cc5586c4f1ce438fde",
+        ((273156, *_ENABLE), (273180, *_LOUDER)),
+    ),
+    "079b47c7999544ac0b0a96808e2c7406": (
+        "d14be71e1f306684f7ec2d95a1485e4759eafc72cb8dcbe9f7d1d7d3f2d8b428",
+        ((118716, *_LOUDER),),
+    ),
+    "ad92f19ad4e1e2571123ca94f6d601ea": (
+        "d5c67cab5dd50d2a4e685680362ea6fa93cc96f6cf873ca94a00f9602af5c391",
+        ((131004, *_LOUDER),),
+    ),
+    "b225c10ee93ff9e659a17812c7798262": (
+        "62c9c41ed12b21e914c7c43822738addb4b16b4758287b1dbdfdb7cd9cfa7fc9",
+        ((122212, *_LOUDER),),
+    ),
+}
 
 
-def _enable(blob, sha256, flag_position):
+def _edit_bundle(blob, sha256, edits):
     if hashlib.sha256(blob).hexdigest() != sha256:
         raise ValueError("Unknown battle-axe prefab")
-    header = blob.index(b"\0", blob.index(b"\0", 12) + 1) + 1
+    header = blob.index(b"\x00", blob.index(b"\x00", 12) + 1) + 1
     length, packed_size, info_size, flags = struct.unpack_from(">QIII", blob, header)
     if length != len(blob) or flags != 0x243:
         raise ValueError("Unexpected UnityFS header")
@@ -31,7 +58,7 @@ def _enable(blob, sha256, flag_position):
     count, = struct.unpack_from(">I", info, 16)
     cursor = (start + packed_size + 15) & ~15
     blocks = []
-    position = old_crc = new_crc = 0
+    position = old_crc = new_crc = applied = 0
     for index in range(count):
         entry = 20 + 10 * index
         size, compressed, mode = struct.unpack_from(">IIH", info, entry)
@@ -39,17 +66,24 @@ def _enable(blob, sha256, flag_position):
         cursor += compressed
         node = _lz4(raw, size) if mode else bytearray(raw)
         old_crc = zlib.crc32(node, old_crc)
-        if position <= flag_position < position + size:
-            at = flag_position - position
-            if node[at] != 0:
-                raise ValueError("Unexpected existing battle-axe sound flag")
-            node[at] = 1
+        changed = False
+        for offset, before, after in edits:
+            at = offset - position
+            if not 0 <= at < size:
+                continue
+            end = at + len(before)
+            if end > size or len(before) != len(after) or node[at:end] != before:
+                raise ValueError("Unexpected stock axe audio setting")
+            node[at:end] = after
+            applied += 1
+            changed = True
+        if changed:
             raw = node
             struct.pack_into(">IIH", info, entry, size, size, 0)
         new_crc = zlib.crc32(node, new_crc)
         blocks.append(raw)
         position += size
-    if cursor != len(blob) or flag_position >= position:
+    if cursor != len(blob) or applied != len(edits):
         raise ValueError("Unexpected battle-axe block layout")
     data_start = (start + len(info) + 15) & ~15
     out = bytearray(blob[:start])
@@ -66,39 +100,48 @@ def _record(raw, crc):
             + struct.pack("<Q", len(raw)))
 
 
-def apply(stock_manifest, version, files, open_stock, prefix):
-    """Compose with the selected calendar, or retain it if either input is unavailable."""
-    if hashlib.sha256(stock_manifest).hexdigest() != MANIFEST_SHA256:
-        return version, files
-    previous = prefix + "_" + version
+def _verified_manifest(manifest, patch):
+    if patch not in AUDIO_PATCHES:
+        return False
+    digest = hashlib.sha256(manifest).hexdigest()
+    return PINNED_MANIFESTS.get(patch) == digest or any(
+        (entry := series.patches.get(patch)) is not None and entry.digest == digest
+        for series in RESOURCE_SERIES.values()
+    )
+
+
+def apply(stock_manifest, patch, version, files, open_stock, prefix):
+    """Compose the corrected skills with the selected calendar."""
+    fallback = version, files, ()
+    if not _verified_manifest(stock_manifest, patch):
+        return fallback
+    previous = f"{prefix}_{version}"
     manifest = files.get(previous + ".bytes", stock_manifest)
-    if manifest.count(version.encode("ascii")) != 1:
-        return version, files
-    added = {}
+    marker = version.encode("ascii")
+    if manifest.count(marker) != 1:
+        return fallback
+    added, originals = {}, []
     try:
-        for digest, sha256, offset in SKILLS:
-            with open_stock(digest + ".bundle") as stream:
+        for digest, (sha256, edits) in SKILLS.items():
+            stock_name = digest + ".bundle"
+            with open_stock(stock_name) as stream:
                 original = stream.read()
-            changed, old_crc, new_crc = _enable(original, sha256, offset)
+            changed, old_crc, new_crc = _edit_bundle(original, sha256, edits)
             old = _record(original, old_crc)
             if manifest.count(old) != 1:
-                return version, files
+                return fallback
             manifest = manifest.replace(old, _record(changed, new_crc))
             added[hashlib.md5(changed).hexdigest() + ".bundle"] = changed
+            originals.append((stock_name, original))
     except (OSError, ValueError):
-        return version, files
-    from hidden_characters import package_version, supports_roster
-    digest = hashlib.sha256(manifest).hexdigest()
-    if supports_roster(version):
-        from client_build_catalog import source_edition
-        stamp = package_version(digest, source_edition(version))
-    else:
-        stamp = (datetime(2100, 1, 1) + timedelta(seconds=int(digest[:9], 16))).strftime("%Y-%m-%d-%H-%M-%S")
-    manifest = manifest.replace(version.encode("ascii"), stamp.encode("ascii"))
-    name = prefix + "_" + stamp
+        return fallback
+
+    from client_build_catalog import private_package_version
+    stamp = private_package_version(hashlib.sha256(manifest).hexdigest(), patch)
+    manifest = manifest.replace(marker, stamp.encode("ascii"))
+    name = f"{prefix}_{stamp}"
     served = {k: v for k, v in files.items() if k not in (previous + ".bytes", previous + ".hash")}
     served.update(added)
     served[name + ".bytes"] = manifest
     served[name + ".hash"] = hashlib.md5(manifest).hexdigest().encode("ascii")
-    return stamp, served
-
+    return stamp, served, tuple(originals)

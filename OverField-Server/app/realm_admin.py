@@ -3,6 +3,7 @@ from contextlib import closing
 from dataclasses import asdict, fields
 import json
 from pathlib import Path
+import re
 import sqlite3
 import sys
 from uuid import UUID
@@ -150,6 +151,8 @@ OPERATIONS = {
     "realm.status": operation("any", "Read local lifecycle and persistent record counts.", read_only=True),
     "realm.telemetry": operation("any", "读取区服运行指标、数据库体积、排期摘要与近期活跃角色。", read_only=True),
     "realm.stop": operation("running", "Request graceful shutdown of this server instance."),
+    "update-warning": operation("running", "向当前在线玩家发送两分钟后的区服更新滚动通知。",
+        {"operation_id": {"type": "string", "pattern": "^[a-f0-9]{32}$"}}, ("operation_id",)),
     "rules.catalog": operation("any", "查看副本星级奖励可用的原版奖励组合。", read_only=True),
     "rules.schedule": operation("any", "预设下次启动时生效的玩法参数。", NEXT_START_RULES, minimum=1),
     "rules.get": operation("any", "Read configured gameplay rules.", read_only=True),
@@ -339,6 +342,12 @@ def run(state, name, data, request_stop, expected=None, live_capacity=None, live
             raise ValueError("请指定 username 或 uid 其中一项。")
         verb = "grant" if name == "gm.grant" else "revoke"
         return realm_gm.operator(state, verb, account=data.get("username"), uid=data.get("uid"))
+    if name == "update-warning":
+        if not re.fullmatch(r"[a-f0-9]{32}", data["operation_id"]):
+            raise ValueError("Invalid operation_id")
+        if live_game is None:
+            raise StateBusy("Use the live realm's local operator API to announce an update.")
+        return live_game.warn_update(data["operation_id"])
     if name in ("capacity.get", "capacity.set"):
         if live_capacity is not None:
             return live_capacity(data.get("limit"))

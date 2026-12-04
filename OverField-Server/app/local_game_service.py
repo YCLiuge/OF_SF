@@ -4,6 +4,7 @@ from collections import deque
 from contextlib import ExitStack
 from itertools import islice
 import logging
+from math import ceil
 import os
 import queue
 from pathlib import Path
@@ -34,9 +35,11 @@ import realm_uids
 from online_identity import OnlineIdentity
 from remote_realm import RemoteRealm
 from local_identity import SLOT
+from state_lock import StateBusy
 
 _log = logging.getLogger("overfield.local.game")
 _runtime_owner = Lock()
+_UPDATE_WARNING_SECONDS = 120
 
 # These handlers affect the requester's stored data. Their network output and
 # after-commit callbacks may become visible only after the SQLite commit.
@@ -630,6 +633,35 @@ class LocalGameService:
         with self.scene_lock:
             return {slot: session.last_activity_at for slot, session in self.active.items()}
 
+    @staticmethod
+    def _update_notice(seconds):
+        delay = "2 分钟" if seconds == _UPDATE_WARNING_SECONDS else f"{seconds} 秒"
+        return pb.GmNotice(status=pb.StatusCode_OK, notice=[
+            f"服务器将在约 {delay}后更新并短暂重启，请提前结束当前操作。"
+        ])
+
+    def warn_update(self, operation_id):
+        with self.scene_lock:
+            if self.listener is None or self.closing.is_set():
+                raise StateBusy("The game realm is not accepting update warnings.")
+            if self._update_warning is not None:
+                current_id, deadline, recipients = self._update_warning
+                remaining = max(0, ceil(deadline - time.monotonic()))
+                if current_id == operation_id:
+                    return {"remaining_seconds": remaining, "recipients": recipients}
+                if remaining:
+                    raise StateBusy("Another update warning is already active.")
+
+            notice = self._update_notice(_UPDATE_WARNING_SECONDS).SerializeToString()
+            broadcast = broadcast_frames(MsgId.GmNotice, notice)
+            peers = tuple(s for s in self.active.values() if s.running and s.logged_in)
+            for session in peers:
+                session.send(MsgId.GmNotice, notice, 0, is_bin=True, broadcast=broadcast)
+            self._publish_pending()
+            deadline = time.monotonic() + _UPDATE_WARNING_SECONDS
+            self._update_warning = (operation_id, deadline, len(peers))
+            return {"remaining_seconds": _UPDATE_WARNING_SECONDS, "recipients": len(peers)}
+
     def kick_slot(self, slot, *, purge=False):
         with self.slot_available:
             with self.scene_lock:
@@ -707,6 +739,7 @@ class LocalGameService:
         self.connections=set()
         self.closing=Event()
         self.active={}
+        self._update_warning = None
         self.scene_members={}
         self.session_sequence=0
         self.pending_publish=set()
@@ -736,6 +769,7 @@ class LocalGameService:
             raise RuntimeError("A game realm is already running in this process")
         try:
             self.closing.clear()
+            self._update_warning = None
             self.next_pose_flush=time.monotonic()+self.pose_flush_interval
             self.data_dir.mkdir(parents=True,exist_ok=True)
             res_loader.init(self.resources)
@@ -1411,6 +1445,10 @@ class LocalGameService:
                 raise
             if msg_id == MsgId.PlayerMainDataReq:
                 s.start_at_plaza = False
+                if s.logged_in and self._update_warning is not None:
+                    remaining = ceil(self._update_warning[1] - time.monotonic())
+                    if remaining > 0:
+                        s.send(MsgId.GmNotice, self._update_notice(remaining), 0)
             if activity_at:
                 s.last_activity_at = max(s.last_activity_at, activity_at)
             scene_data.sync_chat_channels(s)
