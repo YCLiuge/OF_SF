@@ -478,6 +478,94 @@ def late_join(root, resources):
           "movement, channel/scene isolation and reconnect.")
 
 
+def loading_presence(root, resources):
+    identity = LocalIdentity(root / "identity.sqlite3")
+    observer, newcomer = [identity.create_profile(name) for name in ("加载中队长", "后进入队长")]
+    host = LocalGameService(identity, root, resources, port=0)
+    enter, leave = pb.SceneActionType_ENTER, pb.SceneActionType_LEAVE
+
+    def connect(profile, *, reconnect=False):
+        sock, _, uid = login(host.port, identity.issue_ticket(*profile), reconnect=reconnect)
+        _, scene = join_after_intro(sock)
+        return sock, uid, {p.player_id for p in scene.data.players}
+
+    def refresh(sock, channel):
+        assert call(sock, "ChangeSceneChannel", scene_id=9999, channel_label=channel).status == pb.StatusCode_OK
+        return next_msg(sock, MsgId.SceneDataNotice, pb.SceneDataNotice)
+
+    def heartbeat_retry(sock, observer_session, next_deadline):
+        with host.lock:
+            assert observer_session.scene_presence_ping_deadlines
+            observer_session.scene_presence_ping_deadlines = (0,) + next_deadline
+        # The heartbeat response precedes the asynchronous repaired presence.
+        return fence(sock)[1] + fence(sock)[1]
+
+    host.start()
+    try:
+        with ExitStack() as sockets:
+            a, aid, snapshot = connect(observer)
+            sockets.enter_context(a)
+            assert snapshot == {aid}
+            fence(a)
+            b, bid, snapshot = connect(newcomer)
+            sockets.enter_context(b)
+            assert snapshot == {aid, bid}
+            assert fence(a)[1] == [(bid, enter)]
+
+            # Simulate the client discarding the immediate event during scene
+            # setup. A stationary observer can recover on either heartbeat.
+            observer_session = host.active[observer[0]]
+            assert heartbeat_retry(a, observer_session, (float("inf"),)) == [(bid, enter)]
+            movement(a, char_id=999999, pos=10)
+            assert not fence(a)[1]
+            assert heartbeat_retry(a, observer_session, ()) == [(bid, enter)]
+            assert not fence(a)[1]
+
+            # A valid lead recorder confirms scene readiness and fences the
+            # last retry in front of subsequent movement.
+            movement(a, pos=11)
+            assert fence(a)[1] == [(bid, enter)]
+            movement(a, pos=12)
+            assert not fence(a)[1]
+
+            assert {p.player_id for p in refresh(a, 2).data.players} == {aid}
+            fence(a)
+            b.close()
+            with host.slot_available:
+                assert host.slot_available.wait_for(lambda: newcomer[0] not in host.active, timeout=5)
+            b, same, snapshot = connect(newcomer, reconnect=True)
+            sockets.enter_context(b)
+            assert same == bid and snapshot == {bid}
+            movement(a, pos=13)
+            assert not fence(a)[1]  # The other room must stay isolated.
+
+            assert {p.player_id for p in refresh(a, 1).data.players} == {aid, bid}
+            fence(a)
+            b.close()
+            with host.slot_available:
+                assert host.slot_available.wait_for(lambda: newcomer[0] not in host.active, timeout=5)
+            b, same, snapshot = connect(newcomer, reconnect=True)
+            sockets.enter_context(b)
+            assert same == bid and snapshot == {aid, bid}
+            assert fence(a)[1] == [(bid, leave), (bid, enter)]
+            movement(a, pos=14)
+            assert fence(a)[1] == [(bid, leave), (bid, enter)]
+            movement(a, pos=15)
+            assert not fence(a)[1]
+
+            # Moving away and back over the same connection also creates a
+            # new scene entity, even though the native UID remains unchanged.
+            refresh(a, 1)
+            refresh(b, 2)
+            refresh(b, 1)
+            assert fence(a)[1] == [(bid, leave), (bid, enter)]
+            movement(a, pos=16)
+            assert fence(a)[1] == [(bid, leave), (bid, enter)]
+    finally:
+        host.stop()
+    print("PASS scene presence recovery during loading, idle retries, room isolation and same-UID reentry.")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--resources", required=True, type=Path)
@@ -486,3 +574,5 @@ if __name__ == "__main__":
         run(Path(temp), args.resources)
     with TemporaryDirectory() as temp:
         late_join(Path(temp), args.resources)
+    with TemporaryDirectory() as temp:
+        loading_presence(Path(temp), args.resources)

@@ -40,6 +40,8 @@ from state_lock import StateBusy
 _log = logging.getLogger("overfield.local.game")
 _runtime_owner = Lock()
 _UPDATE_WARNING_SECONDS = 120
+_SCENE_PRESENCE_PING_DELAYS = (3.0, 18.0)
+_SCENE_PRESENCE_BATCH = 128
 
 # These handlers affect the requester's stored data. Their network output and
 # after-commit callbacks may become visible only after the SQLite commit.
@@ -303,6 +305,9 @@ class Session:
         self.pending_publish=None
         self.social_invite = self.social_clap = self.social_roll = None
         self.scene_membership=None
+        self.scene_visit = None
+        self.scene_presence_snapshot = None
+        self.scene_presence_ping_deadlines = ()
         self.world_view=None
         self.indexed_nearby = self.indexed_world = None
         self.sequence=1
@@ -340,6 +345,14 @@ class Session:
     def send(self,msg_id,message,packet_id,is_bin=False,*,inventory_snapshot=False,broadcast=None):
         if msg_id == MsgId.SceneDataNotice:
             self.world_view = None  # The client rebuilds its scene, including on same-room refresh.
+            if not is_bin and message.status == pb.StatusCode_OK:
+                room = (self.scene_id, self.channel_id)
+                self.scene_presence_snapshot = (room, {
+                    peer.player_id: peer.scene_visit for peer in self.social_rooms.get(room, ())
+                    if peer is not self and peer.running and peer.logged_in
+                })
+                now = time.monotonic()
+                self.scene_presence_ping_deadlines = tuple(now + delay for delay in _SCENE_PRESENCE_PING_DELAYS)
         if (not is_bin and not self.restored_roster and msg_id in
                 (MsgId.SceneDataNotice, MsgId.ServerSceneSyncDataNotice, MsgId.PlayerSceneSyncDataNotice)):
             from private_roster_view import legacy_scene
@@ -1234,15 +1247,23 @@ class LocalGameService:
         notice_sync.tod_time = int((21600 + time.time() * 50) % 86400)
         try:
             result = self.handlers[MsgId.PlayerSceneRecordReq].handle(session, body, packet_id)
+            # The native recorder sends only after the scene is loaded. The
+            # room may have changed while the client was applying its entry snapshot.
+            presence_ready = result is not None and session.scene_presence_snapshot is not None
+            if presence_ready:
+                self._stage_scene_presence(session)
             movement_frames = self._drain_scene_events(prepare_movement=True)
+            if result is not None:
+                self._movement(session, result)
         except BaseException:
             self._discard_pending()
             scene_data._scene_action.clear()
             scene_data._scene.clear()
             scene_data._rec_list.clear()
             raise
-        if result is not None:
-            self._movement(session, result)
+        if presence_ready:
+            session.scene_presence_snapshot = None
+            session.scene_presence_ping_deadlines = ()
         if movement_frames:
             # All frames are valid, and the public pose is ready. Writers use the
             # same FIFO, frame and byte limits as committed gameplay responses.
@@ -1451,6 +1472,13 @@ class LocalGameService:
                         s.send(MsgId.GmNotice, self._update_notice(remaining), 0)
             if activity_at:
                 s.last_activity_at = max(s.last_activity_at, activity_at)
+            if msg_id == MsgId.PlayerPingReq and s.scene_presence_ping_deadlines:
+                now = time.monotonic()
+                if now >= s.scene_presence_ping_deadlines[0]:
+                    # A stationary client may never send a scene recorder. An
+                    # early and a late heartbeat retry cover shorter and longer loads.
+                    self._stage_scene_presence(s)
+                    s.scene_presence_ping_deadlines = tuple(d for d in s.scene_presence_ping_deadlines if d > now)
             scene_data.sync_chat_channels(s)
             if previous_key != s.scene_membership:
                 from private_vehicle_seats import depart as leave_vehicle
@@ -1466,6 +1494,29 @@ class LocalGameService:
                 self._movement(s,result)
             self._publish_pending()
 
+    def _stage_scene_presence(self, session):
+        room, snapshot = session.scene_presence_snapshot
+        if room != session.scene_membership:
+            return
+        current = {peer.player_id: peer for peer in self.scene_members.get(room, ())
+                   if peer is not session and peer.running and peer.logged_in}
+        departed = ((pid, None) for pid, visit in snapshot.items()
+                    if pid not in current or current[pid].scene_visit is not visit)
+        arrivals = sorted((peer for pid, peer in current.items() if snapshot.get(pid) is not peer.scene_visit),
+                          key=lambda peer: peer.admission_order)
+        notice = pb.ServerSceneSyncDataNotice(status=pb.StatusCode_OK)
+        for changes in (departed, ((peer.player_id, peer.scene_player) for peer in arrivals)):
+            for pid, player in changes:
+                action = notice.data.add(player_id=pid).server_data.add()
+                action.action_type = pb.SceneActionType_LEAVE if player is None else pb.SceneActionType_ENTER
+                if player is not None:
+                    action.player.CopyFrom(player)
+                if len(notice.data) == _SCENE_PRESENCE_BATCH:
+                    session.send(MsgId.ServerSceneSyncDataNotice, notice, 0)
+                    notice.ClearField("data")
+        if notice.data:
+            session.send(MsgId.ServerSceneSyncDataNotice, notice, 0)
+
     def _index_scene(self,s,key):
         previous = s.scene_membership
         if previous == key:
@@ -1477,6 +1528,11 @@ class LocalGameService:
                 del self.scene_members[previous]
         if key is not None:
             self.scene_members.setdefault(key,set()).add(s)
+            s.scene_visit = object()
+        else:
+            s.scene_visit = None
+            s.scene_presence_snapshot = None
+            s.scene_presence_ping_deadlines = ()
         s.scene_membership=key
         s.world_view = None
 
