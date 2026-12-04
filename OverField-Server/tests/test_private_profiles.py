@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, closing
 from http.client import HTTPConnection
 import json
+import os
 from pathlib import Path
 import shutil
 import tempfile
@@ -12,6 +13,7 @@ import subprocess
 import sys
 from threading import Thread
 import unittest
+from unittest.mock import patch
 
 from local_identity import APPLICATION_ID, InvalidProfile, InvalidTicket, LocalIdentity, NicknameUnavailable
 from private_profiles import REALM, create_profile_server
@@ -49,6 +51,74 @@ class IdentityTest(unittest.TestCase):
         self.path=Path(self.tmp.name)/"identity.sqlite3"
         self.now=1000
         self.ids=LocalIdentity(self.path,clock=lambda:self.now)
+
+    def test_optional_public_player_ports(self):
+        with patch.dict(os.environ):
+            os.environ.pop("OF_PLAYER_PUBLIC_PORTS", None)
+            os.environ.pop("OF_PLAYER_PUBLIC_ENDPOINTS", None)
+            with serve(self.ids) as port:
+                status, legacy = request(port, "GET", "/local/v1/region")
+            self.assertEqual(status, 200)
+            self.assertNotIn("public_ports", legacy)
+            self.assertNotIn("public_endpoints", legacy)
+            self.assertNotIn("realm_id", legacy)
+
+            os.environ["OF_PLAYER_PUBLIC_PORTS"] = "18443, 443, 65535, 1, 40443, 8443, 28443, 38443"
+            with serve(self.ids) as port:
+                del os.environ["OF_PLAYER_PUBLIC_PORTS"]
+                status, region = request(port, "GET", "/local/v1/region")
+            self.assertEqual(status, 200)
+            self.assertRegex(region.pop("realm_id"), r"^[0-9a-f]{32}$")
+            self.assertEqual(region, dict(legacy, public_ports=[18443, 443, 65535, 1, 40443, 8443, 28443, 38443]))
+
+            os.environ["OF_PLAYER_PUBLIC_PORTS"] = " "
+            with serve(self.ids) as port:
+                self.assertEqual(request(port, "GET", "/local/v1/region"), (200, legacy))
+
+    def test_public_player_endpoints_and_realm_identity(self):
+        configured = "https://One.Example:20443/, https://two.example, https://[2001:DB8::1]:28443"
+        expected = ["https://one.example:20443", "https://two.example:443", "https://[2001:db8::1]:28443"]
+        with patch.dict(os.environ, OF_PLAYER_PUBLIC_PORTS="", OF_PLAYER_PUBLIC_ENDPOINTS=configured):
+            with serve(self.ids) as port:
+                status, region = request(port, "GET", "/local/v1/region")
+            self.assertEqual(status, 200)
+            self.assertNotIn("public_ports", region)
+            self.assertEqual(region["public_endpoints"], expected)
+            self.assertRegex(region["realm_id"], r"^[0-9a-f]{32}$")
+
+            os.environ["OF_PLAYER_PUBLIC_ENDPOINTS"] = "https://replacement.example:20443"
+            with serve(LocalIdentity(self.path)) as port:
+                _, restarted = request(port, "GET", "/local/v1/region")
+            self.assertEqual(restarted["realm_id"], region["realm_id"])
+            self.assertEqual(restarted["public_endpoints"], ["https://replacement.example:20443"])
+
+            with serve(LocalIdentity(self.path.with_name("another-realm.sqlite3"))) as port:
+                _, other = request(port, "GET", "/local/v1/region")
+            self.assertNotEqual(other["realm_id"], region["realm_id"])
+
+    def test_invalid_public_player_ports_fail_startup(self):
+        for configured in ("443,00443", "443,", "443,,18443", "1,2,3,4,5,6,7,8,9", "0", "65536", "-1",
+                           "+443", "8.0", "４４３", "gateway.example:443"):
+            with self.subTest(configured=configured), patch.dict(os.environ, OF_PLAYER_PUBLIC_PORTS=configured):
+                with self.assertRaisesRegex(ValueError, "OF_PLAYER_PUBLIC_PORTS"), closing(create_profile_server(self.ids, port=0)):
+                    pass
+
+    def test_invalid_public_player_endpoints_fail_startup(self):
+        for configured in ("http://one.example", "one.example:443", "https://one.example:0", "https://one.example:65536",
+                           "https://one.example:", "https://one.example/private", "https://one.example/#",
+                           "https://one.example/?", "https://user:secret@one.example", "https://one.example,",
+                           "https://ONE.EXAMPLE:443/,https://one.example", "https://[2001:db8::1]bad:443",
+                           "https://one.ex\nample", "https://bad_host.example"):
+            with self.subTest(configured=configured), patch.dict(os.environ, OF_PLAYER_PUBLIC_PORTS="",
+                                                                  OF_PLAYER_PUBLIC_ENDPOINTS=configured):
+                with self.assertRaisesRegex(ValueError, r"^OF_PLAYER_PUBLIC_ENDPOINTS.*commas\.$"), \
+                        closing(create_profile_server(self.ids, port=0)):
+                    pass
+
+        configured = "https://one.example,https://two.example"
+        with patch.dict(os.environ, OF_PLAYER_PUBLIC_PORTS="18443", OF_PLAYER_PUBLIC_ENDPOINTS=configured):
+            with self.assertRaisesRegex(ValueError, "list every line"), closing(create_profile_server(self.ids, port=0)):
+                pass
 
     def test_optional_content_catalog(self):
         path = self.path.parent / "of-contracts-content.json"

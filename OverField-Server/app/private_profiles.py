@@ -20,6 +20,21 @@ from local_identity import InvalidProfile, LocalIdentity, NicknameUnavailable
 
 
 REALM = "overfield-local-v1"
+MAX_PUBLIC_LINES = 8
+
+
+def _public_player_ports():
+    configured = os.environ.get("OF_PLAYER_PUBLIC_PORTS", "").strip()
+    if not configured:
+        return []
+    values = [value.strip() for value in configured.split(",", MAX_PUBLIC_LINES)]
+    error = "OF_PLAYER_PUBLIC_PORTS must list up to 8 distinct TCP ports in 1..65535, separated by commas."
+    if len(values) > MAX_PUBLIC_LINES or any(not re.fullmatch(r"[0-9]{1,5}", value) for value in values):
+        raise ValueError(error)
+    ports = [int(value) for value in values]
+    if len(ports) != len(set(ports)) or any(not 1 <= port <= 65535 for port in ports):
+        raise ValueError(error)
+    return ports
 
 
 def _hostname(value):
@@ -32,6 +47,47 @@ def _hostname(value):
                                        for part in value.split(".")):
             raise ValueError("Expected a host name or IP address")
         return value.lower()
+
+
+def _public_endpoint(value):
+    if len(value) > 270 or any(c in value for c in "?#") or any(c.isspace() or ord(c) < 32 for c in value):
+        raise ValueError()
+    parsed = urlsplit(value)
+    if (parsed.scheme != "https" or parsed.path not in ("", "/")
+            or not re.fullmatch(r"(?:[A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(?::[0-9]{1,5})?", parsed.netloc)):
+        raise ValueError()
+    host = _hostname(parsed.hostname)
+    port = 443 if parsed.port is None else parsed.port
+    if port == 0:
+        raise ValueError()
+    authority = f"[{host}]" if ":" in host else host
+    return f"https://{authority}:{port}"
+
+
+def _public_player_endpoints():
+    configured = os.environ.get("OF_PLAYER_PUBLIC_ENDPOINTS", "").strip()
+    if not configured:
+        return []
+    values = [value.strip() for value in configured.split(",", MAX_PUBLIC_LINES)]
+    error = "OF_PLAYER_PUBLIC_ENDPOINTS must list up to 8 distinct HTTPS origins, separated by commas."
+    if len(values) > MAX_PUBLIC_LINES:
+        raise ValueError(error)
+    try:
+        endpoints = [_public_endpoint(value) for value in values]
+    except ValueError:
+        raise ValueError(error) from None
+    if len(endpoints) != len(set(endpoints)):
+        raise ValueError(error)
+    return endpoints
+
+
+def _public_realm_id(identity):
+    with identity._write() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS realm_public_id (
+            id INTEGER PRIMARY KEY CHECK(id=1), value BLOB NOT NULL CHECK(length(value)=16))""")
+        db.execute("INSERT OR IGNORE INTO realm_public_id VALUES (1,randomblob(16))")
+        value, = db.execute("SELECT value FROM realm_public_id WHERE id=1").fetchone()
+    return value.hex()
 
 
 class ProfileHandler(BaseHTTPRequestHandler):
@@ -232,11 +288,16 @@ def create_profile_server(identity, *, bind_host="127.0.0.1", port=18881,
         raise ValueError("Advertise a reachable game host")
     if not 0 <= port <= 65535 or not 1 <= game_port <= 65535:
         raise ValueError("invalid port")
+    public_ports = _public_player_ports()
+    public_endpoints = _public_player_endpoints()
+    if public_ports and public_endpoints:
+        raise ValueError("Use OF_PLAYER_PUBLIC_PORTS for one hostname or list every line in OF_PLAYER_PUBLIC_ENDPOINTS.")
     hosts = {_hostname(h) for h in allowed_hosts}
     if not bind.is_unspecified:
         hosts.add(bind.compressed)
     hosts.add(advertised)
     hosts.update(("localhost", "127.0.0.1", "::1"))
+    realm_id = _public_realm_id(identity) if public_ports or public_endpoints else None
     class Server(ThreadingHTTPServer):
         address_family = socket.AF_INET6 if bind.version == 6 else socket.AF_INET
         daemon_threads = True
@@ -259,6 +320,12 @@ def create_profile_server(identity, *, bind_host="127.0.0.1", port=18881,
                                                  "badge_tree", "profile_birthday", "achievement_history", "map_achievement_history",
                                                  "home_furniture", "appearance_selection"],
                         "account_features":["captcha_lookup_v1","password_change_v1","first_launch_wait_v1","nickname_check_v1"]}
+    if public_ports:
+        service.region["public_ports"] = public_ports
+    if public_endpoints:
+        service.region["public_endpoints"] = public_endpoints
+    if realm_id:
+        service.region["realm_id"] = realm_id
     service.hostnames = frozenset(hosts)
     service.tls_context = tls_context
     return service
