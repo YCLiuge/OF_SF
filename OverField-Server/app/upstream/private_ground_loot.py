@@ -54,21 +54,40 @@ _FIELD_RARE_BOOST = (0, 19, 36, 52, 67, 80)
 _LOOT_LEVEL_SPAN = 10
 
 
-def loot_limits(player, *, supply=False, ordinary=False, legacy=False):
-    from private_world_levels import map_chest_equipment_cap, tiers
+def _tier_and_cap(selected):
+    from private_world_levels import tiers
 
-    captain, selected = db.get_players_info(player, "level,world_level")
     levels = tiers()
     tier = min(max(selected, min(levels)), max(levels))
-    maximum = levels[tier]["monster_level"]
+    return tier, levels[tier]["monster_level"]
+
+
+def _level_band(anchor, maximum):
+    return max(1, anchor - _LOOT_LEVEL_SPAN), maximum
+
+
+def combat_equipment_band(selected):
+    """Use the field combat range for scalable dungeon and challenge rewards."""
+    tier, cap = _tier_and_cap(selected)
+    if tier:
+        return _level_band(cap, cap)
+    return None
+
+
+def loot_limits(player, *, supply=False, ordinary=False, legacy=False, dungeon=False):
+    from private_world_levels import map_chest_equipment_cap
+
+    captain, selected = db.get_players_info(player, "level,world_level")
+    tier, maximum = _tier_and_cap(selected)
+    legacy = legacy or (dungeon and tier == 0)
     if legacy or (tier == 0 and ordinary):
         maximum = min(max(1, captain), maximum)
-    elif supply:
+    elif supply and not dungeon:
         maximum = map_chest_equipment_cap(captain, tier, maximum)
     # Before the first world trial, let the floor grow with the player.
     anchor = maximum if tier else min(captain, maximum)
-    minimum = 1 if legacy else max(1, anchor - _LOOT_LEVEL_SPAN)
-    return captain, tier + 1, (minimum, maximum)
+    band = (1, maximum) if legacy else _level_band(anchor, maximum)
+    return captain, tier + 1, band
 
 
 class GearPool(NamedTuple):
@@ -155,11 +174,16 @@ def field_equipment(tag, tier, band, rng):
     return rng.choice(rare if rng.randrange(population * 100) < rare_weight else common)
 
 
-def equipment_level(item, band):
+def equipment_levels(item, band):
     low, high = band
-    levels = _catalogue().levels[item]
+    levels = _catalogue().levels.get(item, ())
     start, stop = bisect_left(levels, low), bisect_right(levels, high)
-    return levels[random.randint(start, stop - 1)]
+    return levels[start:stop]
+
+
+def equipment_level(item, band):
+    levels = equipment_levels(item, band)
+    return levels[random.randint(0, len(levels) - 1)]
 
 
 def roll(session, *, encounter=False):

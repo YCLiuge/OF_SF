@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from network.msg_id import MsgId
 from private_gift_contents import BOSS_RUSH_BAGS, fixed_shop_gift, gift_amounts, reward_candidates
+from private_ground_loot import combat_equipment_band
 from proto import net_pb2 as pb
 from utils import db
 from utils.res_loader import res
@@ -93,7 +94,7 @@ def open_box(session, req, reply):
     if not stock or stock.main_item.WhichOneof("item")!="base_item" or stock.main_item.base_item.num<req.num:
         return pb.StatusCode_ITEM_NOT_ENOUGH
     level, world = db.get_players_info(player, "level,world_level")
-    equipment_level = None
+    equipment_level = equipment_band = None
     if req.item_id in BOSS_RUSH_BAGS:
         template = res.index("GiftBag", "gift_bag").get(req.item_id, {})
         if req.choose_item_id or not template or level < template.get("player_lv", 1):
@@ -103,7 +104,8 @@ def open_box(session, req, reply):
         amounts = _boss_rush_modules(level, world, req.num)
         if not amounts:
             return pb.StatusCode_CFG_NOT_FOUND
-        equipment_level = level
+        equipment_band = combat_equipment_band(world)
+        equipment_level = level if equipment_band is None else None
     else:
         amounts = gift_amounts(player, req.item_id, level, req.num, req.choose_item_id)
         if not amounts:
@@ -114,7 +116,8 @@ def open_box(session, req, reply):
         stock.main_item.base_item.num-=req.num
         db.set_item_detail(player,stock.SerializeToString(),req.item_id)
         notice.items.add().CopyFrom(stock)
-        shop.award(player, amounts, reply, notice, equipment_level=equipment_level, gift=True)
+        shop.award(player, amounts, reply, notice, equipment_level=equipment_level,
+                   equipment_band=equipment_band, gift=True)
     except (shop.UnsupportedGoods,OverflowError):
         db.conn.execute("ROLLBACK TO private_open_gift")
         del reply.items[:]

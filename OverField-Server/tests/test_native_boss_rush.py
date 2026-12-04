@@ -2,6 +2,7 @@
 import argparse
 from datetime import datetime
 from pathlib import Path
+from random import Random
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -114,6 +115,32 @@ def run(state,resources):
                         instances.add(main.armor.instance_id)
                         assert pb.ItemDetail.FromString(db.get_item_detail(owner, instance_id=main.armor.instance_id)) == detail_row
                 assert len(instances) == 3
+
+                with game.lock, db.conn:
+                    db.conn.execute("INSERT INTO player_kv VALUES(?, 'world_level', 'highest', 5)", (owner,))
+                    for box_id in (boxes, legacy_box):
+                        db.set_item_detail(owner, make_item(box_id, 24, owner).SerializeToString(), box_id)
+                assert call(a, "ChangeWorldLevel", world_level=5).status == ok
+                high_levels = set()
+                rules = _table("Armor", "armor")
+                curves = _table("Armor", "armor_property")
+                with patch("private_ground_loot.random", Random(0)):
+                    for box_id in (boxes, legacy_box):
+                        reward = call(a, "ItemUse", item_id=box_id, num=24)
+                        assert reward.status == ok and len(reward.items) == 24
+                        assert call(a, "ItemUse", item_id=box_id, num=24) == reward
+                        assert count(owner, box_id) == 0
+                        with game.lock:
+                            for item in reward.items:
+                                main = item.main_item
+                                assert main.item_id in module_ids and main.WhichOneof("item") == "armor"
+                                high_levels.add(main.armor.level)
+                                assert 90 <= main.armor.level <= 100
+                                curve = curves[rules[main.item_id]["armor_property_i_d"]]["armor_property_group_info"]
+                                group = curve[main.armor.property_index - 1]
+                                assert group["min_level"] <= main.armor.level <= group["max_level"]
+                                assert pb.ItemDetail.FromString(db.get_item_detail(owner, instance_id=main.armor.instance_id)) == item
+                assert min(high_levels) == 90 and max(high_levels) == 100
 
                 assert detail(a,owner).details[0].stage[0].teams[0].total_consume_time==2300
                 assert [r.rank_info.player_id for r in ranked(a).rank_info]==[owner] and not ranked(b).rank_info

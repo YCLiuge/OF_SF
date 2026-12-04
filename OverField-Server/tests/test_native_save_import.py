@@ -13,12 +13,13 @@ import zipfile
 from local_identity import LocalIdentity
 from local_game_service import LocalGameService,MsgId,pb
 from local_game_wire import encode,receive
+from private_badge_tree import RUN_UNLOCK
 from private_entitlements import CHAT_EMOTES_WITHOUT_SPRITES, FURNITURE_COPIES
 from private_profiles import create_profile_server
 from save_import_data import project_file
 from test_private_profiles import request
 from test_game_realm import login, next_msg
-from test_observed_initialization import call as native_call
+from test_observed_initialization import call as native_call, receive_reply
 from utils import db
 
 
@@ -90,6 +91,7 @@ def read_inherited_role(client,catalog):
     assert main is not None and scene is not None and main.scene_id==scene.data.scene_id
     assert actions==catalog.menu_actions
     assert stocked.issuperset(catalog.items) and stocked.issuperset(catalog.head_stickers)
+    assert RUN_UNLOCK in stocked
     heads=native_call(client,"UnlockHeadList")
     assert heads.status==pb.StatusCode_OK and set(heads.heads)==set(catalog.head_stickers)
     return main,scene
@@ -343,6 +345,10 @@ def run(root,resources):
             assert main.pet_instance_id and main.pet_instance_id==next(owned_pets(pid)).instance_id
             visible=next(player for player in scene.data.players if player.player_id==main.player_id)
             assert (visible.pet_item_id,visible.pet_name)==(200001009,"雪团")
+            rename=pb.PetRenameReq(pet_instance_id=main.pet_instance_id,name="雪球\u200b")
+            client.sendall(encode(MsgId.PetRenameReq,rename.SerializeToString(),28))
+            renamed=receive_reply(client,MsgId.PetRenameRsp,28,pb.PetRenameRsp)
+            assert (renamed.status,renamed.name)==(pb.StatusCode_OK,"雪球")
             native_hero=next(h for h in main.characters if h.character_id==101001)
             native_look=native_hero.outfit_presets[native_hero.in_use_outfit_preset_index]
             assert native_look.clothes_dye_scheme_index==1 and native_look.pend_top==4200744 and native_look.outfit_hide_info.hide_braid
@@ -390,6 +396,7 @@ def run(root,resources):
         from utils.achievement_dates import group_dates
         with game.lock:
             assert points(pid,1)==439 and points(other_player,1)==0
+            assert next(owned_pets(pid)).name=="雪球"
             assert db.get_players_info(pid,"level")[0] == 20
             assert pb.ItemDetail.FromString(db.get_item_detail(pid,5012011)).main_item.base_item.num==53
             assert group_dates(db.conn,pid,[60010012,60010013])=={60010012:history_stamp,60010013:history_stamp+86400}

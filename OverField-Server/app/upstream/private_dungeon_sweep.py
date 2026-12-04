@@ -10,6 +10,7 @@ from utils.pb_create import make_item
 from utils.res_loader import res
 from private_dungeons import _table, config, credit_player_experience, finish_achievements, load, save
 from private_gameplay_transaction import run
+from private_ground_loot import combat_equipment_band, equipment_levels
 
 
 def material_stage(did):
@@ -95,8 +96,19 @@ def roll_rewards(player, stage, multiple):
         return None
     amounts = {key: quantity * multiple for key, quantity in stacks.items()}
     equipment = []
-    for _ in range(count * multiple if pool else 0):
-        item = make_item(random.choice(pool), 1, player, equipment_level=stage["monster_lv"])
+    if not pool:
+        return amounts, equipment
+    selected, = db.get_players_info(player, "world_level")
+    band = combat_equipment_band(selected)
+    if band:
+        levels = {template: supported for template in pool if (supported := equipment_levels(template, band))}
+        pool = tuple(template for template in pool if template in levels)
+        if not pool:
+            return None
+    for _ in range(count * multiple):
+        template = random.choice(pool)
+        level = random.choice(levels[template]) if band else stage["monster_lv"]
+        item = make_item(template, 1, player, equipment_level=level)
         if not item or item.main_item.WhichOneof("item") not in ("weapon", "armor"):
             return None
         equipment.append(item)

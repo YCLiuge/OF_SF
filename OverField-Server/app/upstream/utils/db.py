@@ -1174,16 +1174,17 @@ def set_bless_tree(player_id, def_id, tree_ids: list):
     )
 
 
-def get_ability_tree(player_id, scene_id=0):
+def get_ability_tree(player_id, scene_id=0, *, connection=None):
+    cursor = db if connection is None else connection
     if scene_id:
-        cur = db.execute(
+        cur = cursor.execute(
             "SELECT tree_blob FROM ability_tree WHERE player_id=? AND scene_id=?",
             (player_id, scene_id),
         )
         row = cur.fetchone()
         return _load_saved_data(row[0]) if row else []
     else:
-        cur = db.execute(
+        cur = cursor.execute(
             "SELECT scene_id,tree_blob FROM ability_tree WHERE player_id=? ",
             (player_id,),
         )

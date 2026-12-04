@@ -130,8 +130,9 @@ def loot(session, box, dynamic):
             return field_chest_loot(session,True)
     items = [make_item(101,10,pid)]
     from private_ground_loot import equipment_level, gear_pools, loot_limits
-    legacy = bool(session.dungeon[0]) or session.scene_id == 100
-    _, grade, band = loot_limits(pid, supply=not dynamic, ordinary=True, legacy=legacy)
+    dungeon = bool(session.dungeon[0])
+    _, grade, band = loot_limits(pid, supply=not dynamic, ordinary=True,
+                                legacy=not dungeon and session.scene_id == 100, dungeon=dungeon)
     items_by_id = res.index("Item", "item")
     equipment = [item for pool in gear_pools(grade, band).values() for item in pool.all
                  if items_by_id[item].get("quality", 0) > 0]

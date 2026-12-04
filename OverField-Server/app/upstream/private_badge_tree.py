@@ -11,6 +11,8 @@ import private_shop as shop
 from utils import db
 
 TREE_UNLOCK = 100000008
+RUN_UNLOCK = 101000004
+RUN_PAGE, RUN_BOX = 2, 31
 STARTER_QUEST = 100031
 
 
@@ -36,10 +38,22 @@ def unlock_all(conn, player):
         nodes = sorted(_boxes(area).keys() & awards.keys())
         db.set_ability_tree(player, page, nodes, connection=conn)
         for node in nodes:
-            unlocked.update(item for item, _ in awards[node] if items[item]["new_bag_item_tag"] in tags)
+            # The retail sprint unlock is a binary entitlement in the currency bag.
+            unlocked.update(item for item, _ in awards[node]
+                            if item == RUN_UNLOCK or items[item]["new_bag_item_tag"] in tags)
     fill_collection(conn, player, {item: make_item(item, 1, player).SerializeToString() for item in sorted(unlocked)})
     conn.executemany("INSERT OR IGNORE INTO player_kv VALUES(?,'ability',?,0)",
                      ((player, str(ABILITY_BY_ITEM[item])) for item in unlocked if item in ABILITY_BY_ITEM))
+
+
+def repair_run_unlock(conn, player):
+    """Backfill the sprint item for a previously activated node."""
+    if RUN_BOX not in _active(player, RUN_PAGE, connection=conn):
+        return
+    from private_entitlements import fill_collection
+    from utils.pb_create import make_item
+
+    fill_collection(conn, player, {RUN_UNLOCK: make_item(RUN_UNLOCK, 1, player).SerializeToString()})
 
 
 def _owned(player, item):
@@ -83,8 +97,8 @@ def _mark(player, category, key):
                            (player, category, str(key))).rowcount != 0
 
 
-def _active(player, page):
-    data = db.get_ability_tree(player, page)
+def _active(player, page, *, connection=None):
+    data = db.get_ability_tree(player, page, connection=connection)
     return set(data) if isinstance(data, (list,tuple,set)) else set()
 
 

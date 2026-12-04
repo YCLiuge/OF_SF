@@ -4,7 +4,7 @@ import random
 
 from config import Config
 from network.msg_id import MsgId
-from private_chat_text import chat_text
+from private_chat_text import message_text
 from private_crafts import payments, save_pack
 from private_dungeons import _table, grant
 from private_equipment import load
@@ -52,7 +52,7 @@ def rename(session, req, rsp):
     item = load(pid, req.pet_instance_id, "pet")
     if item is None:
         return pb.StatusCode_PET_NOT_FOUND
-    name = chat_text(req.name)
+    name = message_text(req.name, session.chat_guard, single_line=True)
     if not name or not session.chat_guard.allows(name):
         return pb.StatusCode_BAD_REQ
     try:

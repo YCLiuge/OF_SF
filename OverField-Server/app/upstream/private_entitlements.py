@@ -14,6 +14,7 @@ PHONE_VERSION = "national-1.1.12-phone-v1"
 APPEARANCE_VERSION = "national-1.1.12-appearance-v1"
 WARDROBE_VERSION = "national-1.1.12-wardrobe-v1"
 TREE_VERSION = "national-1.1.12-tree-complete-v1"
+RUN_VERSION = "national-1.1.12-tree-sprint-v1"
 INVENTORY_VERSION = "national-1.1.12-inventory-recovery-v1"
 FURNITURE_VERSION = "national-1.1.12-furniture-10000-v1"
 FURNITURE_COPIES = 10_000
@@ -309,11 +310,16 @@ def grant(conn, player, definitions):
     if tree:
         from private_badge_tree import unlock_all
         unlock_all(conn, player)
+    run_unlock = conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) "
+                              "VALUES(?,'private_entitlements',?)", (player, RUN_VERSION)).rowcount
+    if run_unlock and not tree:
+        from private_badge_tree import repair_run_unlock
+        repair_run_unlock(conn, player)
     acquired=conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?, 'private_entitlements', ?)",
                           (player,VERSION))
     if not acquired.rowcount:
         repaired = repair_inventory(conn, player, definitions)
-        return bool(new_heads or wardrobe or new_phone or new_appearance or tree or repaired)
+        return bool(new_heads or wardrobe or new_phone or new_appearance or tree or run_unlock or repaired)
     starter_key = "study-all-v1" if definitions.starter_teachable_actions else "study-manual-v1"
     conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,'private_entitlements',?)",(player,starter_key))
     existing = dict(conn.execute("SELECT item_id,item_detail_blob FROM items WHERE player_id=?",(player,)))
@@ -363,7 +369,7 @@ def grant(conn, player, definitions):
 
 def migrate(conn, definitions):
     versions = (VERSION, HEAD_VERSION, PHONE_VERSION, APPEARANCE_VERSION, TREE_VERSION, WARDROBE_VERSION,
-                INVENTORY_VERSION, FURNITURE_VERSION)
+                INVENTORY_VERSION, FURNITURE_VERSION, RUN_VERSION)
     marks = ",".join("?" for _ in versions)
     players = conn.execute(f"""SELECT p.player_id FROM players AS p WHERE
         (SELECT count(*) FROM claimed_rewards AS c WHERE c.player_id=p.player_id

@@ -7,6 +7,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from google.protobuf.message import DecodeError
 from network.msg_id import MsgId
 from private_gift_contents import fixed_shop_gift, inventory_gift
+from private_ground_loot import equipment_level as roll_equipment_level
 from proto import net_pb2 as pb
 from utils import db, inventory_index
 from utils.pb_create import make_item
@@ -187,7 +188,7 @@ def fixed_gift(player,template,level):
     return result or None
 
 
-def award(player,amounts,rsp,notice, *, equipment_level=None, gift=False):
+def award(player,amounts,rsp,notice, *, equipment_level=None, equipment_band=None, gift=False):
     for item,qty in amounts.items():
         tag=res.index("Item","item")[item]["new_bag_item_tag"]
         if gift and tag == pb.EBagItemTag_Card:
@@ -204,7 +205,11 @@ def award(player,amounts,rsp,notice, *, equipment_level=None, gift=False):
                 raise UnsupportedGoods from error
         elif tag in INSTANCE_TAGS:
             for _ in range(qty):
-                instance=make_item(item,1,player,equipment_level=equipment_level)
+                try:
+                    level = roll_equipment_level(item, equipment_band) if equipment_band else equipment_level
+                except ValueError as error:
+                    raise UnsupportedGoods from error
+                instance=make_item(item,1,player,equipment_level=level)
                 kind=instance.main_item.WhichOneof("item") if instance else None
                 if kind not in ("weapon","armor","poster","treasure"):
                     raise UnsupportedGoods

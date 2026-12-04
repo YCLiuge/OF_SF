@@ -32,13 +32,23 @@ def run(root,resources):
     def hunt(sock,seq,tool=200100007,**changes):
         args=dict(monster_id=1009,hp=10,max_hp=76,catcher_id=tool,catch_area_id=1001)
         return call(sock,"PetCapture",seq,**{**args,**changes})
-    def rename(sock,seq,pet_instance_id,name):
+    def rename(sock,seq,pet_instance_id,name,*,expected=None):
         req=pb.PetRenameReq(pet_instance_id=pet_instance_id,name=name)
         sock.sendall(encode(MsgId.PetRenameReq,req.SerializeToString(),seq))
+        observed_pack_update=False
         for _ in range(128):
             h,raw=receive(sock)
+            if expected is not None and h.msg_id==MsgId.PackNotice:
+                notice=pb.PackNotice.FromString(raw)
+                observed_pack_update|=any(item.main_item.HasField("pet")
+                                          and item.main_item.pet.instance_id==pet_instance_id
+                                          and item.main_item.pet.name==expected for item in notice.items)
             if h.msg_id==MsgId.PetRenameRsp and h.packet_id==seq:
-                return pb.PetRenameRsp.FromString(raw)
+                rsp=pb.PetRenameRsp.FromString(raw)
+                if expected is not None:
+                    assert rsp.status==pb.StatusCode_OK and rsp.name==expected and rsp.pet_instance_id==pet_instance_id, rsp
+                    assert observed_pack_update
+                return rsp
         raise AssertionError("PetRename")
     def release(sock,seq,*ids):
         return call(sock,"PetDecompose",seq,pet_instance_ids=list(ids))
@@ -93,10 +103,13 @@ def run(root,resources):
             assert call(b,"ChangePet",24,pet_instance_id=first).status==pb.StatusCode_PET_NOT_FOUND
             assert rename(b,25,pet_instance_id=first,name="错位").status==pb.StatusCode_PET_NOT_FOUND
             assert rename(a,26,pet_instance_id=first,name="103").status==pb.StatusCode_BAD_REQ
-            assert rename(a,27,pet_instance_id=first,name="小灰").name=="小灰"
+            rename(a,27,pet_instance_id=first,name="小灰",expected="小灰")
             assert call(a,"ChangePet",28,pet_instance_id=first).status==pb.StatusCode_OK
             assert scene_pet(b,"小灰")==200001009
-            assert rename(a,29,pet_instance_id=first,name="云朵").status==pb.StatusCode_OK
+            # The single-line Unity pet input can leave invisible caret or submit characters.
+            rename(a,29,pet_instance_id=first,name="云\u200b\r\n朵\ufeff",expected="云朵")
+            for seq, invalid in enumerate(("\u200b\ufeff", "1\u200b03", "云\t朵", "Bearer token", "😀"*91),43):
+                assert rename(a,seq,pet_instance_id=first,name=invalid).status==pb.StatusCode_BAD_REQ
             assert scene_pet(b,"云朵")==200001009
             assert release(a,30,other,first).status==pb.StatusCode_BAD_REQ
             assert release(a,31,other,other).status==pb.StatusCode_BAD_REQ

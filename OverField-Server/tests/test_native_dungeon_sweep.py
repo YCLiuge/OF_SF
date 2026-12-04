@@ -2,7 +2,9 @@
 import argparse
 from itertools import count
 from pathlib import Path
+from random import Random
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from local_game_service import LocalGameService, pb
 from local_identity import LocalIdentity
@@ -11,7 +13,7 @@ from test_native_gacha import call
 from utils import db
 from utils.pb_create import make_item
 from private_dungeon_sweep import drop_plan
-from private_dungeons import _table, load, scene
+from private_dungeons import _table, load, save, scene
 from private_first_quest import saved
 from private_inventory import capacity, replace_slots, slots
 from private_arcade_wallet import wallet
@@ -145,6 +147,72 @@ def manual_dungeons(host, sock, player):
     assert request("DungeonExit").status == pb.StatusCode_OK
 
 
+def world_level_drops(host, sock, player):
+    sequence = count(230)
+    stages = 220106, 220206
+    ok = pb.StatusCode_OK
+    loc = pb.TreasureBoxLocType_DUNGEON
+
+    def request(name, **fields):
+        return call(sock, name, next(sequence), **fields)
+
+    def equipment(items):
+        return [getattr(i.main_item, kind) for i in items
+                if (kind := i.main_item.WhichOneof("item")) in ("weapon", "armor")]
+
+    with host.lock, db.conn:
+        db.conn.execute("INSERT INTO player_kv VALUES(?, 'world_level', 'highest', 5)", (player,))
+        db.set_item_detail(player, make_item(10, 180, player).SerializeToString(), 10)
+        for stage in stages:
+            previous = load(player, _table("Dungeon", "dungeon")[stage]["dungeon_i_d"])
+            previous.finish_times = 1
+            save(player, previous)
+
+    assert request("ChangeWorldLevel", world_level=5).status == ok
+    all_levels = set()
+    with patch("private_dungeon_sweep.random", Random(2)):
+        for stage, kind in zip(stages, ("weapon", "armor")):
+            receipt = next(sequence)
+            swept = call(sock, "DungeonSweep", receipt, dungeon_id=stage)
+            assert swept.status == ok
+            assert call(sock, "DungeonSweep", receipt, dungeon_id=stage) == swept
+            assert len(equipment(swept.rewards)) == 6
+            for detail in swept.rewards:
+                if detail.main_item.HasField(kind):
+                    stats = getattr(detail.main_item, kind)
+                    all_levels.add(stats.level)
+                    assert 90 <= stats.level <= 100
+                    table = _table(kind.capitalize(), kind)
+                    rule = table[detail.main_item.item_id]
+                    groups = _table(kind.capitalize(), f"{kind}_property")[rule[f"{kind}_property_i_d"]]
+                    group = groups[f"{kind}_property_group_info"][stats.property_index - 1]
+                    assert group["min_level"] <= stats.level <= group["max_level"]
+                    with host.lock:
+                        assert pb.ItemDetail.FromString(db.get_item_detail(player, instance_id=stats.instance_id)) == detail
+        assert max(all_levels) == 100 and min(all_levels) <= 95
+
+        assert request("DungeonEnter", dungeon_id=stages[1], char1=101001).status == ok
+        assert request("DungeonFinish").status == ok
+        preview = request("TreasureBoxOpen", treasure_box_index=0, loc_type=loc)
+        shown = equipment(preview.items)
+        assert preview.status == ok and len(shown) == 6
+        assert all(90 <= item.level <= 100 for item in shown)
+
+        # A tier change only applies to unrolled rewards.
+        assert request("ChangeWorldLevel", world_level=1).status == ok
+        assert request("TreasureBoxOpen", treasure_box_index=0, loc_type=loc) == preview
+        receipt = next(sequence)
+        taken = call(sock, "TreasureBoxPickup", receipt, box_index=0, loc_type=loc, pick_index=-1)
+        assert taken.status == ok and equipment(taken.items) == shown
+        assert call(sock, "TreasureBoxPickup", receipt, box_index=0, loc_type=loc, pick_index=-1) == taken
+        assert request("DungeonExit").status == ok
+        lower = request("DungeonSweep", dungeon_id=stages[1])
+        assert lower.status == ok and len(equipment(lower.rewards)) == 6
+        assert all(39 <= item.level <= 49 for item in equipment(lower.rewards))
+    with host.lock:
+        assert wallet(player, 10) == 60
+
+
 def run(root, resources):
     users = LocalIdentity(root/"identity.sqlite3")
     profile = users.create_profile("扫荡测试")
@@ -199,6 +267,7 @@ def run(root, resources):
             with host.lock:
                 assert wallet(pid,10)==0 and load(pid,120101).finish_times==1
             manual_dungeons(host, sock, pid)
+            world_level_drops(host, sock, pid)
         host.stop()
         host.start()
         sock,same=connect()
@@ -209,7 +278,7 @@ def run(root, resources):
                 assert same==pid and db.get_item_detail(pid,instance_id=gear.instance_id)
     finally:
         host.stop()
-    print("PASS 152 sweep plans, manual and swept rewards, fixed multiplier and cost, partial replay, full bag, legacy chest, and per-visit kills.")
+    print("PASS 152 sweep plans, manual and swept rewards, fixed multiplier and cost, partial replay, full bag, legacy chest, per-visit kills, and World 1/5 gear ranges.")
 
 
 if __name__=="__main__":
