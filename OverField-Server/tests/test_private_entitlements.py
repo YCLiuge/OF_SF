@@ -11,7 +11,9 @@ from local_game_service import LocalGameService, MsgId, pb
 from local_game_wire import encode, receive
 from local_identity import LocalIdentity
 from migrate import backup, restore
-from private_entitlements import APPEARANCE_VERSION, CURRENCY_IDS, FURNITURE_COPIES, INITIAL_BALANCE, PHONE_VERSION, VERSION, grant
+from private_entitlements import (
+    APPEARANCE_VERSION, CHAT_VERSION, CURRENCY_IDS, FURNITURE_COPIES, INITIAL_BALANCE, PHONE_VERSION, VERSION, grant,
+)
 from private_character_appearance import TOOLS
 from utils.res_loader import res
 from test_game_realm import login
@@ -27,6 +29,12 @@ def set_amount(conn,player,key,n):
     data=item(conn,player,key)
     data.main_item.base_item.num=n
     conn.execute("UPDATE items SET item_detail_blob=? WHERE player_id=? AND item_id=?",(data.SerializeToString(),player,key))
+
+
+def achievement(conn, player, key):
+    row = conn.execute("SELECT achieve_blob FROM achieve WHERE player_id=? AND achieve_id=?",
+                       (player, key)).fetchone()
+    return pb.Achieve.FromString(row[0]) if row else None
 
 
 def run(directory,resources):
@@ -53,6 +61,20 @@ def run(directory,resources):
         assert not {7020,8055,8058,8200,8305} & set(definitions.phone_items)
         no_sprite={612031,612032,612033,612034,622027,622028,641027,641028}
         assert no_sprite <= definitions.emoji and no_sprite <= set(definitions.items)
+        emotes = res.index("Chat", "chat_emotion")
+        available_emotes = definitions.emoji - no_sprite
+        other = {key for key in available_emotes if emotes[key].get("new_emotion_type") == 2}
+        assert len(available_emotes) == 306 and len(other) == 106
+        assert set(definitions.emoji_requirements) == {
+            emotes[key]["achieve_condition_i_d"] for key in available_emotes if emotes[key].get("achieve_condition_i_d")
+        }
+        other_unlock = emotes[611045]["achieve_condition_i_d"]
+        other_item = res.index("Achieve", "achieve")[other_unlock]["param"][0]
+        assert other_item in definitions.emoji_items
+        assert 632045 in other and 632045 not in definitions.emoji_items
+        absent_item = 622027
+        absent_unlock = emotes[absent_item]["achieve_condition_i_d"]
+        assert absent_item not in definitions.emoji_items and absent_unlock not in definitions.emoji_requirements
         assert 4300011 not in definitions.items and 4535 not in definitions.animations
         players=[]
         for s in slots:
@@ -62,17 +84,23 @@ def run(directory,resources):
                 sock.sendall(encode(MsgId.PlayerMainDataReq,pb.PlayerMainDataReq().SerializeToString(),3))
                 bag=set()
                 unlocked=None
+                chat_achievements = {}
                 for _ in range(130):
                     head,raw=receive(sock)
                     if head.msg_id==MsgId.PackNotice:
                         bag.update(i.main_item.item_id for i in pb.PackNotice.FromString(raw).items)
                     elif head.msg_id==MsgId.AchieveActionUnLockNotice:
                         unlocked=set(pb.AchieveActionUnLockNotice.FromString(raw).action_id_lst)
+                    elif head.msg_id==MsgId.AchieveNotice:
+                        chat_achievements.update((entry.achieve_id, entry.count)
+                                                 for entry in pb.AchieveNotice.FromString(raw).achieves)
                     elif head.msg_id==MsgId.ChatUnLockExpressionNotice:
-                        assert set(pb.ChatUnLockExpressionNotice.FromString(raw).expression_id)==definitions.emoji-no_sprite
+                        assert set(pb.ChatUnLockExpressionNotice.FromString(raw).expression_id) == available_emotes
                         break
                 else:raise AssertionError("Missing native unlock notices")
                 assert unlocked==definitions.menu_actions and {1200,101200,10700}<=unlocked
+                assert all(chat_achievements.get(key, 0) >= target for key, target in definitions.emoji_requirements.items())
+                assert absent_unlock not in chat_achievements
                 assert set(definitions.items) | set(definitions.phone_items) | set(definitions.appearance_items) | definitions.appearance_tools <= bag
                 assert call(sock,"SendAction",action_id=101200).status==pb.StatusCode_OK
                 assert call(sock,"PopEmoji",emoji_id=1000).status==pb.StatusCode_OK
@@ -107,6 +135,12 @@ def run(directory,resources):
             assert definitions.appearance_tools <= templates
             assert all(r.equipment_presets[0].weapon in {w.instance_id for w in weapons} for r in characters)
         set_amount(conn,a,101,7)
+        # Older saves can already have the realm receipt without owning some native expressions.
+        preserved_item = next(key for key in definitions.emoji_items if key != other_item)
+        conn.execute("DELETE FROM claimed_rewards WHERE player_id=? AND key=?", (a, CHAT_VERSION))
+        conn.execute("DELETE FROM items WHERE player_id=? AND item_id IN (?, ?)", (a, other_item, absent_item))
+        conn.execute("DELETE FROM achieve WHERE player_id=? AND achieve_id IN (?, ?)", (a, other_unlock, absent_unlock))
+        set_amount(conn, a, preserved_item, 4)
         conn.execute("DELETE FROM claimed_rewards WHERE player_id=? AND key=?", (a,PHONE_VERSION))
         conn.execute("DELETE FROM claimed_rewards WHERE player_id=? AND key=?", (a,APPEARANCE_VERSION))
         conn.execute("DELETE FROM items WHERE player_id=? AND item_id IN (5001,4000)", (a,))
@@ -136,6 +170,12 @@ def run(directory,resources):
     try:
         with closing(sqlite3.connect(database)) as conn:
             assert item(conn,a,101).main_item.base_item.num==7
+            assert item(conn, a, other_item).main_item.base_item.num == 1
+            assert item(conn, a, preserved_item).main_item.base_item.num == 4
+            assert achievement(conn, a, other_unlock).count == definitions.emoji_requirements[other_unlock]
+            assert item(conn, a, absent_item) is None and achievement(conn, a, absent_unlock) is None
+            assert conn.execute("SELECT 1 FROM claimed_rewards WHERE player_id=? AND key=?",
+                                (a, CHAT_VERSION)).fetchone()
             assert [item(conn,a,k).main_item.base_item.num for k in (7001,8001,8002)] == [1,1,9]
             assert [item(conn,a,k).main_item.base_item.num for k in (5001,4000)] == [1,1]
             rods = [pb.ItemDetail.FromString(raw).main_item.weapon

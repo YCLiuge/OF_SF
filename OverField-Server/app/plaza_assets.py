@@ -468,11 +468,11 @@ def updated_bundle(blob, config):
 
 
 def build(manifest, blob, config, patch, prefix):
-    from hidden_character_assets import portrait_bundle
+    from hidden_character_assets import portrait_bundles
     from client_build_catalog import BILIBILI_EVENING, TAPTAP_RESOURCES
     from sprite_manifest import add_bundles, zongzi_wheel_bundle
     bundle, unity_crc = updated_bundle(blob, config)
-    artwork = (phone_case_assets.sprite_bundle(), portrait_bundle())
+    artwork = (phone_case_assets.sprite_bundle(), *portrait_bundles())
     if patch in TAPTAP_RESOURCES.patches or patch == BILIBILI_EVENING:
         artwork += (zongzi_wheel_bundle(),)
     manifest, sprites = add_bundles(manifest, patch, artwork)

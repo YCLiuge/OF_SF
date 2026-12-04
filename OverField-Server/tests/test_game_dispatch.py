@@ -346,7 +346,7 @@ class MountedClient(unittest.TestCase):
     def test_item_icon_paths_from_stock_package(self):
         from copy import copy
         from plaza_assets import ABYSS_SHEETS, ITEM_ICON_SHEETS, _fields, item_icon_replacements
-        from hidden_character_assets import _parts, _role_values, portrait_bundle, text_asset
+        from hidden_character_assets import _parts, _role_values, text_asset
         from hidden_characters import BODY_DONORS, ROLES, artwork, supports_roster
         from test_native_blessing_calendar import inspect_bundle
         assets = copy(self.dispatch.assets)
@@ -441,13 +441,52 @@ class MountedClient(unittest.TestCase):
         party = rows(original, 2)
         party.update({key: tuple(s.encode() for s in artwork(key, 2)) for key in ROLES})
         self.assertEqual(rows(updated, 2), party)
-        _, _, portraits, paths = portrait_bundle()
-        self.assertEqual(files[hashlib.md5(portraits).hexdigest()+".bundle"], portraits)
-        for path in paths:
-            full = ART_ROOT + path + b".png"
-            record = bytes(2) + struct.pack("<H", len(full)) + full + bytes(4)
-            self.assertIn(record + struct.pack("<I", self.series.patches[assets.patch].bundle_count+1), manifest)
         self.assertEqual(assets.select_plaza({}, instant=before_replay), version)
+
+    def test_split_portrait_addresses_from_stock_package(self):
+        import struct
+        from copy import copy
+        from types import SimpleNamespace
+        from hidden_character_assets import portrait_bundles
+        from hidden_characters import PORTRAITS, PORTRAIT_SLOTS
+        from plaza_assets import ITEM_ICON_SHEETS
+        from sprite_manifest import ART_ROOT
+
+        dispatch = copy(self.dispatch)
+        dispatch.assets = copy(self.dispatch.assets)
+        dispatch.maintenance = SimpleNamespace(plaza=lambda: {})
+        assets = dispatch.assets
+        assets.plaza_config = None
+        assets.plaza_versions = {}
+        if self.series.patches[assets.patch].plaza_bundle not in ITEM_ICON_SHEETS:
+            self.skipTest("No restored role art for this stock package")
+        bundles = portrait_bundles()
+        self.assertEqual(len(bundles), len(PORTRAITS) + 1)
+        self.assertEqual(len(bundles[0][3]), len(PORTRAITS) * 2)
+        bundle_index = self.series.patches[assets.patch].bundle_count + 1
+        published = []
+        prefix = f"/Resources/{assets.build}/"
+        with listening(dispatch) as port:
+            status, _, response = http(port, "POST", "/dispatch/client_hot_update")
+            self.assertEqual(status, 200)
+            version = json.loads(response)["currentVersion"].split("_")[-1]
+            status, _, manifest = http(port, "GET", prefix + f"{PREFIX}_{version}.bytes")
+            self.assertEqual(status, 200)
+            for offset, (_, _, portraits, paths) in enumerate(bundles):
+                digest = hashlib.md5(portraits).hexdigest()
+                status, _, payload = http(port, "GET", prefix + digest + ".bundle")
+                self.assertEqual((status, payload), (200, portraits))
+                self.assertEqual({path.rsplit(b"/", 1)[1] for path in paths},
+                                 {b"bar", b"face"} if offset == 0 else
+                                 {b"full", b"vertical", b"detail_face", b"detail_art"})
+                published.extend(paths)
+                for path in paths:
+                    full = ART_ROOT + path + b".png"
+                    record = bytes(2) + struct.pack("<H", len(full)) + full + bytes(4)
+                    self.assertEqual(manifest.count(record), 1)
+                    self.assertIn(record + struct.pack("<I", bundle_index + offset), manifest)
+        self.assertCountEqual(published, [f"Texture/Role/{actor}/{slot}".encode("ascii")
+                                          for actor in PORTRAITS for slot in PORTRAIT_SLOTS])
 
     def test_zongzi_capsule_native_art_over_http(self):
         from copy import copy
@@ -455,7 +494,7 @@ class MountedClient(unittest.TestCase):
         from types import SimpleNamespace
         from client_build_catalog import STEAM_BASE
         from sprite_manifest import ART_ROOT, zongzi_wheel_bundle
-        from hidden_character_assets import _parts, text_asset
+        from hidden_character_assets import _parts, portrait_bundles, text_asset
         from test_native_blessing_calendar import inspect_bundle
 
         dispatch = copy(self.dispatch)
@@ -499,7 +538,7 @@ class MountedClient(unittest.TestCase):
                 if steam:
                     self.assertEqual(stock[stock.index(record)+len(record):][:4], pack("<I", index))
                 else:
-                    self.assertEqual(index, cfg.bundle_count + 2)
+                    self.assertEqual(index, cfg.bundle_count + 1 + len(portrait_bundles()))
             status, _, image = http(port, "GET", folder + digest + ".bundle")
             self.assertEqual(status, 200)
             self.assertEqual(hashlib.sha256(image).hexdigest(), "d5be95fee55b6064c60d5205cd0fa3f5151ab2cda496c7d6ebec13b122b2811f")
@@ -587,4 +626,3 @@ if __name__=="__main__":
         sys.path.insert(0,str(args.identity_source.resolve()))
     MountedClient.client_root=args.client_root
     unittest.main(argv=[sys.argv[0],*remaining])
-

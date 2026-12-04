@@ -49,6 +49,57 @@ def peer_update(sock, pid):
     raise AssertionError("missing peer equipment change")
 
 
+def roster_gear(host, sock, peer_sock, player, peer_player, equipped):
+    # These valid bag rows would previously make the single native roster reply
+    # exceed 2 MiB. They must still be available through the normal bag pages.
+    first_instance = 4_000_000_000
+    total = 13_000
+    sample = pb.ItemDetail()
+    item = sample.main_item
+    item.item_id = item.weapon.weapon_id = 1101104
+    item.item_tag = pb.EBagItemTag_Weapon
+    item.weapon.level = 100
+    for _ in range(5):
+        item.weapon.random_property.add(value=120)
+    extension = b"\xa2\x06\x80\x01" + bytes(128)
+
+    def rows():
+        for key in range(first_instance, first_instance + total):
+            item.weapon.instance_id = key
+            yield player, key, sample.SerializeToString() + extension
+
+    with host.lock, db.conn:
+        db.conn.executemany("INSERT INTO items_s VALUES(?,?,?)", rows())
+        count, = db.conn.execute("SELECT sum(length(item_detail_blob)) FROM items_s WHERE player_id=?",
+                                 (player,)).fetchone()
+        assert count > 2 * 1024 * 1024
+    try:
+        got = call(sock, "GetAllCharacterEquip", 230)
+        assert got.status == pb.StatusCode_OK and got.ByteSize() < 16 * 1024
+        selected = {getattr(e.main_item, e.main_item.WhichOneof("item")).instance_id: e for e in got.items}
+        assert len(selected) == len(got.items) and all(key < first_instance for key in selected)
+        for kind, key in equipped:
+            assert selected[key] == load(player, key, kind)
+        assert call(sock, "GetAllCharacterEquip", 231) == got
+        peer = call(peer_sock, "GetAllCharacterEquip", 232)
+        assert peer.status == pb.StatusCode_OK
+        assert peer.items
+        with host.lock:
+            for detail in peer.items:
+                kind = detail.main_item.WhichOneof("item")
+                key = getattr(detail.main_item, kind).instance_id
+                assert key < first_instance and detail == load(peer_player, key, kind)
+
+        weapons = call(sock, "GetWeapon", 233, start_index=0, end_index=1)
+        assert weapons.status == pb.StatusCode_OK and weapons.total_num >= total
+        tail = call(sock, "GetWeapon", 234, start_index=weapons.total_num - 1, end_index=weapons.total_num)
+        assert [part.instance_id for part in tail.weapons] == [first_instance + total - 1]
+    finally:
+        with host.lock, db.conn:
+            db.conn.execute("DELETE FROM items_s WHERE player_id=? AND instance_id BETWEEN ? AND ?",
+                            (player, first_instance, first_instance + total - 1))
+
+
 def run(root,resources):
     users = LocalIdentity(root/"identity.sqlite3")
     accounts = [users.create_profile("预案甲"),users.create_profile("预案乙")]
@@ -95,6 +146,8 @@ def run(root,resources):
             assert [x.poster_index for x in canonical.posters]==list(range(3))
             assert wearer(pid,blade,"weapon")==wearer(pid,card,"poster")==0
             assert current(pid,second).in_use_equipment_preset_index==0
+            roster_gear(host, a, b, pid, peer, (("weapon", initial), ("weapon", blade),
+                                           ("armor", head), ("poster", card)))
             before = current(pid,second).SerializeToString()
             assert switch(a,7,second,3).status==pb.StatusCode_BAD_REQ
             assert switch(a,8,55555555,1).status==pb.StatusCode_BAD_REQ
@@ -191,7 +244,7 @@ def run(root,resources):
 
     finally:
         host.stop()
-    print("PASS three native loadouts, ownership, cross-role borrows, slot compatibility, peer equipment, persistent position, replay and restart.")
+    print("PASS three native loadouts, ownership, cross-role borrows, slot compatibility, peer equipment, persistent position, replay, restart, and roster response with a large bag.")
 
 
 if __name__ == "__main__":

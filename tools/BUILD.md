@@ -49,9 +49,10 @@ py -3 tools/package_server.py --base "OverField-OnlineServer-1.1.12-Linux-x86_64
   ```powershell
   py -3 tools/prepare_hidden_portraits.py "<原图目录>" "<原生卡图输出目录>" --restorer "<Real-ESRGAN 20220424 目录>/realesrgan-ncnn-vulkan.exe"
   py -3 tools/build_role_portraits.py "<Character_15 原版素材包>" "<原生卡图输出目录>" OverField-Server/resources/operator/role-portraits.bundle
+  py -3 tools/split_role_portraits.py OverField-Server/resources/operator/role-portraits.bundle OverField-Server/resources/operator
   ```
 
-  打包工具读回所有角色贴图后会输出字节数、SHA256 和 Unity CRC。换图时同步更新 `resource-sources.json` 的大小和 SHA256，以及 `app/hidden_character_assets.py` 的 SHA256 和 Unity CRC，再用原版客户端的热更新流程验收。
+  打包工具读回所有角色贴图后会输出字节数、SHA256 和 Unity CRC。分包工具保持原有的 42 个资源地址和贴图数据，把横卡和头像放在同一小包，每位角色的详情资源独立打包。换图后先更新 `app/hidden_character_assets.py` 的原始包 SHA256，再运行分包。按工具输出更新 `resource-sources.json` 的文件大小和 SHA256，以及 `app/hidden_character_assets.py` 的分包 SHA256 和 Unity CRC，最后用原版客户端的热更新流程验收。
 
   原版「鸽」的角色资源将全身图、编队横卡、头像和竖卡分别存储。全身画布为 4096×4096，横卡为 518×260，头像为 256×256，竖卡为 192×718。制图时可以保留较大的母图，打包时各槽使用对应的原版纹理大小。编队界面按实际纹理尺寸排图，直接把双倍横卡放进包会盖住相邻角色。
 

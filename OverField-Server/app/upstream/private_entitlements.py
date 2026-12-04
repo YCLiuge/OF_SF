@@ -17,6 +17,7 @@ TREE_VERSION = "national-1.1.12-tree-complete-v1"
 RUN_VERSION = "national-1.1.12-tree-sprint-v1"
 INVENTORY_VERSION = "national-1.1.12-inventory-recovery-v1"
 FURNITURE_VERSION = "national-1.1.12-furniture-10000-v1"
+CHAT_VERSION = "national-1.1.12-chat-expressions-v1"
 FURNITURE_COPIES = 10_000
 FURNITURE_UNLOCK = 100000040
 # These Item rows have no wallpaper image in either November PC manifest.
@@ -63,6 +64,8 @@ class Catalog:
     menu_actions: frozenset
     emoji: frozenset
     requirements: object
+    emoji_requirements: object
+    emoji_items: object
     head_stickers: object
     phone_items: object
     appearance_items: object
@@ -82,8 +85,10 @@ def catalog(starter_teachable_actions=True):
     actions = set()
     emoji = set()
     requirements = {}
+    emoji_requirements = {}
+    emoji_items = set()
 
-    def collect_condition(row, tag):
+    def collect_condition(row, tag, *, available_emoji=False):
         condition = row.get("achieve_condition_i_d")
         if not condition:
             return
@@ -95,8 +100,12 @@ def catalog(starter_teachable_actions=True):
         # Some visible chat icons have a condition but no corresponding inventory template.
         # Keep their native chat unlock without fabricating an item.
         requirements[condition] = rule["count_param"]
+        if available_emoji:
+            emoji_requirements[condition] = rule["count_param"]
         if items.get(template,{}).get("new_bag_item_tag")==tag:
             amounts[template] = 1
+            if available_emoji:
+                emoji_items.add(template)
 
     for entry in _rows("Expression","expression"):
         for group in entry["expression_group_info"]:
@@ -113,7 +122,8 @@ def catalog(starter_teachable_actions=True):
     for entry in _rows("Chat","chat_emotion"):
         if entry.get("icon_i_d") or entry.get("icon_sketch_i_d"):
             emoji.add(entry["i_d"])
-            collect_condition(entry,pb.EBagItemTag_Expression)
+            collect_condition(entry, pb.EBagItemTag_Expression,
+                              available_emoji=entry["i_d"] not in CHAT_EMOTES_WITHOUT_SPRITES)
 
     for coin in CURRENCY_IDS:
         if items[coin]["new_bag_item_tag"]!=pb.EBagItemTag_Currency:
@@ -163,8 +173,9 @@ def catalog(starter_teachable_actions=True):
         else:
             templates[key] = detail.SerializeToString()
     return Catalog(MappingProxyType(templates),frozenset(fashion),frozenset(furniture),frozenset(animations),
-                   frozenset(actions),frozenset(emoji),MappingProxyType(requirements),MappingProxyType(head_stickers),
-                   MappingProxyType(phone_items), MappingProxyType(appearance_items), appearance_tools,
+                   frozenset(actions),frozenset(emoji),MappingProxyType(requirements),
+                   MappingProxyType(emoji_requirements), MappingProxyType({key: templates[key] for key in emoji_items}),
+                   MappingProxyType(head_stickers), MappingProxyType(phone_items), MappingProxyType(appearance_items), appearance_tools,
                    starter_teachable_actions)
 
 
@@ -297,6 +308,29 @@ def repair_inventory(conn, player, definitions):
     return bool(rows)
 
 
+def _achievement_rows(conn, player, requirements):
+    conditions = tuple(requirements)
+    for offset in range(0, len(conditions), 500):
+        keys = conditions[offset:offset + 500]
+        marks = ",".join("?" for _ in keys)
+        yield from conn.execute(
+            f"SELECT achieve_id,achieve_blob FROM achieve WHERE player_id=? AND achieve_id IN ({marks})",
+            (player, *keys))
+
+
+def _grant_achievement_counts(conn, player, requirements):
+    prior_counts = dict(_achievement_rows(conn, player, requirements))
+    changes = []
+    for condition, minimum in requirements.items():
+        raw = prior_counts.get(condition)
+        entry = pb.Achieve.FromString(raw) if raw else pb.Achieve(achieve_id=condition)
+        if entry.count < minimum:
+            entry.count = minimum
+            changes.append((player, condition, entry.SerializeToString()))
+    conn.executemany("INSERT INTO achieve(player_id,achieve_id,achieve_blob) VALUES(?,?,?) "
+                     "ON CONFLICT(player_id,achieve_id) DO UPDATE SET achieve_blob=excluded.achieve_blob", changes)
+
+
 def grant(conn, player, definitions):
     """The caller owns the SQLite transaction. The receipt and every grant commit together."""
     new_heads=grant_collection(conn,player,HEAD_VERSION,definitions.head_stickers)
@@ -318,8 +352,11 @@ def grant(conn, player, definitions):
     acquired=conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?, 'private_entitlements', ?)",
                           (player,VERSION))
     if not acquired.rowcount:
+        new_chat = grant_collection(conn, player, CHAT_VERSION, definitions.emoji_items)
+        if new_chat:
+            _grant_achievement_counts(conn, player, definitions.emoji_requirements)
         repaired = repair_inventory(conn, player, definitions)
-        return bool(new_heads or wardrobe or new_phone or new_appearance or tree or run_unlock or repaired)
+        return bool(new_heads or wardrobe or new_phone or new_appearance or tree or run_unlock or new_chat or repaired)
     starter_key = "study-all-v1" if definitions.starter_teachable_actions else "study-manual-v1"
     conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,'private_entitlements',?)",(player,starter_key))
     existing = dict(conn.execute("SELECT item_id,item_detail_blob FROM items WHERE player_id=?",(player,)))
@@ -346,30 +383,16 @@ def grant(conn, player, definitions):
     conn.executemany("INSERT INTO items(player_id,item_id,item_detail_blob) VALUES(?,?,?) "
                      "ON CONFLICT(player_id,item_id) DO UPDATE SET item_detail_blob=excluded.item_detail_blob",changes)
 
-    prior_counts = {}
-    conditions = tuple(definitions.requirements)
-    for offset in range(0, len(conditions), 500):
-        keys = conditions[offset:offset+500]
-        marks = ",".join("?" for _ in keys)
-        prior_counts.update(conn.execute(
-            f"SELECT achieve_id,achieve_blob FROM achieve WHERE player_id=? AND achieve_id IN ({marks})",
-            (player, *keys)))
-    changes = []
-    for condition,minimum in definitions.requirements.items():
-        raw = prior_counts.get(condition)
-        entry = pb.Achieve.FromString(raw) if raw else pb.Achieve(achieve_id=condition)
-        if entry.count<minimum:
-            entry.count=minimum
-            changes.append((player,condition,entry.SerializeToString()))
-    conn.executemany("INSERT INTO achieve(player_id,achieve_id,achieve_blob) VALUES(?,?,?) "
-                     "ON CONFLICT(player_id,achieve_id) DO UPDATE SET achieve_blob=excluded.achieve_blob",changes)
+    _grant_achievement_counts(conn, player, definitions.requirements)
+    conn.execute("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) "
+                 "VALUES(?,'private_entitlements',?)", (player, CHAT_VERSION))
     repair_inventory(conn, player, definitions)
     return True
 
 
 def migrate(conn, definitions):
     versions = (VERSION, HEAD_VERSION, PHONE_VERSION, APPEARANCE_VERSION, TREE_VERSION, WARDROBE_VERSION,
-                INVENTORY_VERSION, FURNITURE_VERSION, RUN_VERSION)
+                INVENTORY_VERSION, FURNITURE_VERSION, RUN_VERSION, CHAT_VERSION)
     marks = ",".join("?" for _ in versions)
     players = conn.execute(f"""SELECT p.player_id FROM players AS p WHERE
         (SELECT count(*) FROM claimed_rewards AS c WHERE c.player_id=p.player_id
@@ -388,11 +411,24 @@ def publish_furniture_unlock(session):
 
 
 def notify(session):
-    data = session.entitlements
     actions = pb.AchieveActionUnLockNotice(status=pb.StatusCode_OK)
     from private_actions_study import unlocks
     unlocks(session,actions)
     session.send(MsgId.AchieveActionUnLockNotice,actions,0)
+    notify_chat_emotes(session)
+
+
+def notify_chat_emotes(session):
+    from utils import db
+
+    data = session.entitlements
+    progress = pb.AchieveNotice(status=pb.StatusCode_OK)
+    for condition, raw in _achievement_rows(db.conn, session.player_id, data.emoji_requirements):
+        entry = pb.Achieve.FromString(raw)
+        if entry.count >= data.emoji_requirements[condition]:
+            progress.achieves.append(entry)
+    if progress.achieves:
+        session.send(MsgId.AchieveNotice, progress, 0)
     emoji = pb.ChatUnLockExpressionNotice(status=pb.StatusCode_OK)
     emoji.expression_id.extend(sorted(data.emoji.difference(CHAT_EMOTES_WITHOUT_SPRITES)))
     session.send(MsgId.ChatUnLockExpressionNotice,emoji,0)

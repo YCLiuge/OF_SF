@@ -8,16 +8,51 @@ from hidden_characters import CONFIG_FIELDS, PORTRAITS, PORTRAIT_SLOTS, ROLES, a
 
 PORTRAIT_BUNDLE = b"of_role_portraits.bundle"
 PORTRAIT_SHA = "1c7e1bcbee23c8ccaa5d692f105a396919ebbbbdc1d5ad2510e466259d862670"
-PORTRAIT_CRC = 0xb82a2212
+_CARD_SLOTS = ("bar", "face")
+_DETAIL_SLOTS = tuple(slot for slot in PORTRAIT_SLOTS if slot not in _CARD_SLOTS)
+
+
+_PORTRAIT_FILES = {
+    "role-portrait-cards.bundle": (0x59358633,
+        "7092b4525c62cbc36878d7643cefef2d4a6f23fa56e6f65d7a7d1669484ac58f"),
+    "role-portrait-102003.bundle": (0x8ce6b241,
+        "90c2ec50123e27066ed4cffa76a88ad1cc4e888344161d84ed7ac0a0404b7a27"),
+    "role-portrait-102004.bundle": (0xcc712c10,
+        "20f910e113b74ca467c63336b6f5d201ac0f52a0b5b866005da69749544df6e5"),
+    "role-portrait-103001.bundle": (0xe98a6985,
+        "f59473f6bf5d2b4b739d271a62b3b301f502bf0935c9da7982ac35307e0d6c5a"),
+    "role-portrait-202003.bundle": (0x9833ef8c,
+        "e0a02165277c0a9251a83fa5d28ed906bf57e18d1a0e9de83c5e5cffc6cb9936"),
+    "role-portrait-302001.bundle": (0x86b8860a,
+        "4900dbd99f9f9d94a5b608678e25dca500b32c6939b5026650c282c6df34b923"),
+    "role-portrait-402001.bundle": (0x80b4a74b,
+        "48503368a3ec3cf71705a95784d56db97a9c2b3bbe0156568677b5718e15b06b"),
+    "role-portrait-403003.bundle": (0x2419f9ea,
+        "c22b1794569a29cb75b72872423b630b08d663e553b3e9fc2f1533ae05020c85"),
+}
+
+
+def portrait_groups():
+    # List cards and avatar grids can use the same lightweight bundle.
+    groups = [("role-portrait-cards.bundle", PORTRAITS, _CARD_SLOTS)]
+    groups.extend((f"role-portrait-{actor}.bundle", (actor,), _DETAIL_SLOTS) for actor in PORTRAITS)
+    for filename, actors, slots in groups:
+        logical_name = ("of_" + filename.replace("-", "_")).encode("ascii")
+        paths = tuple(f"Texture/Role/{actor}/{slot}".encode("ascii") for actor in actors for slot in slots)
+        yield filename, logical_name, paths
 
 
 @lru_cache(maxsize=1)
-def portrait_bundle():
-    data = (Path(__file__).resolve().parents[1] / "resources/operator/role-portraits.bundle").read_bytes()
-    if hashlib.sha256(data).hexdigest() != PORTRAIT_SHA:
-        raise ValueError("Unexpected role portraits")
-    paths = tuple(f"Texture/Role/{key}/{kind}".encode() for key in PORTRAITS for kind in PORTRAIT_SLOTS)
-    return PORTRAIT_BUNDLE, PORTRAIT_CRC, data, paths
+def portrait_bundles():
+    folder = Path(__file__).resolve().parents[1] / "resources/operator"
+    bundles = []
+    for filename, logical_name, paths in portrait_groups():
+        crc, digest = _PORTRAIT_FILES[filename]
+        data = (folder / filename).read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f"Unexpected role portraits: {filename}")
+        bundles.append((logical_name, crc, data, paths))
+    return tuple(bundles)
 
 
 def _encode(value):
