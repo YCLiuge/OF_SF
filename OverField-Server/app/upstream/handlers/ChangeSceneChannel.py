@@ -25,9 +25,7 @@ class Handler(PacketHandler):
             session.send(MsgId.ChangeSceneChannelRsp,ChangeSceneChannelRsp(status=status),packet_id)
             return
         scene, channel = route
-        from private_bottle_intro import SCENE, PLAZA, departed
-        if session.scene_id == SCENE and scene == PLAZA:
-            departed(session)
+        from private_bottle_intro import SCENE, PLAZA, enter_plaza
         moving = (session.scene_id, session.channel_id) != route
         if moving:
             notice = ServerSceneSyncDataNotice(status=StatusCode.StatusCode_OK)
@@ -53,6 +51,8 @@ class Handler(PacketHandler):
 
         # 更新场景
         session.send(MsgId.SceneDataNotice, make_SceneDataNotice(session), 0)
+        if previous_scene == SCENE and scene == PLAZA:
+            enter_plaza(session, sync_unlocks=True)
 
         from private_story_entry import scene_entered
         scene_entered(session, scene)

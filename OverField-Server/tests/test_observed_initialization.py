@@ -61,7 +61,15 @@ def initialize(port, ticket):
         if len(replies)==len(calls):
             from private_entitlements import FURNITURE_UNLOCK
             assert seen_currency >= {101, 102, 103}
-            assert FURNITURE_UNLOCK not in replies["PlayerMainData"].unlock_functions
+            main = replies["PlayerMainData"]
+            assert FURNITURE_UNLOCK not in main.unlock_functions
+            if main.scene_id == 100:
+                from private_badge_tree import TREE_UNLOCK
+                assert TREE_UNLOCK not in main.unlock_functions
+                assert call(sock, "ChangeSceneChannel", scene_id=9999).status == pb.StatusCode_OK
+                unlocked = receive_reply(sock, MsgId.PlayerUnlockFunctionNotice, 0, pb.PlayerUnlockFunctionNotice)
+                assert TREE_UNLOCK in unlocked.unlock_functions and FURNITURE_UNLOCK not in unlocked.unlock_functions
+                assert call(sock, "PlayerPing").status == pb.StatusCode_OK
             furniture = receive_reply(sock, MsgId.PlayerUnlockFunctionNotice, 0, pb.PlayerUnlockFunctionNotice)
             assert furniture.status == pb.StatusCode_OK and list(furniture.unlock_functions) == [FURNITURE_UNLOCK]
             return sock, pid, replies["PosterIllustrationList"]

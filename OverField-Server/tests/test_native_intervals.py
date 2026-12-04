@@ -9,9 +9,9 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from local_game_service import LocalGameService, pb
+from local_game_service import LocalGameService, MsgId, pb
 from local_identity import LocalIdentity
-from test_game_realm import join,login
+from test_game_realm import join, login, next_msg
 from test_observed_initialization import call
 
 
@@ -25,6 +25,12 @@ def run(root,resources):
     def connect(index):
         sock,_,player=login(game.port,identity.issue_ticket(*users[index]))
         profile,_=join(sock)
+        if profile.scene_id == 100:
+            assert call(sock, "ChangeSceneChannel", scene_id=9999).status == pb.StatusCode_OK
+            unlocked = next_msg(sock, MsgId.PlayerUnlockFunctionNotice, pb.PlayerUnlockFunctionNotice)
+            assert 100000023 in unlocked.unlock_functions
+        else:
+            assert 100000023 in profile.unlock_functions
         return sock,player,profile
 
     def inventory(player,item):
@@ -49,7 +55,6 @@ def run(root,resources):
             b,friend,_=connect(1)
             c,stranger,_=connect(2)
             with a,b,c:
-                assert 100000023 in profile.unlock_functions
                 entrance=call(a,"SelfIntervalInit")
                 assert not entrance.is_start and entrance.interval_id==101
                 assert entrance.end_time==clock[0]+172800000

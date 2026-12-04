@@ -5,7 +5,7 @@ from proto import net_pb2 as pb
 from utils import db
 
 
-def inventory_notices(player_id, *, occupied=None):
+def inventory_notices(player_id, *, occupied=None, hidden_items=()):
     """Build the login packets in stored order, with one packet per first-seen bag tag."""
     from private_appearance import available_accessory
     from proto.net_pb2 import EBagItemTag_Badge, EBagItemTag_PhoneCase
@@ -23,6 +23,9 @@ def inventory_notices(player_id, *, occupied=None):
         detail = packet.items.add()
         detail.ParseFromString(blob)
         tag = detail.main_item.item_tag
+        if hidden_items and detail.main_item.item_id in hidden_items:
+            del packet.items[-1]
+            continue
         if tag in (EBagItemTag_Badge, EBagItemTag_PhoneCase) and not available_accessory(detail.main_item.item_id,tag):
             del packet.items[-1]
             continue

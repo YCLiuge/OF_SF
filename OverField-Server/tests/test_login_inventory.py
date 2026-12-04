@@ -13,7 +13,7 @@ from local_identity import LocalIdentity
 import realm_uids
 from handlers import PlayerMainData
 from private_treasure_dig import repair
-from test_game_realm import login
+from test_game_realm import login, next_msg
 from utils.res_loader import res
 
 
@@ -178,6 +178,8 @@ def run(root, resources, iterations):
         first, _, _ = login(service.port, identity.issue_ticket(*profile))
         with first:
             game_inventory(first)
+            first.sendall(encode(MsgId.ChangeSceneChannelReq, pb.ChangeSceneChannelReq(scene_id=9999).SerializeToString(), 89))
+            assert next_msg(first, MsgId.ChangeSceneChannelRsp, pb.ChangeSceneChannelRsp).status == pb.StatusCode_OK
             # Drain the HUD unlock first here, then exercise the observed retail
             # collection-before-ping order on the next login.
             first.sendall(encode(MsgId.PlayerPingReq, b"", 90) + encode(MsgId.PlayerPingReq, b"", 91))

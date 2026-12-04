@@ -50,8 +50,12 @@ class Handler(PacketHandler):
         # Applying the decoration unlock inside 1.1.12's initial PlayerModel
         # construction aborts login. Apply it through the normal unlock notice
         # after that model and the HUD have initialized.
-        rsp.unlock_functions.extend(key for key in unlocks if key != FURNITURE_UNLOCK)
-        set_after_commit(session, "furniture_unlock_pending", FURNITURE_UNLOCK in unlocks)
+        from private_bottle_intro import TUTORIAL_FUNCTIONS, enter_plaza, in_tutorial, panel_items
+
+        tutorial = in_tutorial(session)
+        rsp.unlock_functions.extend(key for key in unlocks if key != FURNITURE_UNLOCK
+                                    and (not tutorial or key in TUTORIAL_FUNCTIONS))
+        set_after_commit(session, "furniture_unlock_pending", not tutorial and FURNITURE_UNLOCK in unlocks)
         (
             rsp.player_name,
             _,
@@ -168,7 +172,8 @@ class Handler(PacketHandler):
         # This also leaves the final inventory packets safe to replay after reconnection.
         from private_inventory import restore_pack
         restore_pack(session)
-        send_snapshot(session, inventory_notices(player_id, occupied=reserved), initial=True)
+        hidden_items = panel_items() if tutorial else ()
+        send_snapshot(session, inventory_notices(player_id, occupied=reserved, hidden_items=hidden_items), initial=True)
         set_after_commit(session, "warehouse_sync_phase", "awaiting_collection")
 
         from private_activity_rewards import login as activity_sign_in
@@ -179,11 +184,10 @@ class Handler(PacketHandler):
         from private_abyss import refresh_title
         refresh_title(session, login=True)
         rsp = SceneDataNotice()
-        if session.start_at_plaza:
-            from private_bottle_intro import departed
-            departed(session)
         rsp.CopyFrom(make_SceneDataNotice(session, use_saved_pose=not session.start_at_plaza))
         session.send(MsgId.SceneDataNotice, rsp, 0)
+        if session.start_at_plaza:
+            enter_plaza(session)
 
         from private_chat import login as init_chat
         init_chat(session,packet_id)

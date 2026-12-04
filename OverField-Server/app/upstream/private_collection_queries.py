@@ -51,7 +51,7 @@ def _current_item_ids(player):
     return actual
 
 
-def owned_ids(session,req,rsp, *, warehouse=None):
+def owned_ids(session,req,rsp, *, warehouse=None, hidden_items=()):
     player=session.player_id
     known={int(k) for k, in db.conn.execute("SELECT key FROM claimed_rewards WHERE player_id=? AND system='got_ids'",
                                             (player,)) if str(k).isdecimal() and 0<int(k)<=0xffffffff}
@@ -62,7 +62,7 @@ def owned_ids(session,req,rsp, *, warehouse=None):
     actual.discard(0)
     db.conn.executemany("INSERT OR IGNORE INTO claimed_rewards(player_id,system,key) VALUES(?,'got_ids',?)",
                         [(player,str(i)) for i in actual-known])
-    rsp.item_ids.extend(sorted(actual | known))
+    rsp.item_ids.extend(sorted((actual | known).difference(hidden_items)))
     return pb.StatusCode_OK
 
 

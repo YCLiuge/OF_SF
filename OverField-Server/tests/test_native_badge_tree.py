@@ -25,11 +25,22 @@ def run(state, resources):
     def connect(index):
         sock, _, pid = login(game.port, identity.issue_ticket(*slots[index]))
         main = call(sock, "PlayerMainData")
-        assert main.status == pb.StatusCode_OK and TREE_UNLOCK in main.unlock_functions
+        assert main.status == pb.StatusCode_OK
+        in_bottle = main.scene_id == 100
+        assert (TREE_UNLOCK in main.unlock_functions) != in_bottle
+        entered = False
         markers = {TREE_UNLOCK: [], RUN_UNLOCK: []}
         while True:
             head, body = receive(sock)
             if head.msg_id == MsgId.SceneDataNotice:
+                if not in_bottle:
+                    break
+                if not entered:
+                    assert not markers[TREE_UNLOCK]
+                    assert call(sock, "ChangeSceneChannel", scene_id=9999).status == pb.StatusCode_OK
+                    entered = True
+            if entered and head.msg_id == MsgId.PlayerUnlockFunctionNotice:
+                assert TREE_UNLOCK in pb.PlayerUnlockFunctionNotice.FromString(body).unlock_functions
                 break
             if head.msg_id == MsgId.PackNotice:
                 for item in pb.PackNotice.FromString(body).items:

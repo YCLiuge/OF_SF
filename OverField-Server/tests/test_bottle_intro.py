@@ -7,8 +7,11 @@ import sqlite3
 from tempfile import TemporaryDirectory
 
 from local_game_service import LocalGameService, MsgId, pb
-from local_game_wire import encode
+from local_game_wire import encode, receive
 from local_identity import LocalIdentity
+from private_badge_tree import RUN_UNLOCK, TREE_UNLOCK
+from private_bottle_intro import TUTORIAL_FUNCTIONS
+from private_entitlements import FURNITURE_UNLOCK
 from test_game_realm import join, login, next_msg
 from test_native_gacha import call
 from test_private_profiles import request, serve
@@ -47,8 +50,39 @@ def run(root, resources):
                 signin = call(sock,"PlayerLogin",2)
                 assert signin.player_name == registered["nickname"] and signin.scene_id == 100
                 assert call(sock,"ChangeNickName",4,nick_name="风车队长").status == pb.StatusCode_OK
-                main, notice = join(sock)
+                sock.sendall(encode(MsgId.PlayerMainDataReq, b"", 3))
+                main = next_msg(sock, MsgId.PlayerMainDataRsp, pb.PlayerMainDataRsp)
+                initial_items = set()
+                for _ in range(150):
+                    frame, body = receive(sock)
+                    if frame.msg_id == MsgId.PackNotice:
+                        initial_items.update(item.main_item.item_id for item in pb.PackNotice.FromString(body).items)
+                    if frame.msg_id == MsgId.SceneDataNotice:
+                        notice = pb.SceneDataNotice.FromString(body)
+                        break
+                else:
+                    raise AssertionError("Missing tutorial scene")
                 assert main.scene_id == notice.data.scene_id == 100
+                assert set(main.unlock_functions) == TUTORIAL_FUNCTIONS
+                assert RUN_UNLOCK in initial_items and TREE_UNLOCK not in initial_items
+                assert db_value(pid, TREE_UNLOCK) == 1  # only the client view is deferred
+                query = encode(MsgId.GetCollectItemIdsReq, b"", 141)
+                barrier = encode(MsgId.PlayerPingReq, b"", 142)
+                sock.sendall(query + barrier)
+                ready_items = set()
+                for _ in range(150):
+                    frame, body = receive(sock)
+                    if frame.msg_id == MsgId.GetCollectItemIdsRsp and frame.packet_id == 141:
+                        owned = pb.GetCollectItemIdsRsp.FromString(body).item_ids
+                        assert TREE_UNLOCK not in owned
+                    if frame.msg_id == MsgId.PackNotice:
+                        ready_items.update(item.main_item.item_id for item in pb.PackNotice.FromString(body).items)
+                    assert frame.msg_id != MsgId.PlayerUnlockFunctionNotice
+                    if frame.msg_id == MsgId.PlayerPingRsp and frame.packet_id == 142:
+                        break
+                else:
+                    raise AssertionError("Missing tutorial inventory barrier")
+                assert {103, RUN_UNLOCK} <= ready_items and TREE_UNLOCK not in ready_items
                 from private_part_time import TASK_IDS
                 assert {quest.quest_id for quest in main.quest_detail.quests} == set(TASK_IDS)
                 actor = notice.data.players[0].team.char1
@@ -126,12 +160,53 @@ def run(root, resources):
                 assert phase(sock,9) == pb.StatusCode_OK and db_value(pid,100000021) == 1
                 assert call(sock,"ChangeSceneChannel",24,scene_id=9999).status == pb.StatusCode_OK
                 assert next_msg(sock,MsgId.SceneDataNotice,pb.SceneDataNotice).data.scene_id == 9999
+                quest = next_msg(sock, MsgId.QuestNotice, pb.QuestNotice)
+                pack = next_msg(sock, MsgId.PackNotice, pb.PackNotice)
+                unlock = next_msg(sock, MsgId.PlayerUnlockFunctionNotice, pb.PlayerUnlockFunctionNotice)
+                assert quest.quests[0].quest_id == 100011 and quest.quests[0].status == pb.QuestStatus_InProgress
+                assert TREE_UNLOCK in {item.main_item.item_id for item in pack.items}
+                assert TREE_UNLOCK in unlock.unlock_functions and FURNITURE_UNLOCK not in unlock.unlock_functions
+                sock.sendall(encode(MsgId.PlayerPingReq, b"", 143))
+                furniture = next_msg(sock, MsgId.PlayerUnlockFunctionNotice, pb.PlayerUnlockFunctionNotice)
+                assert list(furniture.unlock_functions) == [FURNITURE_UNLOCK]
                 assert call(sock,"MonsterDead",122,monster_id=1022).status == pb.StatusCode_PlayerNotInDungeon
                 assert phase(sock,10,"出现开放空间字幕") == pb.StatusCode_OK
                 assert phase(sock,6) == pb.StatusCode_OK  # retransmit after scene switch
                 assert phase(sock,6,"wrong") == pb.StatusCode_BAD_REQ
                 assert not call(sock,"GamePlayReward",25,reward_id=1003,num=1).items and db_value(pid,100000021)==1
                 assert call(sock,"AcceptQuest",26,quest_type=pb.EQuestType_MainQuest,quest_id=1000001).quest.quest_id==100011
+            # Also cover the native plaza switch when the windmill report arrives late.
+            delayed = dict(first, username="late.intro")
+            sock, _, late = login(game.port, post("register", delayed)[1]["ticket"])
+            with sock:
+                main, _ = join(sock)
+                assert set(main.unlock_functions) == TUTORIAL_FUNCTIONS and not db_value(late, 100000021)
+                assert phase(sock, 1, "操作指引") == pb.StatusCode_OK
+                assert call(sock, "ChangeSceneChannel", 150, scene_id=9999).status == pb.StatusCode_OK
+                assert next_msg(sock, MsgId.SceneDataNotice, pb.SceneDataNotice).data.scene_id == 9999
+                quest = next_msg(sock, MsgId.QuestNotice, pb.QuestNotice)
+                assert quest.quests[0].quest_id == 100011 and quest.quests[0].status == pb.QuestStatus_InProgress
+                assert db_value(late, 100000021) == 1
+                assert phase(sock, 9, "交互风车离开空间") == pb.StatusCode_OK
+                assert call(sock, "ChangeSceneChannel", 151, scene_id=9999).status == pb.StatusCode_OK
+                assert not call(sock, "GamePlayReward", 152, reward_id=1003, num=1).items
+                assert db_value(late, 100000021) == 1
+
+            # An intentional new login still supports escaping an interrupted guide.
+            interrupted = dict(first, username="exit.intro")
+            sock, _, runner = login(game.port, post("register", interrupted)[1]["ticket"])
+            with sock:
+                assert join(sock)[0].scene_id == 100
+                assert phase(sock, 1, "操作指引") == pb.StatusCode_OK
+                assert call(sock, "PlayerOffline", 153).status == pb.StatusCode_OK
+            assert not db_value(runner, 100000021)
+            sock, login_info, _ = login(game.port, post("login", interrupted)[1]["ticket"])
+            with sock:
+                main, _ = join(sock)
+                assert main.scene_id == login_info.scene_id == 9999 and TREE_UNLOCK in main.unlock_functions
+                quest = next_msg(sock, MsgId.QuestNotice, pb.QuestNotice)
+                assert quest.quests[0].quest_id == 100011 and db_value(runner, 100000021) == 1
+
             peer_ticket = post("register",second)[1]["ticket"]
             peer,peer_info,peer_id = login(game.port,peer_ticket)
             with peer:
@@ -167,7 +242,7 @@ def run(root, resources):
                         assert phase(sock,4,"收集水晶1") == pb.StatusCode_BAD_REQ
     finally:
         game.stop()
-    print("PASS native scene 100, 29 star IDs, optional text, duplicate staircase reports/relogin, crystals/chests, windmill, plaza transfer, single reward/quest and unchanged old roles.")
+    print("PASS native bottle guide, crystals/chests, deferred panels, same-session plaza quest and unlocks, late windmill, relog fallback and older roles.")
 
 
 if __name__ == "__main__":
