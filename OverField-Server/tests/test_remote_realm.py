@@ -15,7 +15,9 @@ from unittest.mock import patch
 from local_game_service import LocalGameService,MsgId,pb
 from local_game_wire import encode,receive
 from local_identity import LocalIdentity
+from private_archive import GUIDE_SHOWN
 from ssh_game_channel import SshChannels
+from test_game_archive import get, put
 from test_game_realm import join,next_msg
 
 class ObservedSocket:
@@ -39,6 +41,8 @@ def run(resources,ssh_config=None,ssh_port=None,http_port=None,game_port=None):
     local_token="SYNTHETIC-PLATFORM-TOKEN"
     device="SYNTHETIC-DEVICE-ID"
     private_note="SYNTHETIC-LOCAL-SETTING"
+    photo_guide="引导图片_引导界面-拍照引导一"
+    old_tree_guide="引导图片_引导界面-点击徽章能力按钮"
     seen=[]
     if http_port is None:http_port,game_port=free_ports()
     @contextmanager
@@ -87,6 +91,9 @@ def run(resources,ssh_config=None,ssh_port=None,http_port=None,game_port=None):
                 front.online_identity=FixtureIssuer()
                 front.start()
                 try:
+                    with local._write() as settings:
+                        settings.execute("INSERT INTO remote_local_settings VALUES(?,?,?,?)",
+                                         (rslot, slot, old_tree_guide, private_note))
                     def connect(uid,token):
                         sock=socket.create_connection(("127.0.0.1",front.port),timeout=25)
                         req=pb.VerifyLoginTokenReq(sdk_uid=uid,login_token=token)
@@ -103,6 +110,8 @@ def run(resources,ssh_config=None,ssh_port=None,http_port=None,game_port=None):
                         pre=pb.GetArchiveInfoReq(key="BlessingTreeTutotal")
                         s.sendall(encode(MsgId.GetArchiveInfoReq,pre.SerializeToString(),19))
                         assert next_msg(s,MsgId.GetArchiveInfoRsp,pb.GetArchiveInfoRsp).value=="1"
+                        assert get(s, photo_guide).value == ""
+                        assert get(s, old_tree_guide).value == GUIDE_SHOWN
                         signin=pb.PlayerLoginReq(device_uuid=device,analysis_distinct_id=device,fg_info=device.encode())
                         s.sendall(encode(MsgId.PlayerLoginReq,signin.SerializeToString(),2))
                         info=next_msg(s,MsgId.PlayerLoginRsp,pb.PlayerLoginRsp)
@@ -131,6 +140,9 @@ def run(resources,ssh_config=None,ssh_port=None,http_port=None,game_port=None):
                         req=pb.SetArchiveInfoReq(key="qa-local",value=private_note)
                         s.sendall(encode(MsgId.SetArchiveInfoReq,req.SerializeToString(),6))
                         assert next_msg(s,MsgId.SetArchiveInfoRsp,pb.SetArchiveInfoRsp).value==private_note
+                        assert put(s, photo_guide, private_note).value == GUIDE_SHOWN
+                        assert put(s, photo_guide, "").value == GUIDE_SHOWN
+                        assert get(s, photo_guide).value == GUIDE_SHOWN
                         s.sendall(encode(MsgId.SceneSitChairReq,pb.SceneSitChairReq(chair_id=58,seat_id=2,is_sit=True).SerializeToString(),7))
                         chair=next_msg(s,MsgId.SceneSitChairRsp,pb.SceneSitChairRsp)
                         assert chair.status==pb.StatusCode_OK and chair.is_sit and chair.chair_id==58
@@ -140,6 +152,10 @@ def run(resources,ssh_config=None,ssh_port=None,http_port=None,game_port=None):
                     s,again=connect(slot,local.issue_ticket(slot,key))
                     with s:
                         assert again.status==pb.StatusCode_OK and again.user_id==ok.user_id
+                        with local._write() as settings:
+                            assert settings.execute("SELECT 1 FROM remote_local_settings WHERE k=?",
+                                                    (photo_guide,)).fetchone() is None
+                        assert get(s, photo_guide).value == GUIDE_SHOWN
                         s.sendall(encode(MsgId.PlayerLoginReq,b"",11))
                         assert next_msg(s,MsgId.PlayerLoginRsp,pb.PlayerLoginRsp).player_name=="异地私服角色"
                         join(s)
@@ -148,6 +164,7 @@ def run(resources,ssh_config=None,ssh_port=None,http_port=None,game_port=None):
                         s.sendall(encode(MsgId.GetArchiveInfoReq,pb.GetArchiveInfoReq(key="qa-local").SerializeToString(),12))
                         reply=next_msg(s,MsgId.GetArchiveInfoRsp,pb.GetArchiveInfoRsp)
                         assert (reply.key,reply.value)==("qa-local",private_note)
+                        assert get(s, old_tree_guide).value == GUIDE_SHOWN
                 finally:front.stop()
                 if not ssh_config:
                     wire=b"".join(seen)
@@ -156,6 +173,7 @@ def run(resources,ssh_config=None,ssh_port=None,http_port=None,game_port=None):
                         assert val.encode() not in wire
                 with closing(sqlite3.connect(remote_state/"game.sqlite")) as db:
                     assert db.execute("SELECT slot FROM private_slots").fetchall()==[(rslot,)]
+                    assert db.execute("SELECT key,value FROM private_archive").fetchall()==[(photo_guide,GUIDE_SHOWN)]
                 with closing(sqlite3.connect(front_state/"game.sqlite")) as db:
                     assert db.execute("SELECT count(*) FROM private_slots").fetchone()[0]==0
         finally:

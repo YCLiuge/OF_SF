@@ -177,6 +177,18 @@ class RemotePlayer:
         self.continued=False
 
     def play(self,client,host):
+        from private_archive import FUNCTION_GUIDES, GUIDE_SHOWN
+
+        def display_guide_state(response):
+            if response.key not in FUNCTION_GUIDES or response.status != pb.StatusCode_OK:
+                return response
+            # Retain guides seen before the bridge began keeping these exact flags
+            # on the realm. No arbitrary local preference value crosses the bridge.
+            saved = response.value or self.realm.preference(
+                self.slot, pb.GetArchiveInfoReq(key=response.key)).value
+            response.value = GUIDE_SHOWN if saved else ""
+            return response
+
         stream=self.stream
         deadline=time.monotonic()+8
         reads=0
@@ -192,7 +204,18 @@ class RemotePlayer:
                 raise ValueError("Expected private player login or read-only preferences")
             reads+=1
             request=pb.GetArchiveInfoReq.FromString(body)
-            reply=self.realm.preference(self.slot,request)
+            if request.key in FUNCTION_GUIDES:
+                stream.sendall(encode(MsgId.GetArchiveInfoReq,
+                                      pb.GetArchiveInfoReq(key=request.key).SerializeToString(), head.packet_id))
+                remote_head, remote_body = receive(stream)
+                if remote_head.msg_id != MsgId.GetArchiveInfoRsp or remote_head.packet_id != head.packet_id:
+                    raise ValueError("Unexpected private guide preference reply")
+                reply = pb.GetArchiveInfoRsp.FromString(remote_body)
+                if reply.status == pb.StatusCode_OK and reply.key != request.key:
+                    raise ValueError("Unexpected private guide preference key")
+                display_guide_state(reply)
+            else:
+                reply=self.realm.preference(self.slot,request)
             client.sendall(encode(MsgId.GetArchiveInfoRsp,reply.SerializeToString(),head.packet_id,reads))
         request=pb.PlayerLoginReq.FromString(body)
         history=self.recovery
@@ -254,6 +277,8 @@ class RemotePlayer:
                 raise ValueError("Unexpected private game reply")
             msg=cls.FromString(b)
             msg.DiscardUnknownFields()
+            if h.msg_id in (MsgId.GetArchiveInfoRsp, MsgId.SetArchiveInfoRsp):
+                display_guide_state(msg)
             social.observe(msg)
             if history is not None:
                 history.confirmed(h)
@@ -299,10 +324,16 @@ class RemotePlayer:
                     continue
                 if head.msg_id==MsgId.PlayerMainDataReq:main_requested=True
                 if head.msg_id in (MsgId.GetArchiveInfoReq,MsgId.SetArchiveInfoReq):
-                    result=self.realm.preference(self.slot,msg)
-                    send_client(getattr(MsgId,result.DESCRIPTOR.name),result.SerializeToString(),head.packet_id)
-                    continue
-                if social.outgoing(msg,clean_game_fields,self.chat_guard) is False:
+                    if msg.key not in FUNCTION_GUIDES:
+                        result=self.realm.preference(self.slot,msg)
+                        send_client(getattr(MsgId,result.DESCRIPTOR.name),result.SerializeToString(),head.packet_id)
+                        continue
+                    # Forward only a known guide identifier and its fixed marker.
+                    if head.msg_id == MsgId.SetArchiveInfoReq:
+                        msg = cls(key=msg.key, value=GUIDE_SHOWN if msg.value else "")
+                    else:
+                        msg = cls(key=msg.key)
+                elif social.outgoing(msg,clean_game_fields,self.chat_guard) is False:
                     name=cls.DESCRIPTOR.name.removesuffix("Req")+"Rsp"
                     rejected=getattr(pb,name)(status=pb.StatusCode_BAD_REQ)
                     send_client(getattr(MsgId,name),rejected.SerializeToString(),head.packet_id)

@@ -11,6 +11,7 @@ from unittest.mock import patch
 from local_game_service import LocalGameService, MsgId, pb
 from local_game_wire import encode, receive
 from local_identity import LocalIdentity
+from private_archive import FUNCTION_GUIDES, GUIDE_SHOWN
 from test_game_realm import join, login
 from utils import db
 
@@ -86,7 +87,15 @@ def run(root, resources):
         with disk:
             disk.execute("INSERT INTO player_kv VALUES(?,'archive','BeginnerGuideKey',?)",
                          (pid, b"1001,2;1002,1"))
+            disk.execute("INSERT INTO player_kv VALUES(?,'archive',?,?)",
+                         (pid, "引导图片_引导界面-点击徽章能力按钮", GUIDE_SHOWN.encode()))
 
+    photo = "引导图片_引导界面-拍照引导一"
+    photo_later = "引导图片_引导界面-拍照引导三"
+    activate = "引导图片_引导界面-点击二段跳激活"
+    jump = "引导图片_引导界面-点击二段跳跃按钮"
+    old_ability = "引导图片_引导界面-点击徽章能力按钮"
+    other_guide = "引导图片_引导界面-点击队伍按钮"
     server.start()
     try:
         with enter(first) as a, enter(second) as b:
@@ -135,6 +144,26 @@ def run(root, resources):
             assert (stale.status, stale.value) == (pb.StatusCode_OK, "1001,2,1003;1002,1004")
             assert get(a, "BeginnerGuideKey").value == stale.value
             assert get(b, "BeginnerGuideKey").value == ""
+            assert all(get(b, key).value == "" for key in FUNCTION_GUIDES)
+            assert put(a, photo, GUIDE_SHOWN).value == GUIDE_SHOWN
+            assert put(a, photo, "").value == get(a, photo).value == GUIDE_SHOWN
+            assert get(b, photo).value == ""
+            assert put(a, other_guide, GUIDE_SHOWN).value == GUIDE_SHOWN
+            assert put(a, other_guide, "").value == get(a, other_guide).value == ""
+            with server.storage_lock, db.conn:
+                # A modern blank row used to hide an imported nonempty marker.
+                db.conn.execute("INSERT INTO private_archive VALUES(?,?,?)", (pid, old_ability, ""))
+                db.conn.execute("INSERT INTO realm_photo_quotas(player,used) VALUES(?,1)", (pid,))
+                quest = pb.Quest(quest_id=100032, status=pb.QuestStatus_InProgress)
+                db.set_quest(pid, 100032, quest.SerializeToString())
+            assert get(a, old_ability).value == GUIDE_SHOWN
+            assert get(a, photo_later).value == GUIDE_SHOWN
+            assert get(a, activate).value == ""
+            with server.storage_lock, db.conn:
+                quest.status = pb.QuestStatus_Finish
+                db.set_quest(pid, 100032, quest.SerializeToString())
+            assert get(a, activate).value == GUIDE_SHOWN
+            assert get(a, jump).value == ""
     finally:
         server.stop()
 
@@ -146,6 +175,8 @@ def run(root, resources):
             assert get(a, "BlessingTreeTutotal").value == ""
             assert get(b, "BlessingTreeTutotal").value == "1"
             assert get(a, "BeginnerGuideKey").value == "1001,2,1003;1002,1004"
+            assert all(get(a, key).value == GUIDE_SHOWN for key in (photo, photo_later, activate, old_ability))
+            assert all(get(b, key).value == "" for key in FUNCTION_GUIDES)
     finally:
         server.stop()
     # In the native client a verified reconnect can ask for archive settings before PlayerLogin.
@@ -163,6 +194,8 @@ def run(root, resources):
                     assert get(c,"ButtonModeState").value==expected
                     assert get(c, "BeginnerGuideKey").value == (
                         "1001,2,1003;1002,1004" if profile == first else "")
+                    assert get(c, photo).value == (GUIDE_SHOWN if profile == first else "")
+                    assert get(c, activate).value == (GUIDE_SHOWN if profile == first else "")
                 assert get(c,"unused-key").value==""
                 c.sendall(encode(MsgId.PlayerLoginReq,b"",2))
                 h,b=receive(c)
@@ -179,7 +212,7 @@ def run(root, resources):
             assert get(a,"ButtonModeState").value=="手动"
     finally:
         server.stop()
-    print("PASS private archive read/write, chapter guide recovery from old saves, pre-login access, reconnect and isolation.")
+    print("PASS private archive read/write, chapter and functional guide recovery, pre-login access, reconnect and isolation.")
 
 
 if __name__ == "__main__":
