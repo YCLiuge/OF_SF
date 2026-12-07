@@ -1,6 +1,7 @@
 //! Room membership and ordered native fanout. Registry locks only locate room/session
 //! objects. Each room serializes membership snapshots and nonblocking output offers.
 mod chat;
+mod emotes;
 mod messages;
 mod movement;
 mod instance;

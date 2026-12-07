@@ -6,6 +6,7 @@ CREATE TABLE IF NOT EXISTS of_native_messages (
     sent bigint NOT NULL, body bytea NOT NULL, content text NOT NULL
 );
 ALTER TABLE of_native_players ADD COLUMN IF NOT EXISTS world_chat int NOT NULL DEFAULT 1;
+ALTER TABLE of_native_messages ADD COLUMN IF NOT EXISTS expression bigint NOT NULL DEFAULT 0;
 CREATE INDEX IF NOT EXISTS of_native_messages_stream ON of_native_messages(kind,room,subroom,seq DESC);
 CREATE INDEX IF NOT EXISTS of_native_messages_sender ON of_native_messages(sender,kind,sent DESC);
 CREATE TABLE IF NOT EXISTS of_native_chat_contacts (

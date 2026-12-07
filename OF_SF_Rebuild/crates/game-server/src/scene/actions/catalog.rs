@@ -141,14 +141,16 @@ pub(crate) fn load(root: &Path) -> Result<()> {
         })
         .collect();
     let chat = read("Chat")?;
-    let emojis = rows(&chat, "chat_emotion")?
+    let expressions = rows(&chat, "chat_emotion")?;
+    let emojis = expressions
         .iter()
         .filter(|r| n(&r["icon_i_d"]) != 0 || n(&r["icon_sketch_i_d"]) != 0)
         .map(|r| n(&r["i_d"]))
-        .filter(|n| !matches!(n, 612031..=612034 | 622027 | 622028 | 641027 | 641028))
+        .filter(|&id| crate::scene::emotes::missing_sprite(id).is_none())
         .collect();
     let music = read("PlazaMusic")?;
     ensure!(fires.len() == durations.len(), "unmapped campfire model");
+    crate::scene::emotes::load(expressions, rows(&ach, "achieve")?);
     let _ = RULES.set(Rules {
         emojis,
         menus,

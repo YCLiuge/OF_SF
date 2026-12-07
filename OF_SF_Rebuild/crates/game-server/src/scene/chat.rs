@@ -115,10 +115,11 @@ impl Scene {
         packet_id: u32,
         kind: i32,
         target_uid: u32,
-        msg: pb::ChatMsgData,
+        mut msg: pb::ChatMsgData,
     ) -> io::Result<()> {
         let e = self.entry(peer)?;
         let cursor = e.cursor.lock().unwrap();
+        emotes::display(&mut msg);
         let text = msg.text.clone();
         let notice = wire(pb::ChatMsgNotice {
             status: 1,

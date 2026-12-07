@@ -2,12 +2,14 @@
 import asyncio
 from collections import deque
 from contextlib import suppress
+from datetime import datetime, timezone
 import ipaddress
 from pathlib import Path
 import re
 import socket
 import ssl
 import struct
+import sys
 from time import monotonic
 
 from google.protobuf.message import DecodeError
@@ -42,6 +44,7 @@ class Gate:
         self.connected = 0
         self.attempts = {}
         self.preview_uploads = 0
+        self.next_peer_closed_log = 0
 
     def admit_account(self, address):
         now = monotonic()
@@ -160,9 +163,18 @@ class Gate:
             route = await asyncio.wait_for(reader.readuntil(b"\n"), 7)
             direct_http = route.endswith((b" HTTP/1.0\r\n", b" HTTP/1.1\r\n"))
             if route == b"OF-SF/1 ACCOUNT\n" or direct_http:
+                peer = writer.get_extra_info("peername")
+                if peer is None:
+                    # Windows can clear the socket address while an already
+                    # received request is still buffered in the TLS reader.
+                    now = monotonic()
+                    if now >= self.next_peer_closed_log:
+                        self.next_peer_closed_log = now + 30
+                        stamp = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+                        print(f"{stamp} account peer closed before forwarding", file=sys.stderr, flush=True)
+                    return
                 try:
-                    await self.account(reader, writer, writer.get_extra_info("peername")[0],
-                                       route if direct_http else None)
+                    await self.account(reader, writer, peer[0], route if direct_http else None)
                 except (ValueError, UnicodeError, asyncio.LimitOverrunError):
                     await reject(writer, 400)
             elif route == b"OF-SF/1 GAME\n":

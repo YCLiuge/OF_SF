@@ -22,6 +22,8 @@ use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::{timeout, timeout_at, Instant};
 
+mod delay;
+
 pub trait GameRuntime: Send + Sync + 'static {
     /// Return None for an invalid/expired/replayed credential. The authority
     /// consumes the ticket and resolves its owner atomically.
@@ -453,10 +455,13 @@ async fn writer<W: AsyncWrite + Unpin>(
         }
         // Finish a batch already handed to the transport at a frame boundary.
         // A blocked writer still releases its permits within the write timeout.
-        timeout(write_timeout, async {
+        let started = Instant::now();
+        let result = timeout(write_timeout, async {
             write_batch(&mut socket, &batch, &mut sequence,&mut small).await?;
             socket.flush().await
-        }).await??;
+        }).await;
+        delay::WRITE.record(batch[0].packet.msg_id, started.elapsed());
+        result??;
         batch.clear();
         if final_frame.is_some() {
             socket.shutdown().await?;
@@ -541,6 +546,7 @@ pub(crate) struct Server {
 
 impl Server {
     pub(crate) fn shared(admissions: &Arc<rebuild_gateway::Admission>) -> Arc<Self> {
+        delay::start();
         let server=Arc::new(Self::new());
         *METERS.lock().expect("network meters")=Some((Arc::downgrade(&server),Arc::downgrade(admissions)));
         server
@@ -579,6 +585,7 @@ async fn gameplay<R: GameRuntime, S: AsyncRead + Unpin>(
             _ = stopped(&mut shutdown) => return Ok(()),
             result = timeout_at(deadline, wire::read(reader, &server.input)) => result??,
         };
+        let ready = Instant::now();
         // An idle old socket can still acknowledge its own clock while PG is
         // resolving ownership. Pending HUD publication stays on its next normal
         // tick if it remains the owner. No gameplay state crosses this gate.
@@ -596,13 +603,23 @@ async fn gameplay<R: GameRuntime, S: AsyncRead + Unpin>(
         if *close.borrow() {
             return Ok(());
         }
+        delay::SESSION_GATE.record(packet.msg_id, ready.elapsed());
         packet.body=crate::identities::packet(packet.msg_id,packet.body,crate::identities::Direction::Input)?;
         if logged_in {
             // Finish an already running authority transaction before a new
             // session for this UID is allowed to enter the room.
             let logout = packet.msg_id == 1009;
-            runtime.dispatch(peer, packet).await?;
-            if peer.prayer_notices.load(Ordering::Acquire){runtime.flush_committed(peer).await?;}
+            let message = packet.msg_id;
+            let started = Instant::now();
+            let result = async {
+                runtime.dispatch(peer, packet).await?;
+                if peer.prayer_notices.load(Ordering::Acquire) {
+                    runtime.flush_committed(peer).await?;
+                }
+                Ok::<_, io::Error>(())
+            }.await;
+            delay::DISPATCH.record(message, started.elapsed());
+            result?;
             if logout {
                 // Writer closes only after the ordered 1010 was written, or
                 // when its bounded I/O deadline or a socket error is reached.

@@ -489,6 +489,26 @@ async def independent_transfer_deadlines():
     writer.drain.assert_awaited_once()
 
 
+async def closed_account_transport():
+    from unittest.mock import AsyncMock, Mock
+
+    gate = player_gateway.Gate(0, 0, 1, b"")
+    writer = Mock()
+    writer.get_extra_info.return_value = None
+    with patch.object(gate, "account", new_callable=AsyncMock) as account, \
+         patch.object(player_gateway, "close", new_callable=AsyncMock) as close, \
+         patch("builtins.print") as log:
+        for preamble in (b"OF-SF/1 ACCOUNT\n", b"GET /healthz HTTP/1.0\r\n"):
+            reader = asyncio.StreamReader()
+            reader.feed_data(preamble)
+            reader.feed_eof()
+            await gate.accept(reader, writer)
+            assert gate.connected == 0
+        account.assert_not_awaited()
+        assert close.await_count == 2
+        log.assert_called_once()
+
+
 if __name__=="__main__":
     parser=argparse.ArgumentParser()
     parser.add_argument("--resources",type=Path,required=True)
@@ -496,5 +516,6 @@ if __name__=="__main__":
         root=Path(tmp)
         asyncio.run(gateway_capacity())
         asyncio.run(independent_transfer_deadlines())
+        asyncio.run(closed_account_transport())
         asyncio.run(managed_terminator(root))
         run(root,parser.parse_args().resources,certificates(root))

@@ -40,8 +40,7 @@ fn clean(s: &str) -> Option<String> {
     let clean = clean.trim().replace(['\u{200b}', '\u{feff}'], "");
     let clean: String = clean.nfc().collect();
     let lower = clean.to_ascii_lowercase();
-    if clean.is_empty()
-        || clean.encode_utf16().count() > 180
+    if clean.encode_utf16().count() > 180
         || clean.chars().any(char::is_control)
         || [
             "ofk_",
@@ -68,7 +67,8 @@ pub(crate) fn pet_name(p:&Peer,input:&str)->Option<String>{
     if text.chars().count()>180{return None}
     let text=text.replace(['\u{200b}','\u{feff}'],"");
     if !p.permits_profile_text(&text){return None}
-    let name=clean(&text)?;let compact=name.replace('_',"");
+    let name = clean(&text).filter(|s| !s.is_empty())?;
+    let compact = name.replace('_', "");
     if compact.parse::<f64>().is_ok()||name.chars().all(char::is_numeric){return None}
     Some(name)
 }
@@ -207,6 +207,10 @@ impl ChatStore {
     }
     async fn append(tx: &mut sqlx::PgConnection, job: &Append) -> anyhow::Result<i32> {
         let uid = i64::from(job.peer.player.uid);
+        let expression = job.message.expression;
+        if expression != 0 && !emotes::unlocked(tx, uid, expression).await? {
+            return Ok(pb::StatusCode::CfgNotFound as i32);
+        }
         let st = job.stream;
         if st.kind == 2 {
             let found =
@@ -237,15 +241,16 @@ impl ChatStore {
             return Ok(3);
         }
         if st.kind != 2 {
-            let same:i64=sqlx::query_scalar("SELECT count(*) FROM of_native_messages WHERE sender=$1 AND kind=$2 AND room=$3 AND subroom=$4 AND sent>$5 AND content=$6")
-                .bind(uid).bind(st.kind).bind(st.room).bind(st.sub).bind(now-90000).bind(&job.message.text).fetch_one(&mut *tx).await?;
+            let same: i64 = sqlx::query_scalar("SELECT count(*) FROM of_native_messages WHERE sender=$1 AND kind=$2 AND room=$3 AND subroom=$4 AND sent>$5 AND content=$6 AND expression=$7")
+                .bind(uid).bind(st.kind).bind(st.room).bind(st.sub).bind(now-90000)
+                .bind(&job.message.text).bind(i64::from(expression)).fetch_one(&mut *tx).await?;
             if same >= 3 {
                 return Ok(3);
             }
         }
-        let seq:i64=sqlx::query_scalar("INSERT INTO of_native_messages(kind,room,subroom,sender,sent,body,content) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING seq")
+        let seq:i64=sqlx::query_scalar("INSERT INTO of_native_messages(kind,room,subroom,sender,sent,body,content,expression) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING seq")
             .bind(st.kind).bind(st.room).bind(st.sub).bind(uid).bind(now).bind(job.message.encode_to_vec())
-            .bind(&job.message.text).fetch_one(&mut *tx).await?;
+            .bind(&job.message.text).bind(i64::from(expression)).fetch_one(&mut *tx).await?;
         if st.kind == 2 {
             for (a, b, seen) in [
                 (uid, i64::from(job.target), seq),
@@ -278,7 +283,11 @@ impl ChatStore {
         let rows:Vec<(i64,Vec<u8>)>=sqlx::query_as("SELECT seq,body FROM of_native_messages WHERE kind=$1 AND room=$2 AND subroom=$3 ORDER BY seq DESC LIMIT 100")
             .bind(st.kind).bind(st.room).bind(st.sub).fetch_all(&self.db).await?;
         rows.into_iter()
-            .map(|(n, b)| Ok((n, pb::ChatMsgData::decode(b.as_slice())?)))
+            .map(|(seq, body)| {
+                let mut message = pb::ChatMsgData::decode(body.as_slice())?;
+                emotes::display(&mut message);
+                Ok((seq, message))
+            })
             .collect()
     }
     fn lane(&self, st: Stream) -> &mpsc::Sender<Command> {
@@ -466,11 +475,11 @@ impl ChatStore {
                 }),
             )
         };
-        let Some(text) = clean(&req.text) else {
+        let Some(text) = clean(&req.text).filter(|text| req.expression != 0 || !text.is_empty()) else {
             reject(3)?;
             return Ok(true);
         };
-        if req.expression != 0 || !(0..=2).contains(&req.r#type) {
+        if !(0..=2).contains(&req.r#type) {
             reject(3)?;
             return Ok(true);
         }
