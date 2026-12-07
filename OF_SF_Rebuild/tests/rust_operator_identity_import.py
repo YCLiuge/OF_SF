@@ -35,6 +35,8 @@ def run(binary, legacy, script):
             cleanup.callback(admin, "DROP DATABASE " + name + " WITH (FORCE)")
             return urlunsplit(urlsplit(base)._replace(path="/" + name))
         operator_db, realm_db = database(), database()
+        with connection(operator_db) as target:
+            target("CREATE SCHEMA AUTHORIZATION CURRENT_USER")
         temp = Path(cleanup.enter_context(TemporaryDirectory(prefix="operator-import-")))
         operators = Operators(temp / "realm", OPERATIONS)
         user, core = "普通运营员", "维护Ａ员"
@@ -68,7 +70,8 @@ def run(binary, legacy, script):
             os.environ.pop("OFSF_ADMIN_INITIAL_PASSWORD", None)
             with serving(args, realm_db, certificates(temp), ports, False, secrets.token_urlsafe(32)):
                 assert request("auth/session", cookie=f"of_admin_{manager}={old_token}")[0] == 401
-                assert request("auth/login", {"username":user, "password":"wrong-password"})[0] == 401
+                wrong, _ = request("auth/login", {"username":user, "password":"wrong-password"})
+                assert wrong == 401, ("login with an incorrect password", wrong)
                 code, worker = request("auth/login", {"username":user, "password":old_pwd})
                 assert code == 200 and worker, ("ordinary login", code)
                 assert request("operations/realm.status", cookie=worker)[0] == 200

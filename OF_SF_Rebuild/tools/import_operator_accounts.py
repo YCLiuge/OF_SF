@@ -76,31 +76,37 @@ def migrate(source, dsn):
     with postgres(dsn) as query:
         query("BEGIN")
         query("SET LOCAL lock_timeout = '5s'")
-        query("SET LOCAL search_path = pg_catalog, public")
         query("SET LOCAL client_encoding = 'UTF8'")
+        # The Rust Manager creates its tables in the role's current schema. Quote
+        # its name on the server before using it as an SQL identifier.
+        schema = query("SELECT pg_catalog.quote_ident(current_schema())")
+        if not schema:
+            raise ValueError("Choose a writable schema for the Manager database role")
+        target = schema.decode("utf-8") + ".of_manager_operators"
         query("SELECT pg_advisory_xact_lock(6177445105)")
-        other = query("""SELECT EXISTS (SELECT 1 FROM pg_class WHERE relnamespace='public'::regnamespace
-                     AND relkind IN ('r','p','v','m','f','S') AND relname NOT IN
-                     ('of_manager_operators','of_manager_sessions','of_manager_identity_audit','of_manager_identity_audit_seq_seq'))""")
+        other = query("""SELECT EXISTS (SELECT 1 FROM pg_class JOIN pg_namespace ns ON ns.oid=relnamespace
+                     WHERE NOT starts_with(ns.nspname, 'pg_') AND ns.nspname <> 'information_schema'
+                     AND relkind IN ('r','p','v','m','f','S') AND (ns.nspname <> current_schema() OR relname NOT IN
+                     ('of_manager_operators','of_manager_sessions','of_manager_identity_audit','of_manager_identity_audit_seq_seq')))""")
         if other == b"t":
             raise ValueError("Choose an empty database or the dedicated Manager identity database")
-        query("""CREATE TABLE IF NOT EXISTS public.of_manager_operators(
+        query(f"""CREATE TABLE IF NOT EXISTS {target}(
                  username text PRIMARY KEY,is_root boolean NOT NULL DEFAULT false,salt bytea NOT NULL,
-                 verifier bytea NOT NULL,permissions text[] NOT NULL DEFAULT '{}',revision bigint NOT NULL DEFAULT 1)""")
-        query("LOCK TABLE public.of_manager_operators IN ACCESS EXCLUSIVE MODE")
+                 verifier bytea NOT NULL,permissions text[] NOT NULL DEFAULT '{{}}',revision bigint NOT NULL DEFAULT 1)""")
+        query(f"LOCK TABLE {target} IN ACCESS EXCLUSIVE MODE")
         query("""CREATE TEMP TABLE imported_operators ON COMMIT DROP AS
                  SELECT username,is_root,decode(salt,'hex') AS salt,decode(verifier,'hex') AS verifier,permissions,revision
                  FROM jsonb_to_recordset($1::jsonb) AS r(username text,is_root boolean,salt text,verifier text,permissions text[],revision bigint)""",
               json.dumps(rows, separators=(",", ":")))
-        existing = query("SELECT EXISTS(SELECT 1 FROM public.of_manager_operators)") == b"t"
+        existing = query(f"SELECT EXISTS(SELECT 1 FROM {target})") == b"t"
         incoming = f"SELECT {columns} FROM pg_temp.imported_operators"
-        destination = f"SELECT {columns} FROM public.of_manager_operators"
+        destination = f"SELECT {columns} FROM {target}"
         if existing:
             mismatch = query(f"SELECT EXISTS (({incoming} EXCEPT {destination}) UNION ALL ({destination} EXCEPT {incoming}))")
             if mismatch == b"t":
                 raise ValueError("Existing Manager identities differ; supply an empty dedicated database")
         else:
-            query(f"INSERT INTO public.of_manager_operators ({columns}) {incoming}")
+            query(f"INSERT INTO {target} ({columns}) {incoming}")
         query("COMMIT")
     return {"operator_count": len(rows), "status": "already_imported" if existing else "imported"}
 
