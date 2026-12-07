@@ -33,8 +33,8 @@ pub(super) fn document(user: &Principal, cookie_name: &str) -> Value {
     let mut this = entry("getOpenAPI");
     this["responses"]["200"]["content"]["application/json"]["schema"] = json!({"type":"object"});
     paths["/admin/v1/openapi.json"]["get"] = this;
-    if user.root {
-        let permissions = json!({"type":"array","items":{"type":"string"},"uniqueItems":true});
+    let permissions = json!({"type":"array","items":{"type":"string"},"uniqueItems":true});
+    if user.can(crate::management::identity::delegation::CREATE) {
         let mut create = entry("createOperator");
         let mut fields = credentials;
         fields["required"] = json!(["username", "password", "operations"]);
@@ -42,6 +42,8 @@ pub(super) fn document(user: &Principal, cookie_name: &str) -> Value {
         create["requestBody"] = input(fields);
         paths["/admin/v1/operators"]["post"] = create;
         paths["/admin/v1/operators"]["get"] = entry("listOperators");
+    }
+    if user.root {
         let mut edit = entry("setOperatorPermissions");
         edit["requestBody"] = input(
             json!({"type":"object","required":["username","operations","revision"],

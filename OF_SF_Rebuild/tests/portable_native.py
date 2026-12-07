@@ -44,6 +44,11 @@ def run(path,internal=False,legacy=None):
             raise ValueError("Found an unexpected runtime or script")
         for required in ("of-game-server.exe","vcruntime140.dll","RUST_SERVER.md","resources/data/Item.json"):
             assert (stage/required).is_file(), required
+        feature_index=json.loads((ROOT/'crates/game-server/content/feature-assets.json').read_bytes())
+        assert json.loads((stage/'feature-assets/catalog.json').read_bytes())==feature_index
+        for group in feature_index['packs']:
+            for item in group['files']:
+                assert sums['feature-assets/'+item['name']]==item['sha256']
         coverage=json.loads((stage/"NATIVE-COVERAGE.json").read_text(encoding="utf8"))
         if coverage["status"]!=("internal-candidate" if internal else "release"):
             raise ValueError("Package classification does not match the requested smoke test")

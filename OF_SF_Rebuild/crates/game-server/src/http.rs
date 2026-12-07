@@ -87,6 +87,7 @@ async fn serve_one(
     let mut modern_calendar=false;
     let mut include_plaza=false;
     let mut ranges=Vec::new();
+    let mut condition=None;
     let mut host=None;let mut origin=false;let mut content_type=None;
     for line in lines.filter(|line| !line.is_empty()) {
         let Some((key, value)) = line.split_once(':') else {
@@ -107,6 +108,7 @@ async fn serve_one(
         if key.eq_ignore_ascii_case("x-of-activity-calendar"){modern_calendar=value.trim()=="2";}
         if key.eq_ignore_ascii_case("x-of-resource-plan"){include_plaza=value.trim()=="plaza";}
         if key.eq_ignore_ascii_case("range"){ranges.push(value.trim());}
+        if key.eq_ignore_ascii_case("if-none-match"){condition=Some(value.trim());}
         if ["cookie", "authorization", "proxy-authorization"]
             .iter()
             .any(|h| key.eq_ignore_ascii_case(h))
@@ -144,7 +146,10 @@ async fn serve_one(
         }
         let transfer=timeout(
             Duration::from_secs(2 * 3600),
-            crate::management::download(&rt.accounts.pool, &mut stream, method, path),
+            async {
+                if crate::feature_assets::download(&mut stream,method,path,condition).await? {return Ok(());}
+                crate::management::download(&rt.accounts.pool,&mut stream,method,path).await
+            },
         );
         return tokio::select! { _=shutdown.changed()=>Ok(()), result=transfer=>result? };
     }
@@ -169,7 +174,10 @@ async fn serve_one(
         if credentials{return response(&mut stream,403,json!({"error":"no_credentials"})).await}
         if path=="/private/resource-plan"{
             let mut plan=json!({"release":crate::management::resources::selected()});
-            if include_plaza{plan["plaza"]=crate::management::calendar::client_plan(true);}
+            if include_plaza{
+                plan["plaza"]=crate::management::calendar::client_plan(true);
+                return public_payload(&mut stream,method,"application/json; charset=utf-8",&crate::feature_assets::plan(&mut plan)?).await
+            }
             return public_payload(&mut stream,method,"application/json; charset=utf-8",&serde_json::to_vec(&plan)?).await
         }
         let Ok(_slot)=crate::management::resources::TRANSFERS.try_acquire()else{return response(&mut stream,429,json!({"error":"busy"})).await};

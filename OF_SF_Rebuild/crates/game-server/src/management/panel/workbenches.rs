@@ -2,6 +2,7 @@ use super::super::identity::Principal;
 use serde_json::{json, Value};
 
 enum Access {
+    AnySet(&'static [&'static [&'static str]]),
     Operations(&'static [&'static str]),
     Any(&'static [&'static str]),
     Root,
@@ -46,6 +47,14 @@ const WORKBENCHES: &[Workbench] = &[
         Operations(&["realm.telemetry"]),
     ),
     view(
+        "duty",
+        "在线值班",
+        MONITOR,
+        "在线玩家、封禁名单、维护开关与操作审计",
+        Any(&["realm.online", "accounts.bans", "accounts.ban", "accounts.unban",
+              "maintenance.get", "maintenance.set", "audit.list"]),
+    ),
+    view(
         "players",
         "玩家与权限",
         MONITOR,
@@ -83,15 +92,10 @@ const WORKBENCHES: &[Workbench] = &[
         "舞台与祈愿树",
         WORLD,
         "设置广场、祈愿树与烟花",
-        Operations(&[
-            "plaza.catalog",
-            "plaza.get",
-            "plaza.set",
-            "blessings.catalog",
-            "blessings.get",
-            "blessings.set",
-            "fireworks.get",
-            "fireworks.set",
+        Access::AnySet(&[
+            &["plaza.catalog", "plaza.get", "plaza.set"],
+            &["blessings.catalog", "blessings.get", "blessings.set"],
+            &["fireworks.get"],
         ]),
     ),
     view(
@@ -113,22 +117,15 @@ const WORKBENCHES: &[Workbench] = &[
         "notices",
         "公告与版本分发",
         OPERATIONS,
-        "发布公告、维护版本与下载信息",
-        Operations(&[
-            "maintenance.list",
-            "notice.publish",
-            "notice.edit",
-            "notice.withdraw",
-            "release.publish",
-            "release.withdraw",
-        ]),
+        "管理游戏内跑马灯、公告和下载信息",
+        Any(&["maintenance.list", "banner.list", "banner.publish", "update-warning"]),
     ),
     view(
         "operators",
         "管理员权限",
         OPERATIONS,
         "管理运维账号及授权",
-        Root,
+        Operations(&[super::super::identity::delegation::CREATE]),
     ),
     view(
         "granted",
@@ -148,6 +145,7 @@ const WORKBENCHES: &[Workbench] = &[
 
 pub(in crate::management) fn workbenches(user: &Principal) -> Value {
     let views: Vec<_> = WORKBENCHES.iter().filter(|view| match view.access {
+        Access::AnySet(groups) => groups.iter().any(|required| required.iter().all(|name| user.can(name))),
         Operations(required) => required.iter().all(|name| user.can(name)),
         Any(required) => required.iter().any(|name| user.can(name)),
         Root => user.root,

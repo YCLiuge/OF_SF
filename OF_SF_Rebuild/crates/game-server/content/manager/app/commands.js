@@ -1,6 +1,6 @@
 import { el, h, state } from '../api.js';
 import { PALETTES, applyPalette } from './appearance.js';
-import { operationTitles } from '../operation-labels.js';
+import { groupTitle, operationTitles } from '../operation-labels.js';
 
 export function installCommands(router) {
   let cmdIndex = 0;
@@ -28,11 +28,15 @@ export function installCommands(router) {
       if (item && router.canTab(route, tab)) commands.push({group: '高频运维动作', label,
         hint: item.title, keywords, run: () => router.open(route, {tab})});
     }
+    if (routes.some(item => item.id === 'operators')) {
+      commands.push({group:'高频运维动作',label:'创建管理员账号',hint:'管理员权限',keywords:'新建管理员 委派授权 operators.create',
+        run:()=>router.open('operators',{create:true})});
+    }
     commands.push({group:'高频运维动作',label:'立即刷新当前工作台数据',hint:'系统',keywords:'刷新 重载 refresh',run:router.refresh});
     if (routes.some(item => item.id === 'granted')) {
       for (const [name,spec] of Object.entries(state.operations)) {
         if (spec.availability === 'stopped') continue;
-        commands.push({group:'管理操作目录',label:operationTitles[name] || name,hint:name,keywords:name,
+        commands.push({group:'管理操作目录',label:operationTitles[name] || name,hint:groupTitle(name),keywords:name,
           run:()=>router.open('granted',{operation:name})});
       }
     }

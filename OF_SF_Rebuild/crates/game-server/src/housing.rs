@@ -26,6 +26,18 @@ pub use recovery::{add_reserved, reserved};
 type Tx<'a> = Transaction<'a, Postgres>;
 type Key = (u32, u32);
 const PLAZA: u32 = 9999;
+const LIVE_STAGE: u32 = 1000;
+
+pub(crate) fn furniture_scene(scene: u32) -> bool {
+    matches!(scene, PLAZA | LIVE_STAGE)
+}
+
+// Original plaza and private-home rows use the channel alone. Live-stage rows
+// put their map ID in the upper 32 bits of the same PostgreSQL bigint.
+pub(crate) fn furniture_room((scene, channel): Key) -> i64 {
+    let prefix = if scene == LIVE_STAGE { i64::from(scene) << 32 } else { 0 };
+    prefix | i64::from(channel)
+}
 fn private(ch: u32) -> bool {
     !crate::scene::public_channel(ch)
 }
@@ -44,8 +56,8 @@ fn config(root: &Path, name: &str) -> Result<serde_json::Value> {
     )?)?)
 }
 pub struct Housing {
-    gates: [Mutex<HashMap<u32, Weak<AsyncMutex<()>>>>; 64],
-    public_rooms: Mutex<HashSet<u32>>,
+    gates: [Mutex<HashMap<i64, Weak<AsyncMutex<()>>>>; 64],
+    public_rooms: Mutex<HashSet<Key>>,
     seats: residents::Catalog,
     social_scenes: HashSet<u32>,
     fashion: HashSet<u32>,
@@ -144,25 +156,29 @@ impl Housing {
             chair_ids,
         })
     }
-    async fn gate(&self, ch: u32) -> OwnedMutexGuard<()> {
+    async fn gate(&self, room: impl Into<i64>) -> OwnedMutexGuard<()> {
+        let room = room.into();
         let gate = {
-            let mut index = self.gates[ch as usize % 64].lock().unwrap();
-            if let Some(g) = index.get(&ch).and_then(Weak::upgrade) {
+            let mut index = self.gates[((room >> 32) ^ room) as usize % 64].lock().unwrap();
+            if let Some(g) = index.get(&room).and_then(Weak::upgrade) {
                 g
             } else {
                 if index.len() >= 256 {
                     index.retain(|_, g| g.strong_count() > 0)
                 }
                 let g = Arc::new(AsyncMutex::new(()));
-                index.insert(ch, Arc::downgrade(&g));
+                index.insert(room, Arc::downgrade(&g));
                 g
             }
         };
         gate.lock_owned().await
     }
-    async fn db_gate(tx: &mut Tx<'_>, ch: u32) -> Result<()> {
-        sqlx::query("SELECT pg_advisory_xact_lock(4850,$1)")
-            .bind(ch as i32)
+    async fn db_gate(tx: &mut Tx<'_>, room: impl Into<i64>) -> Result<()> {
+        let room = room.into();
+        // Existing plaza locks use class 4850. Stage channels have their own class.
+        let class = if room >> 32 == 0 { 4850_i32 } else { 0x4f465354_i32 };
+        sqlx::query("SELECT pg_advisory_xact_lock($1,$2)")
+            .bind(class).bind(room as i32)
             .execute(&mut **tx)
             .await?;
         Ok(())
@@ -204,22 +220,24 @@ impl Housing {
         Ok(if status == 1 { key } else { (PLAZA, crate::management::rules::active().public_min) })
     }
     async fn public_active(tx: &mut Tx<'_>, key: Key) -> Result<bool> {
-        if key.0 != PLAZA || private(key.1) {
+        if !furniture_scene(key.0) || private(key.1) {
             return Ok(false);
         }
-        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT FROM of_native_home_furniture WHERE room=$1) OR EXISTS(SELECT FROM of_native_home_hand WHERE room=$1)").bind(i64::from(key.1)).fetch_one(&mut **tx).await?)
+        Ok(sqlx::query_scalar("SELECT EXISTS(SELECT FROM of_native_home_furniture WHERE room=$1) OR EXISTS(SELECT FROM of_native_home_hand WHERE room=$1)").bind(furniture_room(key)).fetch_one(&mut **tx).await?)
     }
     fn mark_room(&self, key: Key, active: bool) {
-        if key.0 == PLAZA && !private(key.1) {
+        if furniture_scene(key.0) && !private(key.1) {
             let mut rooms = self.public_rooms.lock().unwrap();
             if active {
-                rooms.insert(key.1);
+                rooms.insert(key);
             } else {
-                rooms.remove(&key.1);
+                rooms.remove(&key);
             }
         }
     }
-    async fn snapshot(&self, tx: &mut Tx<'_>, p: &Peer, ch: u32) -> Result<(pb::SceneData, u32)> {
+    async fn snapshot(&self, tx: &mut Tx<'_>, p: &Peer, key: Key) -> Result<(pb::SceneData, u32)> {
+        let ch = key.1;
+        let room = furniture_room(key);
         let mut garden = pb::SceneGardenData::default();
         let mut data = pb::SceneData::default();
         let mut left = 0;
@@ -253,7 +271,7 @@ impl Housing {
                     .push(pb::RoomDecorData::decode(raw.as_slice())?)
             }
         }
-        let rows:Vec<(i64,i64,i32,Vec<u8>)>=sqlx::query_as("SELECT fid,player,points,data FROM of_native_home_furniture WHERE room=$1 ORDER BY fid").bind(i64::from(ch)).fetch_all(&mut **tx).await?;
+        let rows:Vec<(i64,i64,i32,Vec<u8>)>=sqlx::query_as("SELECT fid,player,points,data FROM of_native_home_furniture WHERE room=$1 ORDER BY fid").bind(room).fetch_all(&mut **tx).await?;
         for (fid, owner, points, raw) in rows {
             let detail = pb::FurnitureDetailsInfo::decode(raw.as_slice())?;
             garden.garden_furniture_info_map.insert(fid, detail);
@@ -273,7 +291,7 @@ impl Housing {
         }
         let previews: Vec<(i64, i64, i64)> =
             sqlx::query_as("SELECT fid,player,item FROM of_native_home_hand WHERE room=$1")
-                .bind(i64::from(ch))
+                .bind(room)
                 .fetch_all(&mut **tx)
                 .await?;
         for (fid, player, item) in previews {
@@ -302,30 +320,31 @@ impl Housing {
     ) -> Result<()> {
         let prior = s.location(p);
         let key = prior.unwrap_or((p.player.scene, p.player.channel));
-        if key.0 != PLAZA
-            || (!private(key.1) && !self.public_rooms.lock().unwrap().contains(&key.1))
+        if !furniture_scene(key.0)
+            || (!private(key.1) && !self.public_rooms.lock().unwrap().contains(&key))
         {
             return Ok(profiles.enter(db, s, p, pid).await?);
         }
-        let _gate = self.gate(key.1).await;
+        let _gate = self.gate(furniture_room(key)).await;
         let mut tx = db.begin().await?;
         if private(key.1) && prior.is_none() && Self::access(&mut tx, p, key.1).await? != 1 {
             tx.rollback().await?;
             drop(_gate);
-            let _fallback = self.gate(1).await;
-            if self.public_rooms.lock().unwrap().contains(&1) {
+            let fallback_key = (PLAZA, crate::management::rules::active().public_min);
+            let _fallback = self.gate(fallback_key.1).await;
+            if self.public_rooms.lock().unwrap().contains(&fallback_key) {
                 let mut tx = db.begin().await?;
-                let (data, left) = self.snapshot(&mut tx, p, 1).await?;
+                let (data, left) = self.snapshot(&mut tx, p, fallback_key).await?;
                 tx.commit().await?;
-                s.stage_house((PLAZA, 1), p, data, left)
+                s.stage_house(fallback_key, p, data, left)
             }
             let mut fallback = p.clone();
             let player = Arc::make_mut(&mut fallback.player);
             player.scene = PLAZA;
-            player.channel = 1;
+            player.channel = fallback_key.1;
             return Ok(profiles.enter(db, s, &fallback, pid).await?);
         }
-        let (data, left) = self.snapshot(&mut tx, p, key.1).await?;
+        let (data, left) = self.snapshot(&mut tx, p, key).await?;
         tx.commit().await?;
         s.stage_house(key, p, data, left);
         Ok(profiles.enter(db, s, p, pid).await?)
@@ -379,20 +398,20 @@ impl Housing {
             s.transfer_selected(p, packet.packet_id, key, 236, 0)?;
             return Ok(true);
         }
-        if !private(ch) && !(key.0 == PLAZA && self.public_rooms.lock().unwrap().contains(&key.1)) {
+        if !private(ch) && !self.public_rooms.lock().unwrap().contains(&key) {
             if following {
                 s.transfer_selected(p, packet.packet_id, key, 1, req.target_player_label)?;
                 return Ok(true);
             }
             return Ok(false);
         }
-        if key.0 != PLAZA {
+        if !furniture_scene(key.0) || (key.0 != PLAZA && private(ch)) {
             s.transfer_selected(p, packet.packet_id, key, 236, 0)?;
             return Ok(true);
         }
-        let _gate = self.gate(ch).await;
+        let _gate = self.gate(furniture_room(key)).await;
         let mut tx = db.begin().await?;
-        Self::db_gate(&mut tx, ch).await?;
+        Self::db_gate(&mut tx, furniture_room(key)).await?;
         let status = if private(ch) {
             Self::access(&mut tx, p, ch).await?
         } else {
@@ -402,7 +421,7 @@ impl Housing {
             if old != key && private(ch) && ch != p.player.uid {
                 sqlx::query("INSERT INTO of_native_homes(uid,visits) VALUES($1,1) ON CONFLICT(uid) DO UPDATE SET visits=of_native_homes.visits+1").bind(i64::from(ch)).execute(&mut *tx).await?;
             }
-            let (data, left) = self.snapshot(&mut tx, p, ch).await?;
+            let (data, left) = self.snapshot(&mut tx, p, key).await?;
             tx.commit().await?;
             s.stage_house(key, p, data, left);
         } else {
@@ -426,16 +445,16 @@ impl Housing {
             self.travel(db, s, p, packet).await?;
             return Ok(true);
         }
-        let channel = if matches!(packet.msg_id, 1687 | 2625) {
-            p.player.uid
+        let room = if matches!(packet.msg_id, 1687 | 2625) {
+            i64::from(p.player.uid)
         } else {
-            key.1
+            furniture_room(key)
         };
-        let _gate = self.gate(channel).await;
+        let _gate = self.gate(room).await;
         match packet.msg_id {
             4602 | 4604 | 4609 | 4611 | 4614 | 4617 => {
                 let query = crate::scene::gomoku::Query::read(packet)?;
-                let exists=key.0==PLAZA && query.id>0 && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM of_native_home_furniture WHERE room=$1 AND fid=$2 AND item=5044010)").bind(i64::from(key.1)).bind(query.id).fetch_one(db).await?;
+                let exists=furniture_scene(key.0) && query.id>0 && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM of_native_home_furniture WHERE room=$1 AND fid=$2 AND item=5044010)").bind(furniture_room(key)).bind(query.id).fetch_one(db).await?;
                 match s.board(key, p, query, self.turn_ms, exists) {
                     crate::scene::gomoku::Answer::Frame(bytes) => {
                         p.send(packet.msg_id + 1, packet.packet_id, bytes)?

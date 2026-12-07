@@ -114,21 +114,7 @@ pub(super) fn apply(op: &str, data: &Value, config: &mut Value) -> Result<Value,
                 out
             }
         }
-        "fireworks" => {
-            if data != &json!({}) && data != &json!({"mode":"disabled"}) {
-                actions::only(data, &["mode", "start", "minutes"])?;
-                let start = actions::text(data, "start", 5)?;
-                if data["mode"] != "daily"
-                    || !valid_time(&format!("2000-01-01 {start}:00"))
-                    || !data["minutes"]
-                        .as_u64()
-                        .is_some_and(|n| (1..=10).contains(&n))
-                {
-                    return Err(Fault::bad());
-                }
-            }
-            data.clone()
-        }
+        "fireworks" => super::fireworks::normalize(data)?,
         "blessings" => {
             actions::only(data, &["trees"])?;
             let mut trees = BTreeMap::new();

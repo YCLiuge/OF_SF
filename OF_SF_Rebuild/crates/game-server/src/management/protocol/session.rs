@@ -1,6 +1,7 @@
 use super::{openapi, Fault, Principal, Reply, Service};
 use crate::management::actions;
 use crate::management::endpoint::Endpoint;
+use crate::management::identity::delegation::CREATE;
 use serde_json::{json, Value};
 
 fn set_cookie(endpoint: &Endpoint, token: &str, age: u32) -> String {
@@ -26,7 +27,7 @@ pub(super) async fn route(
     path: &str,
     body: &Value,
 ) -> Result<Reply, Fault> {
-    if path.starts_with("operators") && !user.root {
+    if path.starts_with("operators") && !(user.root || (path == "operators" && user.can(CREATE))) {
         return Err(Fault(403, "forbidden"));
     }
     match (method, path) {
@@ -47,10 +48,10 @@ pub(super) async fn route(
                 ..Reply::new(Value::Null)
             })
         }
-        ("GET", "operators") => Ok(Reply::new(s.identity.operators().await?)),
+        ("GET", "operators") => Ok(Reply::new(s.identity.operators(user).await?)),
         ("POST", "operators" | "operators/permissions") => Ok(Reply::new(
             s.identity
-                .edit(&user.name, path == "operators", body)
+                .edit(user, path == "operators", body)
                 .await?,
         )),
         _ => Err(Fault::unknown()),

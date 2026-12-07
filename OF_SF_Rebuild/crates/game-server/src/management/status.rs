@@ -10,38 +10,6 @@ use std::{
 };
 use tokio::sync::Mutex;
 
-static WARNING_DEADLINE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
-
-pub(crate) fn update_notice(peer: &network::Peer) -> std::io::Result<()> {
-    use prost::Message;
-    use std::sync::atomic::Ordering;
-    let deadline = WARNING_DEADLINE.load(Ordering::Acquire);
-    if deadline == 0 || peer.update_warning.load(Ordering::Relaxed) >= deadline {
-        return Ok(());
-    }
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as i64;
-    let remaining = (deadline - now + 999) / 1000;
-    if remaining <= 0 || peer.update_warning.fetch_max(deadline, Ordering::AcqRel) >= deadline {
-        return Ok(());
-    }
-    let time = if remaining >= 120 {
-        "2 分钟".to_owned()
-    } else {
-        format!("{remaining} 秒")
-    };
-    let notice = crate::proto::GmNotice {
-        status: 1,
-        notice: vec![format!(
-            "服务器将在约 {time}后更新并短暂重启，请提前结束当前操作。"
-        )],
-        ..Default::default()
-    };
-    peer.send(1722, 0, notice.encode_to_vec().into())
-}
-
 struct Online {
     uid: u32,
     nickname: String,
@@ -99,19 +67,16 @@ impl Manager {
                 return Err(super::Fault(409, "state_busy"));
             }
         }
-        let peers = self.rt.scene.active_peers();
-        let count = peers.len() as i32;
+        if super::shutdown::stopping() { return Err(super::Fault(409,"state_busy")); }
+        let count = self.rt.scene.active_peers().len() as i32;
         let deadline:i64=sqlx::query_scalar("INSERT INTO of_native_update_warning VALUES(true,$1,clock_timestamp()+interval '120 seconds',$2)
             ON CONFLICT(singleton) DO UPDATE SET operation_id=excluded.operation_id,deadline=excluded.deadline,recipients=excluded.recipients
             RETURNING ceil(extract(epoch FROM deadline)*1000)::bigint")
             .bind(id).bind(count).fetch_one(&mut *tx).await?;
         super::actions::audit(&mut tx, actor, "update-warning", None, "issued", id).await?;
         tx.commit().await?;
-        WARNING_DEADLINE.store(deadline, std::sync::atomic::Ordering::Release);
         // Include peers who completed entry while the audit transaction committed.
-        for peer in self.rt.scene.active_peers() {
-            let _ = update_notice(&peer);
-        }
+        super::shutdown::issue_warning(&self.rt.scene,deadline).await;
         Ok(json!({"remaining_seconds":120,"recipients":count}))
     }
     pub(super) async fn resize(

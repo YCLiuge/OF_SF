@@ -38,6 +38,7 @@ pub(crate) use shop::{offer_login_peer,sign_heartbeat};
 #[cfg(test)]
 use shop::staged_login;
 mod equipment;
+pub(crate) use equipment::wearable_system;
 pub(crate) mod gear;
 pub(crate) fn gathering_tool(template: u32) -> bool {
     template != 0

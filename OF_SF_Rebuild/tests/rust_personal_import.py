@@ -68,6 +68,9 @@ def verify(port,game,sql,serving,legacy):
         verify_undone(sql,uid)
         assert sql(f"SELECT level||':'||name FROM of_native_players WHERE uid={uid}")==["10:"+credentials(win)["nickname"]]
         assert not sql(f"SELECT id FROM of_native_import_previews WHERE uid={uid}")
+        # Exercise a cross-discipline save only after the unmodified old/new parity and undo checks.
+        imported_weapon = next(row for row in data["gear"] if row[:2] == [1, 1101104])
+        imported_weapon[1] = 1302103
         fresh=check("import-preview",{**winner,"data":data});apply={**winner,"preview_id":fresh["preview_id"]}
         assert check("import-apply",apply)["identity"]["uid"]==label
     with serving():
@@ -83,6 +86,9 @@ def verify(port,game,sql,serving,legacy):
             verify_character_grant(sock,sql,uid,call,main)
             assert main.team.char1==101001
             hero=next(h for h in main.characters if h.character_id==101001);assert (hero.level,hero.max_level,hero.exp,hero.star)==(17,20,21,1)
+            equipped = hero.equipment_presets[hero.in_use_equipment_preset_index].weapon
+            bow = next(w for w in call(sock, "GetWeapon", 8190).weapons if w.instance_id == equipped)
+            assert (bow.weapon_id, bow.wearer_id, bow.level, bow.star) == (1302103, 101001, 11, 2), bow
             assert not check("import-preview",{**auth,"data":data})["eligible"]
             check("import-undo",auth,409)
             assert call(sock,"PlayerPing",811).status==1

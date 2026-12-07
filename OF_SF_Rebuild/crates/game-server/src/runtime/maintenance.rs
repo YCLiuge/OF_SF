@@ -12,6 +12,7 @@ impl Runtime {
     pub async fn maintain(self: Arc<Self>, shutdown: tokio::sync::watch::Receiver<bool>) {
         tokio::join!(
             self.maintain_periodic(shutdown.clone()),
+            crate::management::banners::run(&self, shutdown.clone()),
             crate::identities::watch_changes(&self.accounts.pool, shutdown.clone()),
             crate::scene::actions::run_timers(&self.accounts.pool, &self.scene, shutdown)
         );

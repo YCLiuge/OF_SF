@@ -14,6 +14,16 @@ const MAX: usize = 12 * 1024 * 1024;
 static ACTIVE: LazyLock<RwLock<String>> = LazyLock::new(|| RwLock::new("auto".into()));
 static WRITER: Mutex<()> = Mutex::const_new(());
 pub(crate) static TRANSFERS: Semaphore = Semaphore::const_new(2);
+pub(super) async fn reload(db:&PgPool,actor:&str,v:&Value)->Result<Value,Fault>{
+    static REFRESH: Mutex<()>=Mutex::const_new(());
+    actions::only(v,&[])?;
+    let _order=REFRESH.try_lock().map_err(|_|Fault(409,"state_busy"))?;
+    let next=crate::feature_assets::prepare().await.map_err(|e|{eprintln!("Feature catalog reload: {e:#}");Fault(409,"invalid_feature_catalog")})?;
+    let mut tx=db.begin().await?;
+    actions::audit(&mut tx,actor,"resources.features.reload",None,"published",&next.revision).await?;
+    tx.commit().await?;
+    Ok(crate::feature_assets::publish(next))
+}
 fn known(key: &str) -> bool {
     DATA["deltas"].get(key).is_some()
 }
@@ -59,7 +69,7 @@ pub(super) async fn read(db: &PgPool, op: &str, data: &Value) -> Result<Value, F
             .collect();
     let baseline = names.contains(DATA["patch"].as_str().unwrap());
     Ok(
-        json!({"versions":DATA["deltas"].as_object().unwrap().keys().map(|k|json!({"release":k,"available":baseline&&names.contains(k)})).collect::<Vec<_>>()}),
+        json!({"feature_assets":crate::feature_assets::summary(),"versions":DATA["deltas"].as_object().unwrap().keys().map(|k|json!({"release":k,"available":baseline&&names.contains(k)})).collect::<Vec<_>>()}),
     )
 }
 fn verified(path: &str, key: &str) -> Result<Vec<u8>, Fault> {

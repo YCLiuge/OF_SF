@@ -43,7 +43,8 @@ def run(args):
                 out.seek(0);print(out.read()[-1200:].decode(errors="replace"),file=sys.stderr);raise
             finally:
                 proc.terminate();proc.wait(timeout=20)
-    users=[{"username":"home-"+k,"nickname":k,"password":secrets.token_urlsafe(24)} for k in ("owner","guest","watcher")]
+    users=[{"username":"home-"+k,"nickname":k,"password":secrets.token_urlsafe(24)} for k in
+           ("owner","guest","watcher","stage-owner","stage-guest","plaza-guest")]
     def post(kind,data):
         with closing(HTTPConnection("127.0.0.1",http,timeout=35)) as c:
             c.request("POST","/local/v1/accounts/"+kind,json.dumps(data).encode(),{"Content-Type":"application/json"})
@@ -102,6 +103,11 @@ def run(args):
         admin("CREATE DATABASE "+database)
         try:
             with connection(dsn) as query:
+                from native_stage_furniture_actions import exercise as stage_furniture
+                if args.stage_only:
+                    with serving():
+                        stage_furniture(character,query,stock,count,pb,MsgId)
+                    return
                 with serving():
                     a,owner,initial,_=character(0,True);b,guest,guest_main,_=character(1,True)
                     with a,b:
@@ -216,6 +222,7 @@ def run(args):
                         assert call(c,"SceneTransmit",99,player_id=guest).status==11
                         assert call(c,"TakeOutFurniture",50,furniture_id=fid,is_put_in_package=True).status==1
                         assert count(query,owner,item)==balance
+                    stage_furniture(character,query,stock,count,pb,MsgId)
         finally:admin("DROP DATABASE "+database+" WITH (FORCE)")
     print("PASS private house/friend travel, likes, decor, escrow, three furnishing schemes, visitor furniture, chairs, fashion/vehicle support, cycle rejection, residents, party conflicts, preview, three-player Gomoku, durable arcade redemption, restart and public reclaim")
 
@@ -223,4 +230,5 @@ if __name__=="__main__":
     cli=ArgumentParser(description=__doc__)
     cli.add_argument("--legacy",type=Path,default=ROOT.parent/"OverField-Server")
     cli.add_argument("--server",type=Path,default=ROOT/"target/debug/of-game-server.exe")
+    cli.add_argument("--stage-only",action="store_true")
     run(cli.parse_args())

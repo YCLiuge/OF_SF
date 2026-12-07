@@ -15,15 +15,9 @@ impl Housing {
                 .fetch_optional(&mut **tx)
                 .await?
                 .unwrap_or((0, 0, true));
-        let (n, limit) = if key.0 == PLAZA && !private(key.1) {
-            let n: i64 = sqlx::query_scalar(
-                "SELECT count(*) FROM of_native_home_furniture WHERE room=$1 AND player=$2",
-            )
-            .bind(i64::from(key.1))
-            .bind(uid)
-            .fetch_one(&mut **tx)
-            .await?;
-            (n, 1)
+        let (n, limit) = if furniture_scene(key.0) && !private(key.1) {
+            let n = furniture::public_count(tx, uid, key).await?;
+            (n, crate::management::rules::active().public_furniture_limit)
         } else {
             let ch = if key.0 == PLAZA {
                 i64::from(key.1)
@@ -32,13 +26,13 @@ impl Housing {
             };
             let v:(i64,i32)=sqlx::query_as("SELECT coalesce(sum(points),0)::bigint,$2::int + coalesce((SELECT bonus_points FROM of_native_homes WHERE uid=$1),0) FROM of_native_home_furniture WHERE room=$1")
                 .bind(ch).bind(self.caps.0).fetch_one(&mut **tx).await?;
-            v
+            (v.0, v.1 as u32)
         };
         Ok(pb::GardenBaseInfo {
             likes_num: likes,
             access_num: visits,
             furniture_num: u32::try_from(n).unwrap_or(u32::MAX),
-            furniture_limit_num: limit as u32,
+            furniture_limit_num: limit,
             is_open: open,
             ..Default::default()
         })

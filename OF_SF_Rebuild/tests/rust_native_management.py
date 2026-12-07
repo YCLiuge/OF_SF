@@ -77,11 +77,17 @@ def exercise(args,dsn,operators,restore_dsn,temp):
     admin_env={"OFSF_OPERATOR_DATABASE_URL":operators,"OFSF_ADMIN_HTTPS_LISTEN":f"127.0.0.1:{manager_https}",
                "OFSF_ADMIN_HTTPS_ORIGIN":f"https://localhost:{manager_https}",
                "OFSF_ADMIN_HTTPS_CERT":str(certs/"server.pem"),"OFSF_ADMIN_HTTPS_KEY":str(certs/"server.key")}
+    if args.feature_pressure:
+        from rust_feature_assets import prepare_fixture
+        feature_root=prepare_fixture(temp,args.legacy/'resources/operator',ROOT/'crates/game-server/content/feature-assets.json')
+        admin_env['OFSF_FEATURE_ASSETS']=str(feature_root)
     with patch.dict(os.environ,admin_env),serving(args,dsn,certs,ports,False,owner) as server:
         if args.offline:
             offline("state.backup",dsn,False)
             assert not archive.exists()
         page=api("/admin/");assert page[0]==200 and b"OF_SF_Manager" in page[1]
+        from rust_feature_assets import exercise as verify_assets
+        verify_assets(tls,http,args.legacy/'resources/operator',op('resources.catalog',token=owner)[1]['result']['feature_assets'])
         assert api("/admin/console.js")[0]==200
         assert api("/admin/v1/schema")[0]==401
         created=api("/admin/v1/operators",dict(username="caseworker",password=worker_pwd,operations=["accounts.find","accounts.kick"]),token=owner)
@@ -90,6 +96,9 @@ def exercise(args,dsn,operators,restore_dsn,temp):
             code,data,cookie=api("/admin/v1/auth/login",{"username":"caseworker","password":worker_pwd});assert code==200 and cookie
             return cookie
         worker=sign()
+        if args.feature_pressure:
+            from rust_feature_assets import generations
+            generations(op,owner,worker,feature_root,tls,http)
         from rust_manager_https import exercise as verify_management_transports
         verify_management_transports(certs,manager,manager_https,worker_pwd)
         assert api("/admin/v1/auth/session",cookie=worker)[1]["result"]["role"]=="operator"
@@ -146,6 +155,14 @@ def exercise(args,dsn,operators,restore_dsn,temp):
         if args.gifts:
             from rust_http_gifts import exercise as gifts
             gifts(args.legacy,tls,http,old,entered,dsn,password)
+        if args.player_kits:
+            for index, kit in enumerate(args.player_kits):
+                subprocess.run([sys.executable, "-B", str(ROOT/"tests/rust_player_kit_live.py"),
+                    str(kit.resolve()), str(args.legacy.resolve()), str(temp), str(certs/"ca.pem"),
+                    str(public), str(http), str(game), str(index)], check=True, timeout=100)
+        if args.cpp_player:
+            from rust_player_kit_live import cpp_launcher
+            cpp_launcher(args.cpp_player.resolve(),args.legacy.resolve(),temp,certs,public,tls,http)
         code,account=player_account("register",{"nickname":"ModerationTest"});assert code==201
         with tls.open(http) as channel:
             code,other=http_json(channel,"POST","/local/v1/accounts/register",dict(username="another-player",nickname="ReportTarget",password=password))
@@ -212,6 +229,9 @@ def exercise(args,dsn,operators,restore_dsn,temp):
         slot=account["slot"];original=old.reserve(slot,account["ticket"])
         with old.connect(original) as player:
             entered(player);uid=player.player_id
+            if args.feature_pressure:
+                from rust_feature_assets import pressure
+                pressure(tls,http,player,player_account)
             def gacha_ids():
                 player.stream.sendall(encode(MsgId.GachaListReq,pb.GachaListReq().SerializeToString(),108))
                 for _ in range(128):
@@ -228,6 +248,9 @@ def exercise(args,dsn,operators,restore_dsn,temp):
             assert reported["reporter"]==uid and reported["target_name"]=="ReportTarget" and reported["content"]=="fixture chat"
             assert op("reports.resolve",{"id":reported["id"]},token=owner)[1]["result"]["resolved"]==reported["id"]
             assert not op("reports.list",token=owner)[1]["result"]["reports"]
+            if args.banners:
+                from rust_manager_banners import exercise as verify_banners
+                verify_banners(op,owner,worker,player)
             warning=uuid4().hex
             with closing(HTTPConnection("127.0.0.1",manager,timeout=8)) as lost:
                 lost.request("POST","/admin/v1/operations/update-warning",json.dumps({"operation_id":warning}),
@@ -276,6 +299,9 @@ def exercise(args,dsn,operators,restore_dsn,temp):
             if args.calendar:
                 from rust_native_calendar import exercise as calendar
                 calendar(args,op,owner,worker,tls,http,player,slot,pb,encode,receive,temp,dsn)
+            if args.life_loadouts:
+                from rust_native_loadout_life import exercise as life_loadouts
+                life_loadouts(op,owner,worker,player,slot,old,other,entered,pb,receive,dsn)
             if args.photos:
                 from rust_native_photos import exercise as photos
                 photos(op,owner,worker,player,other,password,tls,http,old,entered,pb,encode,receive,dsn)
@@ -403,6 +429,29 @@ def exercise(args,dsn,operators,restore_dsn,temp):
         assert server.wait(timeout=25)==0
         with connection(dsn) as query:
             assert query("SELECT pg_try_advisory_lock(6177445104)")==["t"]
+    if args.feature_pressure:
+        original=(feature_root/'catalog.json').read_bytes()
+        (feature_root/'catalog.json').write_text('{"version":99,"packs":[]}','utf8')
+        with patch.dict(os.environ,admin_env),serving(args,dsn,certs,ports,False,owner) as restarted:
+            disabled=op('resources.catalog',token=owner)[1]['result']['feature_assets']
+            assert disabled['published'] is False and disabled['revision'] is None and not disabled['available']
+            (feature_root/'catalog.json').write_bytes(original)
+            assert op('resources.features.reload',{},token=owner)[1]['result']['file_count']==10
+            assert op('realm.stop',{},token=owner)[0]==200 and restarted.wait(timeout=25)==0
+    if args.banners:
+        from rust_manager_banners import await_state, verify_stop
+        # A planned dispatch and an interrupted claim survive a realm restart.
+        with connection(dsn) as query:
+            ids = query("INSERT INTO of_native_banners(actor,operation_id,message,due,state) VALUES "
+                        "('fixture','pending','while offline',now()-interval '1 second','pending'),"
+                        "('fixture','sending','after crash',now()-interval '1 second','sending') RETURNING seq")
+        with patch.dict(os.environ,admin_env), serving(args,dsn,certs,ports,False,owner) as restarted:
+            for record in ids:
+                assert await_state(op,owner,record,'sent')['recipients']==0
+            with old.connect(grant()) as player:
+                entered(player)
+                verify_stop(op,owner,restarted,player)
+        print('PASS native scrolling notices: wire delivery, scheduling, idempotency, cancellation, restart recovery, 120-second player shutdown warning')
     if args.rules:
         def stopped_rules(changes,expect_code):
             path=temp/"rules.json";path.write_text(json.dumps(changes),encoding="utf8")
@@ -436,11 +485,16 @@ if __name__=="__main__":
     p.add_argument("--binary",type=Path,default=ROOT/"target"/"release"/"of-game-server.exe")
     p.add_argument("--offline",action="store_true",help="Also require pg_dump, pg_restore and psql, and verify stopped-state round trips")
     p.add_argument("--drain",action="store_true",help="Require admitted account and operator writes to commit during graceful shutdown")
+    p.add_argument("--banners",action="store_true",help="Exercise native banner frames, schedules, restart and the full 120-second shutdown countdown")
+    p.add_argument("--feature-pressure",action="store_true",help="Saturate optional art downloads while measuring real game ping, plan negotiation and account login")
     p.add_argument("--isolation",action="store_true",help="Run real game traffic while both operator SQL pools are blocked")
     p.add_argument("--gifts",action="store_true",help="Compare launcher gift catalog and exercise authenticated purchases over TLS")
     p.add_argument("--campaigns",action="store_true",help="Check owner-issued mail and redemption codes against native game clients")
     p.add_argument("--rules",action="store_true",help="Check inventory management, scheduled rules, stopped UID guard and restart activation")
     p.add_argument("--calendar",action="store_true",help="Check live fireworks, plaza, blessing tree and resource changes")
+    p.add_argument("--life-loadouts",action="store_true",help="Check combat-family loadouts and targeted online/offline profession levels")
+    p.add_argument("--player-kits",nargs=2,type=Path,metavar=("R36","FEATURE_ZIP"),help="Join the isolated TLS realm with both distributed r36 runtimes")
+    p.add_argument("--cpp-player",type=Path,help="Use the released C++ launcher to authenticate, issue a ticket and launch a native scene reader")
     p.add_argument("--photos",action="store_true",help="Check native player photo publishing and operator moderation")
     p.add_argument("--warehouse",action="store_true",help="Compare a permanent warehouse redemption against the original server")
     p.add_argument("--full",action="store_true",help="Compare the permanent progress redemption with the original game database")

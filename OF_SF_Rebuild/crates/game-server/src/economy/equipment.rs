@@ -28,6 +28,11 @@ pub(super) struct Catalog {
     pub wish: [u32; 2],
 }
 static RULES: OnceLock<Catalog> = OnceLock::new();
+/// Combat disciplines can borrow one another's gear. Native tools and minigame
+/// weapons use separate slots; retain exact matches for custom resource systems.
+pub(crate) fn wearable_system(actor: u32, gear: u32) -> bool {
+    actor == gear || (matches!(actor, 1..=4) && matches!(gear, 1..=4))
+}
 pub(super) fn get() -> Result<&'static Catalog, sqlx::Error> {
     RULES
         .get()
@@ -143,7 +148,7 @@ impl Catalog {
         let Some(system)=self.actor_systems.get(&actor) else{return false};
         if kind==5{return self.posters.contains(&id)}
         let base=if kind==2{&self.weapon}else{&self.armor};
-        base.rows.get(&id).is_some_and(|r|n(&r["new_weapon_system_type"])==*system && (kind!=3||n(&r["new_equip_type"]) as i32==slot))
+        base.rows.get(&id).is_some_and(|r|wearable_system(*system,n(&r["new_weapon_system_type"])) && (kind!=3||n(&r["new_equip_type"]) as i32==slot))
     }
     pub(super) fn inscription_cost(&self,id:u32)->Option<&BTreeMap<u32,i64>>{self.inscription_costs.get(&id)}
     fn property_group(&self, weapon:bool, template:u32, level:u32, index:u32) -> Result<(&Equipment,&Value),i32> {

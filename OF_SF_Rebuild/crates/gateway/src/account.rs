@@ -36,6 +36,7 @@ struct Request {
     path: String,
     length: usize,
     resource_plaza: bool,
+    asset_condition: Option<String>,
     modern_calendar: bool,
 }
 
@@ -167,6 +168,7 @@ fn request(head: &[u8], direct: bool) -> Result<Request, u16> {
         path: path.into(),
         length,
         resource_plaza:headers.get("x-of-resource-plan")==Some(&"plaza"),
+        asset_condition:headers.get("if-none-match").filter(|v|path.starts_with("/private/releases/") && v.len()<=512 && v.bytes().all(|c| (0x20..=0x7e).contains(&c))).map(|v|v.to_string()),
         modern_calendar:headers.get("x-of-activity-calendar")==Some(&"2"),
     })
 }
@@ -319,6 +321,7 @@ impl Accounts {
             write!(head, "X-OF-Gateway-Rate: {proof}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n", req.length).expect("String write");
         }
         if req.path=="/private/resource-plan" && req.resource_plaza{head.push_str("X-OF-Resource-Plan: plaza\r\n");}
+        if let Some(condition)=&req.asset_condition {write!(head,"If-None-Match: {condition}\r\n").expect("String write");}
         if req.path=="/private/plaza" && req.modern_calendar{head.push_str("X-OF-Activity-Calendar: 2\r\n");}
         head.push_str("\r\n");
         timeout(Duration::from_secs(8), async {

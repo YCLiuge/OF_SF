@@ -1,5 +1,6 @@
 import { api, bindView, el, h, state, VIEW_CLOSED } from '../api.js';
 import { applyPalette } from './appearance.js';
+import { canWorldTab } from './routes.js';
 
 // A workbench owns its mount, outstanding reads, dirty form and disposal hooks.
 // Late completions can only affect the detached mount they originally received.
@@ -27,10 +28,12 @@ export function createRouter(onChange, onTelemetry) {
     setDirty(null);
   }
   function canTab(id, tab) {
+    if (id === 'world' && tab) return directory.has(id) && canWorldTab(state.operations,tab);
     return directory.has(id) && (id !== 'players' || tab !== 'gm' || !!state.operations['gm.list']);
   }
   function fallback() {
     if (state.identity?.role === 'root' && directory.has('overview')) return 'overview';
+    if (directory.has('operators') && !Object.keys(state.operations).length) return 'operators';
     return directory.has('granted') ? 'granted' : directory.has('overview') ? 'overview' : directory.keys().next().value;
   }
   function fromLocation() {

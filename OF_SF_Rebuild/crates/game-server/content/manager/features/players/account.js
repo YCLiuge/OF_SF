@@ -64,6 +64,19 @@ export function buildAccountManager(ctx, accountRef, onRefreshList, onClose) {
         )
       ),
       h('div', 'row-actions',
+        acct.has_character && state.operations['accounts.life.max'] && h('button', {
+          type:'button', class:'ghost-btn sm',
+          onClick:async event => {
+            if (!window.confirm(`将「${acct.username}」的所有生活职业提升至各自等级上限？`)) return;
+            const button = event.currentTarget;
+            button.disabled = true;
+            try {
+              const result = await api('accounts.life.max', {account_ref:acct.account_ref});
+              notify(result.changed ? `已提升 ${result.changed} 项生活职业` : '该玩家的生活职业均已满级', 3200, 'ok');
+            } catch (error) { notify(error.message); }
+            finally { button.disabled = false; }
+          },
+        }, '一键满生活等级'),
         state.operations['accounts.kick'] && h('button', {
           type: 'button', class: 'ghost-btn sm',
           onClick: async () => {

@@ -124,6 +124,32 @@ async fn save_base(tx: &mut Tx<'_>, uid: i64, b: &pb::LifeBaseInfo) -> Result<()
     sqlx::query("INSERT INTO of_native_life_base VALUES($1,$2,$3,$4) ON CONFLICT(uid,kind) DO UPDATE SET level=excluded.level,proficiency=excluded.proficiency").bind(uid).bind(b.life_type).bind(i64::from(b.level)).bind(i64::from(b.proficiency_value)).execute(&mut **tx).await?;
     Ok(())
 }
+
+/// The caller holds the player row lock shared with ordinary profession operations.
+pub(crate) async fn maximize_levels(tx: &mut Tx<'_>, uid: i64) -> Result<Vec<pb::LifeBaseInfo>, sqlx::Error> {
+    let stored: Map<i32, (i64, i64)> = sqlx::query_as::<_, (i32, i64, i64)>(
+        "SELECT kind,level,proficiency FROM of_native_life_base WHERE uid=$1",
+    ).bind(uid).fetch_all(&mut **tx).await?.into_iter()
+        .map(|(kind, level, proficiency)| (kind, (level, proficiency))).collect();
+    let mut changed = Vec::new();
+    for (&kind, career) in &get()?.careers {
+        let (&cap, _) = career.levels.last_key_value().ok_or_else(|| invalid("missing life level table"))?;
+        let (level, proficiency) = stored.get(&kind).copied().unwrap_or((1, 0));
+        if level < i64::from(cap) {
+            changed.push(pb::LifeBaseInfo { life_type: kind, level: cap, proficiency_value: proficiency as u32 });
+        }
+    }
+    if !changed.is_empty() {
+        let kinds: Vec<_> = changed.iter().map(|b| b.life_type).collect();
+        let caps: Vec<_> = changed.iter().map(|b| i64::from(b.level)).collect();
+        sqlx::query("INSERT INTO of_native_life_base(uid,kind,level,proficiency)
+            SELECT $1,t.kind,t.cap,0 FROM unnest($2::integer[],$3::bigint[]) AS t(kind,cap)
+            ON CONFLICT(uid,kind) DO UPDATE SET level=excluded.level
+            WHERE of_native_life_base.level < excluded.level")
+            .bind(uid).bind(&kinds).bind(&caps).execute(&mut **tx).await?;
+    }
+    Ok(changed)
+}
 fn pay(t: &mut Trade, costs: &[(u32, i64)]) -> Result<(), i32> {
     for &(id, qty) in costs {
         if t.balance(id) < qty {

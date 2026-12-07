@@ -160,17 +160,14 @@ fn label(id: u32) -> String {
         .map(|r| r.1.clone())
         .unwrap_or_else(|| format!("物品 #{id}"))
 }
-pub(super) async fn mutate(db: &PgPool, actor: &str, v: &Value) -> Result<Value, Fault> {
-    let action = actions::text(v, "action", 24)?;
-    let allowed: &[&str] = match action {
-        "grant" => &["account_ref", "action", "items"],
-        "set_count" => &["account_ref", "action", "item_id", "count"],
-        "remove_item" => &["account_ref", "action", "item_id"],
-        "remove_instance" => &["account_ref", "action", "instance_id"],
-        _ => return Err(Fault::bad()),
-    };
-    actions::only(v, allowed)?;
-    let slot = actions::text(v, "account_ref", 64)?;
+struct EditableCharacter {
+    uid: i64,
+    epoch: i64,
+    tx: sqlx::Transaction<'static, sqlx::Postgres>,
+    _owner: Option<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+async fn lock_character(db: &PgPool, slot: &str) -> Result<EditableCharacter, Fault> {
     let uid: i64 = sqlx::query_scalar("SELECT uid FROM of_native_players WHERE slot=$1")
         .bind(slot)
         .fetch_optional(db)
@@ -191,6 +188,37 @@ pub(super) async fn mutate(db: &PgPool, actor: &str, v: &Value) -> Result<Value,
     if joined == 0 {
         return Err(Fault(409, "character_not_created"));
     }
+    Ok(EditableCharacter { uid, epoch, tx, _owner })
+}
+
+pub(super) async fn maximize_life(db: &PgPool, actor: &str, v: &Value) -> Result<Value, Fault> {
+    actions::only(v, &["account_ref"])?;
+    let slot = actions::text(v, "account_ref", 64)?;
+    let EditableCharacter { uid, epoch, mut tx, _owner } = lock_character(db, slot).await?;
+    let changed = economy::life::maximize_levels(&mut tx, uid).await?;
+    let levels: Vec<_> = changed.iter().map(|b| json!({"life_type":b.life_type,"level":b.level})).collect();
+    actions::audit(&mut tx, actor, "accounts.life.max", Some(uid), "ok", &json!({"levels":levels}).to_string()).await?;
+    tx.commit().await?;
+    let live = network::current_peer(uid as u32).filter(|p| p.player.epoch == epoch);
+    let delivered = !changed.is_empty() && live.is_some_and(|peer| changed.iter().all(|&b| {
+        let frame = pb::LifeLeveUpRsp { status: 1, life_base_info: Some(b) };
+        peer.send(1390, 0, frame.encode_to_vec().into()).is_ok()
+    }));
+    Ok(json!({"changed":changed.len(),"levels":levels,"delivered_live":delivered}))
+}
+
+pub(super) async fn mutate(db: &PgPool, actor: &str, v: &Value) -> Result<Value, Fault> {
+    let action = actions::text(v, "action", 24)?;
+    let allowed: &[&str] = match action {
+        "grant" => &["account_ref", "action", "items"],
+        "set_count" => &["account_ref", "action", "item_id", "count"],
+        "remove_item" => &["account_ref", "action", "item_id"],
+        "remove_instance" => &["account_ref", "action", "instance_id"],
+        _ => return Err(Fault::bad()),
+    };
+    actions::only(v, allowed)?;
+    let slot = actions::text(v, "account_ref", 64)?;
+    let EditableCharacter { uid, epoch, mut tx, _owner } = lock_character(db, slot).await?;
     let id = |name: &str| {
         v[name]
             .as_u64()

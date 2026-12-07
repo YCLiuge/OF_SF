@@ -224,6 +224,9 @@ fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> Bytes {
         }
         base.room_decor_list.clone_from(&g.room_decor_list);
         base.placed_characters.clone_from(&g.placed_characters);
+    } else if cursor.instance.is_none() && crate::housing::furniture_scene(key.0) {
+        // The retail furniture picker also consumes the garden section in an empty room.
+        base.scene_garden_data.get_or_insert_with(Default::default);
     }
     base.chair_info_list
         .extend(room.members.values().filter_map(|m| {

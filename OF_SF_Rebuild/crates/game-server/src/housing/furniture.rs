@@ -91,6 +91,26 @@ pub(super) async fn occupied(tx: &mut Tx<'_>, uid: i64) -> Result<HashMap<u32, i
     let rows:Vec<(i64,i64)>=sqlx::query_as("SELECT item,count(*) FROM (SELECT item FROM of_native_home_furniture WHERE player=$1 UNION ALL SELECT item FROM of_native_home_hand WHERE player=$1) occupied GROUP BY item").bind(uid).fetch_all(&mut **tx).await?;
     Ok(rows.into_iter().map(|(k, n)| (k as u32, n)).collect())
 }
+
+pub(super) fn release_notice(peer: &Peer, item: u32, count: i64) -> Result<()> {
+    send(peer, 2312, 0, pb::FurnitureItemChangeNotice {
+        status: 1,
+        furniture_item_info: Some(pb::BaseItem { item_id: item, num: count }),
+    })
+}
+
+pub(super) async fn public_count(tx: &mut Tx<'_>, uid: i64, key: Key) -> Result<i64> {
+    let rules = crate::management::rules::active();
+    if rules.public_furniture_scope == "realm" {
+        return Ok(sqlx::query_scalar("SELECT count(*) FROM of_native_home_furniture WHERE player=$1 AND
+            (room BETWEEN $2 AND $3 OR room BETWEEN $4 AND $5)")
+            .bind(uid).bind(i64::from(rules.public_min)).bind(i64::from(rules.public_max))
+            .bind(furniture_room((LIVE_STAGE,rules.public_min))).bind(furniture_room((LIVE_STAGE,rules.public_max)))
+            .fetch_one(&mut **tx).await?);
+    }
+    Ok(sqlx::query_scalar("SELECT count(*) FROM of_native_home_furniture WHERE player=$1 AND room=$2")
+        .bind(uid).bind(furniture_room(key)).fetch_one(&mut **tx).await?)
+}
 impl Housing {
     pub(super) async fn furniture_action(
         &self,
@@ -102,16 +122,16 @@ impl Housing {
     ) -> Result<()> {
         let msg = packet.msg_id;
         let uid = i64::from(p.player.uid);
-        let ch = i64::from(key.1);
+        let ch = furniture_room(key);
         let mut tx = db.begin().await?;
-        if key.0 != PLAZA {
+        if !furniture_scene(key.0) || (key.0 == LIVE_STAGE && private(key.1)) {
             return Ok(p.send(
                 msg + 1,
                 packet.packet_id,
                 ResultFrame::id(msg, if msg == 1683 { 1706 } else { 3 }, 0).body,
             )?);
         }
-        Self::db_gate(&mut tx, key.1).await?;
+        Self::db_gate(&mut tx, ch).await?;
         Self::actor(&mut tx, p).await?;
         if packet.packet_id != 0 {
             let found:Option<Vec<u8>>=sqlx::query_scalar("SELECT response FROM of_native_home_receipts WHERE player=$1 AND epoch=$2 AND room=$3 AND msg=$4 AND packet=$5 AND request=$6").bind(uid).bind(p.player.epoch).bind(ch).bind(msg as i32).bind(i64::from(packet.packet_id)).bind(&packet.body[..]).fetch_optional(&mut *tx).await?;
@@ -127,6 +147,7 @@ impl Housing {
                 .await?;
         let mut cleared = Vec::new();
         let mut removed = None;
+        let mut release = None;
         let mut r = match msg {
             2507 => {
                 let item = pb::HandingFurnitureReq::decode(packet.body.clone())?.item_id;
@@ -190,6 +211,7 @@ impl Housing {
                             cleared=sqlx::query_scalar::<_,i64>("DELETE FROM of_native_home_residents WHERE owner=$1 AND fid=$2 RETURNING character").bind(uid).bind(req.furniture_id).fetch_all(&mut *tx).await?;
                         }
                         if req.is_put_in_package {
+                            release = Some(item as u32);
                             r.bag = adjust(&mut tx, uid, item as u32, 1).await?
                         } else {
                             sqlx::query("INSERT INTO of_native_home_hand(player,fid,item,room) VALUES($1,$2,$3,$4)")
@@ -243,17 +265,14 @@ impl Housing {
         }
         let active = Self::public_active(&mut tx, key).await?;
         let public = if active {
-            Some(self.snapshot(&mut tx, p, key.1).await?.0)
+            Some(self.snapshot(&mut tx, p, key).await?.0)
         } else {
             None
         };
         tx.commit().await?;
-        if let Some(data) = public {
-            s.stage_house(key, p, data, 0)
-        }
         self.mark_room(key, active);
-        if !active && !private(key.1) {
-            s.clear_house(key)
+        if !private(key.1) {
+            s.refresh_public_garden(key, public)
         }
         for cid in cleared {
             residents::recall_notice(s, p, key, cid as u32);
@@ -277,6 +296,9 @@ impl Housing {
                 },
             )?
         }
+        if let Some(item) = release {
+            release_notice(p, item, 1)?;
+        }
         for (id, body) in r.progress {
             p.send(id, 0, body.into())?;
         }
@@ -295,7 +317,7 @@ impl Housing {
         held: Option<(i64, i64)>,
     ) -> Result<ResultFrame> {
         let uid = i64::from(p.player.uid);
-        let ch = i64::from(key.1);
+        let ch = furniture_room(key);
         let item = req.furniture_item_id;
         let fail = |code| Ok(ResultFrame::id(1681, code, 0));
         if req.furniture_id < 0 || item == 0 {
@@ -344,8 +366,10 @@ impl Housing {
             let public=crate::scene::public_channel(key.1);
             let limit=if public{Some(rules.public_furniture_limit)}else if uid==ch{(rules.home_furniture_limit!=0).then_some(rules.home_furniture_limit)}else{Some(rules.visitor_furniture_limit)};
             if let Some(limit)=limit{
-                let (low,high)=if public && rules.public_furniture_scope=="realm"{(i64::from(rules.public_min),i64::from(rules.public_max))}else{(ch,ch)};
-                let count:i64=sqlx::query_scalar("SELECT count(*) FROM of_native_home_furniture WHERE player=$1 AND room BETWEEN $2 AND $3").bind(uid).bind(low).bind(high).fetch_one(&mut **tx).await?;
+                let count=if public { public_count(tx, uid, key).await? } else {
+                    sqlx::query_scalar("SELECT count(*) FROM of_native_home_furniture WHERE player=$1 AND room=$2")
+                        .bind(uid).bind(ch).fetch_one(&mut **tx).await?
+                };
                 if count>=i64::from(limit){return fail(1520)}
             }
             if private(key.1) {

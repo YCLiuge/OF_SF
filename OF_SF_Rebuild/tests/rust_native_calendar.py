@@ -68,6 +68,12 @@ def exercise(args, op, owner, worker, tls, http, player, slot, pb, encode, recei
         if h.msg_id==1016:break
     show=dict(mode="daily",start=now.strftime("%H:%M"),minutes=10)
     assert set_("fireworks.set",show)==get("fireworks.get")==show
+    later=dict(start=(now+timedelta(hours=8)).strftime("%H:%M"),minutes=5)
+    multi=dict(mode="daily",windows=[later,dict(start=show["start"],minutes=10)])
+    saved=set_("fireworks.set",multi)
+    assert saved==get("fireworks.get") and saved["windows"]==sorted(multi["windows"],key=lambda w:w["start"])
+    invalid=dict(mode="daily",windows=[dict(start="23:57",minutes=8),dict(start="00:04",minutes=1)])
+    assert op("fireworks.set",invalid,token=owner)[0]==400 and get("fireworks.get")==saved
     player.stream.sendall(encode(1007,pb.PlayerPingReq().SerializeToString(),3017))
     for _ in range(256):
         h,b=receive(player.stream)

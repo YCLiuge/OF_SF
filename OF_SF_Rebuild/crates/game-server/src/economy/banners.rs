@@ -73,6 +73,8 @@ impl Edition {
         } else {
             0
         };
+        // The launcher uses a separate edition range when selected artwork omits restored roles.
+        let year = if (6600..=8336).contains(&year) { year - 2000 } else { year };
         if resource == "2026-11-25-17-28-12" || (6200..=6336).contains(&year) {
             return Self::SteamNew;
         }

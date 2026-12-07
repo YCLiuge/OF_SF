@@ -164,6 +164,7 @@ pub(super) async fn write(
     expected: Option<&str>,
 ) -> Result<Value, Fault> {
     if op.starts_with("resources.") {
+        if op=="resources.features.reload" { return super::resources::reload(db,actor,v).await; }
         return super::resources::change(db, actor, op, v, expected).await;
     }
     let _order = WRITER.lock().await;

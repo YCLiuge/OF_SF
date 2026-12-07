@@ -76,7 +76,10 @@ impl Broadcast {
     pub(crate) fn offer(&self, peer: &Peer) {
         // enqueue closes a pressured stream itself. A publisher-side encoding
         // error is independent of the health of this recipient's socket.
-        let _ = peer.enqueue(self.msg_id, 0, self.body.clone());
+        let _ = self.try_offer(peer);
+    }
+    pub(crate) fn try_offer(&self, peer: &Peer) -> io::Result<bool> {
+        peer.enqueue(self.msg_id, 0, self.body.clone())
     }
     pub(crate) fn fits_wire(&self) -> bool {
         self.body.len() <= wire::MAX_BODY
@@ -322,9 +325,9 @@ impl Peer {
     /// Overflow disconnects the lagging stream, preserving order until close.
     pub fn send(&self, msg_id: u32, packet_id: u32, body: Bytes) -> io::Result<()> {
         let body = crate::identities::packet(msg_id, body, crate::identities::Direction::Output)?;
-        self.enqueue(msg_id, packet_id, body)
+        self.enqueue(msg_id, packet_id, body).map(|_| ())
     }
-    fn enqueue(&self, msg_id: u32, packet_id: u32, body: Bytes) -> io::Result<()> {
+    fn enqueue(&self, msg_id: u32, packet_id: u32, body: Bytes) -> io::Result<bool> {
         if msg_id == 0 || body.len() > wire::MAX_BODY {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -334,10 +337,10 @@ impl Peer {
         // A player who already requested logout no longer receives room broadcasts.
         // Let publishers finish normally so they cannot cancel the terminal write.
         if self.draining.load(Ordering::Acquire) {
-            return Ok(());
+            return Ok(false);
         }
         if msg_id == 1010 && self.draining.swap(true, Ordering::AcqRel) {
-            return Ok(());
+            return Ok(false);
         }
         let weight = (body.len() + 32) as u32;
         let queued = (|| {
@@ -372,14 +375,14 @@ impl Peer {
         })();
         if queued.is_none() {
             if msg_id != 1010 && self.draining.load(Ordering::Acquire) {
-                return Ok(());
+                return Ok(false);
             }
             if !self.closed.send_replace(true) {
                 PRESSURE_CLOSES.fetch_add(1, Ordering::Relaxed);
             }
             return Err(io::ErrorKind::WouldBlock.into());
         }
-        Ok(())
+        Ok(true)
     }
 
     pub fn disconnect(&self) {

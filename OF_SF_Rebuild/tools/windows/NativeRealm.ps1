@@ -114,7 +114,8 @@ function Realm-State {
         healthy=[bool]$healthy; native_process=[bool]$nativeProcess; listening=@($owners|ForEach-Object LocalPort|Sort-Object -Unique)}
 }
 function Wait-Realm([bool]$running) {
-    $until = [DateTime]::UtcNow.AddSeconds($timeout)
+    $waitSeconds = if ($running) { $timeout } else { 120 + $timeout }
+    $until = [DateTime]::UtcNow.AddSeconds($waitSeconds)
     do {
         $s = Realm-State
         if ($running -and $s.healthy) { return }
@@ -184,12 +185,12 @@ function Stop-Realm {
     if ($s.healthy) {
         $null=Invoke-RestMethod "$adminUrl/v1/operations/realm.status" -Headers $headers -TimeoutSec $timeout
     }
-    foreach ($gateway in $gateways) {
-        if ((Get-ScheduledTask -TaskName $gateway).State -in @('Running','Queued')) { Stop-ScheduledTask -TaskName $gateway }
-    }
     if ($s.healthy) {
         $null = Invoke-RestMethod "$adminUrl/v1/operations/realm.stop" -Method Post -Headers $headers -ContentType 'application/json' -Body '{}' -TimeoutSec $timeout
         Wait-Realm $false
+    }
+    foreach ($gateway in $gateways) {
+        if ((Get-ScheduledTask -TaskName $gateway).State -in @('Running','Queued')) { Stop-ScheduledTask -TaskName $gateway }
     }
 }
 function Backup-Realm {
@@ -312,8 +313,8 @@ try {
             }
             if ($binary -ieq $nextBinary -and $cfg.release_sha256 -ceq $nextId) { Realm-State; return }
             $wasOpen = !(Test-Path -LiteralPath $ingressState)
-            Hold-Ingress
             Stop-Realm
+            Hold-Ingress
             Backup-Realm
             $cfg.binary = $nextBinary
             $cfg.resources = $nextResources

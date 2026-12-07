@@ -156,9 +156,14 @@ $env:OF_ADMIN_PORT = '18882'
 | `gm.grant`、`gm.revoke` | 提交 `uid` 或 `username`。游戏内可使用 `help`、`whoami`、`online`、`announce`、`mail` 和 `give` |
 | `accounts.profile.update`、`accounts.delete` | 修改昵称、等级或世界等级。删除要求准确填写原账户名和确认账户名。成功提交后关闭该角色当前会话 |
 | `capacity.set`、`realm.stop` | 修改实时连接容量，或在本机管理响应送达后正常停服。下次启动显式指定的 `--connections` 优先于持久化容量 |
+| `banner.publish`、`banner.list`、`banner.cancel` | 在「公告与版本分发」立即发送游戏横幅、按北京时间定时、查询历史或撤销待发任务。权限可分别授予管理员。重复提交应复用相同的 `operation_id` |
 | `gacha.set`、`gacha.enable`、`events.set` | 修改持久化招募及活动配置。编辑当前配置可使用 GET 返回的 ETag 作为 `If-Match` 条件，过期修订返回 HTTP 409 |
 | `reports.resolve`、`update-warning` | 标记已处理举报。核心管理员可按操作 ID 向在场玩家发出两分钟的更新预告，实际关服另行调用 `realm.stop` |
 | `release.publish`、`release.withdraw` | 核心管理员提交本地文件、严格递增版本号、SHA-256 和说明。发布成功后启动器可从原入口查询及下载经校验的包。下载使用独立的两个媒体数据库连接 |
+
+正常管理停服、Windows 控制台 Ctrl+C / Ctrl+Break、Unix SIGINT / SIGTERM 共用两分钟游戏内预告。当在线人数为零时立即排空。停服前刚完成部署预告，且当前每个连接都已加入该次预告的发送队列时，可以直接排空。Windows 菜单等待主服退出后关闭游戏入口。强制终止进程、掉电和租约丢失没有预告窗口。
+
+定时横幅存入区服 PostgreSQL。进程恢复后补发到期任务，记录当时成功入队和未入队的连接数。游戏协议没有逐台客户端的已读回执。若主服恰好在投递与保存结果之间崩溃，重启会重试这条横幅。
 
 ```powershell
 $authHeader = @{Authorization = 'Bearer ' + $env:OF_ADMIN_TOKEN}

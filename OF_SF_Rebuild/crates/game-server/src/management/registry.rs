@@ -20,6 +20,7 @@ impl Access {
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Read {
+    Banners,
     Snapshot,
     Actions,
     Configuration,
@@ -33,10 +34,12 @@ pub(super) enum Read {
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Write {
+    Banner,
     Actions,
     Configuration,
     Account,
     Items,
+    LifeLevels,
     Reset,
     Mail,
     Codes,

@@ -128,10 +128,9 @@ class EdgePage:
         def account():
             return next(a for a in read_accounts() if a["username"] == username)
         assert account()["operations"] == []
-        self.click("#workbench summary", "realm")
-        checkbox = """Array.from(document.querySelectorAll('.permissions-grid label'))
-            .find(row=>row.querySelector('.mono')?.textContent==='realm.telemetry').querySelector('input')"""
-        self.click(".permissions-grid label .mono", "realm.telemetry")
+        self.click(".operator-editor summary", "区服运行")
+        checkbox = """document.querySelector('.operator-editor [data-permission="realm.telemetry"] input')"""
+        self.click('.operator-editor [data-permission="realm.telemetry"]')
         assert self.js(f"({checkbox}).checked")
         self.click("#workbench button", "保存权限")
         self.wait(lambda: account()["operations"] == ["realm.telemetry"])
@@ -141,7 +140,7 @@ class EdgePage:
     def verify_shell(self, root_operations):
         js, wait = self.js, self.wait
         routes = js("Array.from(document.querySelectorAll('#operations [data-nav]'), b=>b.dataset.nav)")
-        assert set(routes) == {"overview", "players", "moderation", "gacha", "events", "world",
+        assert set(routes) == {"overview", "duty", "players", "moderation", "gacha", "events", "world",
                                "rewards", "notices", "operators", "settings", "granted"}, routes
         for name in routes:
             self.click(f"#operations [data-nav={name}]")
@@ -157,6 +156,16 @@ class EdgePage:
         options = js(f"Array.from({select}.options,o=>o.value)")
         online = {name for name, spec in root_operations.items() if spec["availability"] != "stopped"}
         assert set(options) == online, set(options).symmetric_difference(online)
+        for name in options:
+            assert js(rf"""(() => {{const s={select}; s.value={json.dumps(name)};
+                s.dispatchEvent(new Event('change'));
+                return !!s.selectedOptions[0].parentElement.label &&
+                    !/^[a-z_][a-z0-9_.-]*$/i.test(s.selectedOptions[0].textContent) &&
+                    Array.from(document.querySelectorAll('.op-fields label > span:first-child'))
+                    .every(n=>!/^\s*[a-z_][a-z0-9_.-]*\s*\*?\s*$/i.test(n.textContent));}})()"""), name
+        js(f"{select}.value='accounts.ban';{select}.dispatchEvent(new Event('change'))")
+        assert js("document.querySelector('[name=expires_at]').type==='datetime-local' && document.querySelector('.op-fields').innerText.includes('解封时间')")
+        self.screenshot("ban-form-1440")
         for name in ("accounts.ban", "accounts.bans", "accounts.unban", "audit.list", "maintenance.get",
                      "maintenance.set", "realm.online", "update-warning"):
             assert name in options, (name, options)
@@ -216,6 +225,37 @@ class EdgePage:
             self.screenshot(f"{name}-390")
         self.viewport(1440, 900)
         self.click("#display-settings summary")
+        for theme in ("light", "dark"):
+            if js("document.documentElement.dataset.theme") != theme:
+                self.click("#theme-toggle")
+            observed = []
+            for palette in ["sakura","azure","nebula","mint","amber","slate"]:
+                self.click(f"[data-swatch={palette}]")
+                js("new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))).then(()=>Promise.all(document.body.getAnimations().map(a=>a.finished.catch(()=>{})))).then(()=>true)")
+                observed.append(js("""['body','.rail','.topbar','.panel','.rail-item[aria-current=true]']
+                    .map(s=>getComputedStyle(document.querySelector(s)).backgroundColor)"""))
+                contrasts=js("""(() => {
+                  const brush=document.createElement('canvas').getContext('2d',{willReadFrequently:true});
+                  function light(value){
+                    brush.fillStyle=value; brush.fillRect(0,0,1,1);
+                    return Array.from(brush.getImageData(0,0,1,1).data).slice(0,3).reduce((sum,n,i)=>{
+                      const c=n/255;
+                      return sum+[.2126,.7152,.0722][i]*(c<=.04045 ? c/12.92 : ((c+.055)/1.055)**2.4);
+                    },0);
+                  }
+                  function ratio(text,back){
+                    const a=light(getComputedStyle(document.querySelector(text)).color);
+                    const b=light(getComputedStyle(document.querySelector(back)).backgroundColor);
+                    return (Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+                  }
+                  return [ratio('.rail-group-label','.rail'),ratio('.rail-item[aria-current=true]','.rail-item[aria-current=true]'),
+                    ratio('.wb-title','body'),ratio('.wb-actions .solid-btn','.wb-actions .solid-btn')];
+                })()""")
+                assert min(contrasts)>=4.5, (theme,palette,contrasts)
+            assert all(len(set(layer))==6 for layer in zip(*observed)), (theme,observed)
+        self.click("[data-swatch=mint]")
+        if js("document.documentElement.dataset.theme") != "light":
+            self.click("#theme-toggle")
         old_theme = js("document.documentElement.dataset.theme")
         self.click("#theme-toggle")
         assert js("document.documentElement.dataset.theme") != old_theme

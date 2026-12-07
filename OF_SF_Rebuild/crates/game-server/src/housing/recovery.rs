@@ -1,5 +1,6 @@
 use super::furniture::{adjust, occupied};
 use super::*;
+use std::collections::BTreeMap;
 impl Housing {
     pub(super) async fn recover(db: &PgPool) -> Result<()> {
         let roles:Vec<i64>=sqlx::query_scalar("SELECT player FROM of_native_home_hand UNION SELECT player FROM of_native_home_furniture f WHERE NOT EXISTS(SELECT FROM of_native_players p WHERE p.uid=f.room)").fetch_all(db).await?;
@@ -16,33 +17,30 @@ impl Housing {
     async fn release(
         tx: &mut Tx<'_>,
         uid: i64,
-        room: Option<u32>,
+        room: Option<i64>,
     ) -> Result<(
         Vec<pb::ItemDetail>,
-        Vec<(u32, pb::SceneGardenFurnitureRemoveNotice)>,
+        Vec<(pb::SceneGardenFurnitureRemoveNotice, u32)>,
     )> {
         let held: Option<i64> =
             sqlx::query_scalar("DELETE FROM of_native_home_hand WHERE player=$1 RETURNING item")
                 .bind(uid)
                 .fetch_optional(&mut **tx)
                 .await?;
-        let rows:Vec<(i64,i64,i64)>=sqlx::query_as("DELETE FROM of_native_home_furniture f WHERE player=$1 AND ($2::bigint IS NULL OR room=$2) AND NOT EXISTS(SELECT FROM of_native_players p WHERE p.uid=f.room) RETURNING room,fid,item").bind(uid).bind(room.map(i64::from)).fetch_all(&mut **tx).await?;
-        let mut back = std::collections::BTreeMap::<u32, i64>::new();
+        let rows:Vec<(i64,i64,i32)>=sqlx::query_as("DELETE FROM of_native_home_furniture f WHERE player=$1 AND ($2::bigint IS NULL OR room=$2) AND NOT EXISTS(SELECT FROM of_native_players p WHERE p.uid=f.room) RETURNING fid,item,points").bind(uid).bind(room).fetch_all(&mut **tx).await?;
+        let mut back = BTreeMap::<u32, i64>::new();
         if let Some(item) = held {
             *back.entry(item as u32).or_default() += 1
         }
         let mut removals = Vec::new();
-        for (ch, fid, item) in rows {
+        for (fid, item, points) in rows {
             *back.entry(item as u32).or_default() += 1;
-            removals.push((
-                ch as u32,
-                pb::SceneGardenFurnitureRemoveNotice {
-                    status: 1,
-                    furniture_id: fid,
-                    item_id: item as u32,
-                    ..Default::default()
-                },
-            ));
+            removals.push((pb::SceneGardenFurnitureRemoveNotice {
+                status: 1,
+                furniture_id: fid,
+                item_id: item as u32,
+                ..Default::default()
+            }, points as u32));
         }
         let mut bag = Vec::new();
         let reserved = occupied(tx, uid).await?;
@@ -70,17 +68,18 @@ impl Housing {
         if !self.activity.lock().unwrap().contains(&p.player.uid) {
             return Ok(());
         }
-        let _gate = self.gate(old.1).await;
+        let room = furniture_room(old);
+        let _gate = self.gate(room).await;
         let uid = i64::from(p.player.uid);
         let mut tx = db.begin().await?;
-        Self::db_gate(&mut tx, old.1).await?;
+        Self::db_gate(&mut tx, room).await?;
         sqlx::query_scalar::<_, i64>(
             "SELECT uid FROM of_native_players WHERE uid=$1 FOR NO KEY UPDATE",
         )
         .bind(uid)
         .fetch_one(&mut *tx)
         .await?;
-        let (items, removes) = Self::release(&mut tx, uid, Some(old.1)).await?;
+        let (items, removes) = Self::release(&mut tx, uid, Some(room)).await?;
         if disconnect {
             sqlx::query("DELETE FROM of_native_home_receipts WHERE player=$1 AND epoch=$2")
                 .bind(uid)
@@ -91,19 +90,21 @@ impl Housing {
         let active = Self::public_active(&mut tx, old).await?;
         tx.commit().await?;
         self.mark_room(old, active);
-        if !active && !private(old.1) {
-            s.clear_house(old)
+        if !private(old.1) {
+            s.reclaim_public_garden(old, active, p.player.uid, &removes);
         }
         self.activity.lock().unwrap().remove(&p.player.uid);
-        for (ch, msg) in removes {
+        let mut released = BTreeMap::<u32, i64>::new();
+        for (msg, _) in removes {
+            *released.entry(msg.item_id).or_default() += 1;
             if msg.item_id == 5044010 {
-                s.remove_board((PLAZA, ch), msg.furniture_id)
+                s.remove_board(old, msg.furniture_id)
             }
             s.vacate_chairs(
-                (PLAZA, ch),
+                old,
                 &self.seats.handles(msg.furniture_id, msg.item_id),
             );
-            s.publish_room((PLAZA, ch), 1698, msg.encode_to_vec().into(), None)
+            s.publish_room(old, 1698, msg.encode_to_vec().into(), None)
         }
         if !disconnect && !items.is_empty() {
             send(
@@ -115,7 +116,10 @@ impl Housing {
                     items,
                     ..Default::default()
                 },
-            )?
+            )?;
+            for (item, count) in released {
+                furniture::release_notice(p, item, count)?;
+            }
         }
         Ok(())
     }

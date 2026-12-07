@@ -100,7 +100,7 @@ impl Catalog {
     async fn resolve(
         &self,
         tx: &mut Tx<'_>,
-        ch: u32,
+        key: Key,
         handle: i64,
         held: bool,
     ) -> Result<Option<Controller>> {
@@ -111,7 +111,7 @@ impl Catalog {
         if handle >= 101 && matches!(handle % 100, 1 | 2) {
             candidates.insert(0, handle / 100)
         }
-        let rows:Vec<(i64,i64,i64)>=sqlx::query_as("SELECT fid,player,item FROM of_native_home_furniture WHERE room=$1 AND fid=ANY($2) UNION ALL SELECT fid,player,item FROM of_native_home_hand WHERE $3 AND room=$1 AND fid=ANY($2)").bind(i64::from(ch)).bind(&candidates).bind(held).fetch_all(&mut **tx).await?;
+        let rows:Vec<(i64,i64,i64)>=sqlx::query_as("SELECT fid,player,item FROM of_native_home_furniture WHERE room=$1 AND fid=ANY($2) UNION ALL SELECT fid,player,item FROM of_native_home_hand WHERE $3 AND room=$1 AND fid=ANY($2)").bind(furniture_room(key)).bind(&candidates).bind(held).fetch_all(&mut **tx).await?;
         for fid in candidates {
             if let Some(&(_, owner, item)) = rows.iter().find(|r| r.0 == fid) {
                 for c in self.controllers(owner, fid, item as u32) {
@@ -163,14 +163,14 @@ impl Housing {
                 s.passenger(key, p, owner, req.seat_id, req.is_sit, false, equipment);
         } else if s.on_support(key, p.player.uid) && req.is_sit {
             rsp.status = 582
-        } else if key.0 == PLAZA {
+        } else if furniture_scene(key.0) {
             let count = if let Some(&n) = self.seats.fixed.get(&req.chair_id) {
                 n
             } else {
                 let mut tx = db.begin().await?;
                 let control = self
                     .seats
-                    .resolve(&mut tx, key.1, req.chair_id, true)
+                    .resolve(&mut tx, key, req.chair_id, true)
                     .await?;
                 if let Some(c) = control {
                     rsp.chair_id = c.handle;
@@ -313,7 +313,7 @@ impl Housing {
             rsp.status = 1703
         } else if let Some(c) = self
             .seats
-            .resolve(&mut tx, key.1, q.furniture_id, false)
+            .resolve(&mut tx, key, q.furniture_id, false)
             .await?
         {
             if c.owner != uid {

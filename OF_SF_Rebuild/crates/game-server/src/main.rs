@@ -3,6 +3,7 @@ mod auth;
 mod catalog;
 mod economy;
 mod dungeon;
+mod feature_assets;
 mod gateway_key;
 mod http;
 mod housing;
@@ -82,6 +83,7 @@ async fn run(settings:settings::Settings,workers:settings::Workers) -> Result<()
         _=>anyhow::bail!("provide --tls-listen, --cert and --key together"),
     };
     accounts::seats::configure(game,api)?;
+    feature_assets::install(&resources)?;
     let runtime = Arc::new(runtime::Runtime::open(db, &resources).await?);
     accounts::sdk::configure(&runtime.accounts.pool,game.ip()).await?;
     runtime.refresh_abyss().await?;
@@ -134,8 +136,11 @@ async fn run(settings:settings::Settings,workers:settings::Workers) -> Result<()
             tokio::time::sleep(Duration::from_secs(2)).await;
             if !matches!(tokio::time::timeout(Duration::from_secs(4),sqlx::query("SELECT 1").execute(&mut lease)).await,Ok(Ok(_))){break}
         }} => true,
-        _ = admin_stop.notified() => false,
-        r = shutdown_signal() => {r?;false}
+        r = async {
+            tokio::select! { _=admin_stop.notified()=>{}, r=shutdown_signal()=>r? }
+            management::announce_shutdown(&runtime.scene).await;
+            Ok::<(),std::io::Error>(())
+        } => {r?; false}
     };
     stop.send_replace(true);
     let lost_owner=lost_owner || !matches!(tokio::time::timeout(Duration::from_secs(4),realm_lease::withdraw_ready(&mut lease)).await,Ok(Ok(())));

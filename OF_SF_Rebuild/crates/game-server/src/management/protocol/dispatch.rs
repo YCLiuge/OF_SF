@@ -30,6 +30,7 @@ async fn read(
 ) -> Result<Value, Fault> {
     let db = &manager.db;
     match kind {
+        Read::Banners => admin::banners::list(db, v).await,
         Read::Snapshot => manager
             .run(name, page(v)?, user.can("accounts.list"))
             .await
@@ -54,10 +55,12 @@ async fn write(
 ) -> Result<Value, Fault> {
     let db = &s.write;
     match kind {
+        Write::Banner => admin::banners::change(db, actor, name, v).await,
         Write::Actions | Write::Stop => admin::actions::write(db, actor, name, v).await,
         Write::Configuration => admin::configuration::write(db, actor, name, v, expected).await,
         Write::Account => admin::directory::change(db, actor, name, v).await,
         Write::Items => admin::directory::mutate(db, actor, v).await,
+        Write::LifeLevels => admin::directory::maximize_life(db, actor, v).await,
         Write::Reset => admin::actions::reset(db, actor, v).await,
         Write::Mail => admin::mail::publish(db, actor, v).await,
         Write::Codes => admin::codes::change(db, actor, name, v).await,

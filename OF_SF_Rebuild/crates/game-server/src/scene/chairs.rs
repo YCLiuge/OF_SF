@@ -30,9 +30,25 @@ impl Scene {
     pub(super) fn existing_room(&self, key: Key) -> Option<RoomRef> {
         self.rooms[shard(key)].lock().unwrap().get(&key).cloned()
     }
-    pub fn clear_house(&self, key: Key) {
+    pub fn refresh_public_garden(&self, key: Key, data: Option<pb::SceneData>) {
         if let Some(room) = self.existing_room(key) {
-            room.lock().unwrap().garden = None
+            room.lock().unwrap().garden = data.map(Box::new)
+        }
+    }
+    pub fn reclaim_public_garden(&self, key: Key, active: bool, owner: u32, removed: &[(pb::SceneGardenFurnitureRemoveNotice, u32)]) {
+        let Some(room) = self.existing_room(key) else { return };
+        let mut room = room.lock().unwrap();
+        if !active {
+            room.garden = None;
+            return;
+        }
+        let Some(garden) = room.garden.as_mut().and_then(|data| data.scene_garden_data.as_mut()) else { return };
+        garden.player_handing_furniture_info_map.retain(|_, preview| preview.player_id != owner);
+        for (msg, points) in removed {
+            garden.garden_furniture_info_map.remove(&msg.furniture_id);
+            garden.furniture_player_map.remove(&msg.furniture_id);
+            garden.other_player_furniture_info_map.remove(&msg.furniture_id);
+            garden.furniture_current_point_num = garden.furniture_current_point_num.saturating_sub(*points);
         }
     }
     pub fn seat_used(&self, key: Key, handle: i64, seat: i32) -> bool {

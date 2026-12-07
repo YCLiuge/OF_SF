@@ -1,4 +1,5 @@
-import { h } from '../../api.js';
+import { h, state } from '../../api.js';
+import { canWorldTab } from '../../app/routes.js';
 
 const tabs = {
   plaza: ['海上舞台导演台 (58 套)', () => import('./plaza.js')],
@@ -9,8 +10,10 @@ const tabs = {
 export async function renderWorldDirector(host, ctx, opts = {}) {
   let active;
   let generation = 0;
+  const available=Object.entries(tabs).filter(([tab])=>canWorldTab(state.operations,tab));
   async function show(id, refresh = false) {
-    if (!Object.hasOwn(tabs, id)) id = 'plaza';
+    if (!available.some(([tab])=>tab===id)) id=available[0]?.[0];
+    if (!id) return;
     if (active && !refresh && (active === id || !ctx.confirmLeave())) return;
     active = id;
     const revision = ++generation;
@@ -18,7 +21,7 @@ export async function renderWorldDirector(host, ctx, opts = {}) {
     const header = h('div', 'wb-header');
     const body = h('div');
     const buildTabs = (actions = []) => h('div', 'wb-actions',
-      h('div', { class: 'seg-tabs', role: 'tablist' }, ...Object.entries(tabs).map(([key, [label]]) =>
+      h('div', { class: 'seg-tabs', role: 'tablist' }, ...available.map(([key, [label]]) =>
         h('button', { type: 'button', class: 'seg-tab', role: 'tab', 'aria-selected': String(key === id),
           onClick: () => show(key) }, label))), ...actions);
     const pageContext = { ...ctx, setDirty: (...args) => { if (current()) ctx.setDirty(...args); } };

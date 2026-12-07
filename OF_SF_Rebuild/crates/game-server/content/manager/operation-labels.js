@@ -1,5 +1,9 @@
 // Titles for operators. The server manifest still owns permissions, schemas and parameters.
 export const operationTitles = {
+  'accounts.life.max':'一键满生活等级',
+  'operators.create':'创建管理员账号',
+  'resources.features.reload':'发布区服特色资源',
+  'banner.list':'查看游戏横幅记录', 'banner.publish':'立即或定时发送游戏横幅', 'banner.cancel':'撤销待发游戏横幅',
   'accounts.ban':'封禁玩家', 'accounts.bans':'查看封禁名单', 'accounts.delete':'删除玩家账号',
   'accounts.detail':'查看玩家详情', 'accounts.find':'查找玩家', 'accounts.items.mutate':'调整玩家背包',
   'accounts.kick':'断开玩家连接', 'accounts.list':'查看玩家名录', 'accounts.profile.update':'修改角色资料',
@@ -24,3 +28,12 @@ export const operationTitles = {
 };
 
 export function operationTitle(name) { return operationTitles[name] || name; }
+
+const groups = {
+  accounts:'玩家账号', operators:'管理员账号', audit:'管理审计', banner:'游戏横幅', blessings:'祈愿树', capacity:'连接容量',
+  codes:'兑换码', events:'活动', fireworks:'广场烟花', gacha:'招募卡池', gm:'游戏管理员',
+  mail:'游戏邮件', maintenance:'维护状态', notice:'公告', photos:'公开照片', plaza:'广场舞台',
+  realm:'区服运行', release:'启动器版本', reports:'玩家举报', resources:'客户端资源',
+  rewards:'奖励图鉴', rules:'区服规则', state:'存档', 'update-warning':'游戏横幅',
+};
+export const groupTitle = name => groups[name.split('.')[0]] || '扩展操作';

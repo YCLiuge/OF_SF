@@ -179,13 +179,13 @@ pub(crate) async fn handle(db: &PgPool, s: &Scene, p: &Peer, q: &Packet) -> Resu
             let template = if instance == 0 {
                 0
             } else if v.source == 1 {
-                if h.key.0 != 9999 || !h.regular {
+                if !crate::housing::furniture_scene(h.key.0) || !h.regular {
                     return reply(p, q, status(1706));
                 }
                 sqlx::query_scalar::<_, i64>(
                     "SELECT item FROM of_native_home_furniture WHERE room=$1 AND fid=$2",
                 )
-                .bind(i64::from(h.key.1))
+                .bind(crate::housing::furniture_room(h.key))
                 .bind(instance)
                 .fetch_optional(db)
                 .await?

@@ -86,6 +86,8 @@ def verify_moderation(js, get, post, query):
         SELECT 'follow-up-' || n,'content',1700000000000 FROM generate_series(1,35) n""")
     _nav(js, wait, "notices")
     wait(lambda: contains("follow-up-35"))
+    from rust_manager_banners import verify_browser
+    verify_browser(js, wait, query)
     _click_btn(js, wait, "加载更早公告")
     wait(lambda: contains("browser-notice"))
     row = "Array.from(document.querySelectorAll('#workbench .world-row')).find(r=>r.textContent.includes('browser-notice'))"
@@ -121,6 +123,59 @@ def verify_moderation(js, get, post, query):
     wait(lambda: contains("photo-44"))
 
 
+def verify_duty_and_delegation(page, manager, token, password, login):
+    js=page.js
+    def request_op(method,path,body=None):
+        code,response=request(manager,method,path,token,body)
+        assert code==200,(path,code,response)
+        return response["result"]
+    page.click("#operations [data-nav=settings]")
+    page.route("settings")
+    assets=request_op("GET","/admin/v1/operations/resources.catalog")["feature_assets"]
+    assert assets["available"] and assets["file_count"]>=8
+    assert js("document.querySelectorAll('.feature-assets .asset-pack ul').length")==len(assets["packs"])
+    js("window.confirm=()=>true")
+    page.click(".feature-assets button","从服务器目录发布")
+    wait(lambda: js("document.querySelector('.feature-assets [role=status]')?.textContent.includes('最新清单')"))
+    page.click("#operations [data-nav=duty]")
+    page.route("duty")
+    for tab in ("封禁管理","操作审计","维护开关"):
+        page.click("#workbench [role=tab]",tab)
+        wait(lambda: js("document.querySelector('#workbench section')?.getAttribute('aria-busy')==='false'"))
+    page.click("#workbench button","开启维护")
+    page.route("granted")
+    assert js("document.querySelector('[name=enabled]').value==='true' && !!document.querySelector('[name=revision]').value")
+    delegated_password=secrets.token_urlsafe(20)
+    child_password=secrets.token_urlsafe(20)
+    request_op("POST","/admin/v1/operators",{"username":"dispatch-lead","password":delegated_password,
+                                              "operations":["operators.create","realm.status"]})
+    page.click("#logout")
+    wait(lambda: js("document.getElementById('workspace').hidden"))
+    login("dispatch-lead",delegated_password)
+    wait(lambda: js("!!document.querySelector('[data-nav=operators]')"))
+    page.click("#operations [data-nav=operators]")
+    page.route("operators")
+    assert js("document.querySelector('.operator-create').open && document.querySelector('.operator-choice').hidden")
+    page.click(".initial-grants summary")
+    page.click('.initial-grants [data-permission="realm.status"]')
+    assert js("document.querySelectorAll('.initial-grants [data-permission]').length===2")
+    for sel,value in (("username","dispatch-child"),("password",child_password)):
+        page.click(f".operator-create [name={sel}]")
+        page.command("Input.insertText",{"text":value})
+    page.click(".operator-create [type=submit]")
+    wait(lambda: js("document.querySelector('.operator-choice select')?.value==='dispatch-child'"))
+    assert js("document.querySelectorAll('.operator-choice option').length===1 && !document.querySelector('.operator-editor button')")
+    accounts=request_op("GET","/admin/v1/operators")["accounts"]
+    assert next(a for a in accounts if a["username"]=="dispatch-child")["operations"]==["realm.status"]
+    page.click("#logout")
+    wait(lambda: js("document.getElementById('workspace').hidden"))
+    login("root",password)
+    wait(lambda: js("document.querySelector('[data-nav=overview]') !== null"))
+    page.click("#operations [data-nav=overview]")
+    page.route("overview")
+    print("PASS duty workbench action context and delegated creation using a scoped real Edge session")
+
+
 def verify_subpages(js, get):
     from admin_console_browser_checks import _nav, _change, _click_btn
 
@@ -136,6 +191,14 @@ def verify_subpages(js, get):
     _click_btn(js, wait, "保存烟花设置")
     wait(lambda: get("fireworks.get").get("start") == "21:17")
     assert get("fireworks.get")["minutes"] == 7
+    wait(lambda: js("!!document.querySelector('.show-slot')"))
+    _click_btn(js,wait,"添加时段")
+    _change(js,".show-slot:nth-child(2) input[type=time]","23:57")
+    _change(js,".show-slot:nth-child(2) input[type=number]","8")
+    assert js("document.querySelector('.show-slot:nth-child(2) output').textContent")=="次日 00:05"
+    _click_btn(js,wait,"保存烟花设置")
+    wait(lambda: len(get("fireworks.get").get("windows",[]))==2)
+    wait(lambda: js("document.querySelectorAll('.show-slot').length===2 && document.querySelector('.show-slot:nth-child(2) input').value==='23:57'"))
     _nav(js, wait, "rewards")
     _click_btn(js, wait, "全物品图鉴")
     wait(lambda: js("!!document.querySelector('#workbench tbody tr') && !!document.querySelector('[aria-label=\"物品分类\"]')"))
@@ -171,6 +234,9 @@ def verify_exact_gm(js, post, query):
     assert js(f"{rows}.length===1 && {rows}[0].textContent.includes('browser-gm')")
     cells = js(f"Array.from({rows}[0].cells,c=>c.innerText)")
     assert cells[2] == "Lv.37 · W4" and cells[3] == "812" and "撤 GM" in cells[-1], cells
+    _click_btn(js, wait, "管理账号")
+    _click_btn(js, wait, "一键满生活等级")
+    wait(lambda: query("SELECT count(*) FROM of_native_life_base WHERE uid=600000003 AND level=10") == ["5"])
 
 
 def verify_filtered_paging(js, query):
@@ -282,6 +348,15 @@ def exercise(args):
         page.switch_realm(origin, "#open-server")
         login("root", password)
         wait(lambda: js("document.getElementById('live-pill-text').textContent.includes('运行中')"))
+        if args.banners_only:
+            from rust_manager_banners import verify_browser
+            from admin_console_browser_checks import _nav
+            js('window.confirm=()=>true')
+            _nav(js,wait,'notices')
+            page.route('notices')
+            verify_browser(js, wait, query)
+            print('PASS Edge game banner immediate, Beijing scheduled, cancellation and update warning')
+            return
         page.route("overview")
         try:
             if args.visual_metrics:
@@ -289,13 +364,16 @@ def exercise(args):
                 measure(page, args.visual_metrics)
                 return
             if args.accounts_only:
+                js("window.confirm=()=>true")
                 verify_password_reset(js, wait, player)
-                print("PASS browser account reset, GM grant, profile update and deletion")
+                verify_exact_gm(js, post, query)
+                print("PASS browser account reset, GM grant, profile update, deletion, targeted profession levels and exact player lookup")
                 return
             verify_app_lifecycle(js)
             code, response = request(manager, "GET", "/admin/v1/schema", token)
             assert code == 200
             page.verify_shell(response["result"]["operations"])
+            verify_duty_and_delegation(page,manager,token,password,login)
             from manager_telemetry_browser import verify_sample
             verify_sample(page, moderator=True)
             verify(js, wait, get, post)
@@ -366,7 +444,7 @@ def exercise(args):
             _click_btn(js, wait, "查询")
             wait(lambda: js("document.querySelector('#workbench tbody')?.textContent.includes('browser-gm')"))
             buttons = js("Array.from(document.querySelectorAll('#workbench tbody button'),b=>b.textContent)")
-            assert all(label not in buttons for label in ("授 GM", "撤 GM", "重置密码", "管理账号", "发邮件")), buttons
+            assert all(label not in buttons for label in ("授 GM", "撤 GM", "重置密码", "管理账号", "发邮件", "一键满生活等级")), buttons
             print("PASS Rust console browser login, events, plaza, blessings, recruitment artwork and settings, mail, codes, account management, notice edit/withdraw, moderation with 64-bit photo IDs, two 16,384-capacity editors and read-only overview permissions")
         except BaseException:
             print("Browser state:", js("({view:document.querySelector('[aria-current=true]')?.dataset.nav,"
@@ -381,6 +459,7 @@ if __name__ == "__main__":
     parser.add_argument("--desktop", type=Path, help="Also probe the real Rust manager with the Windows EXE")
     parser.add_argument("--desktop-window", action="store_true", help="Click the desktop Connect button and verify the real Edge login form")
     parser.add_argument("--accounts-only", action="store_true")
+    parser.add_argument("--banners-only", action="store_true", help="Verify the immediate, scheduled and update-warning workbench controls")
     parser.add_argument("--visual-metrics", type=Path, help="Measure mobile light/dark computed contrast and target sizes into a JSON report")
     parser.add_argument("--screenshots", type=Path, help="Save desktop and mobile Edge viewport PNGs from the disposable test realm")
     exercise(parser.parse_args())

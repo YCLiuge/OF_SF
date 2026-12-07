@@ -59,6 +59,16 @@ def files(legacy,build):
     if binary[:2] != b"MZ" or binary[off:off+6] != b"PE\0\0\x64\x86" or struct.unpack_from("<H",binary,off+24)[0] != 0x20b:
         raise ValueError("Expected a Windows x64 of-game-server.exe")
     yield "of-game-server.exe", binary
+    registry = (ROOT/"crates/game-server/content/feature-assets.json").read_bytes()
+    yield "feature-assets/catalog.json",registry
+    features = json.loads(registry)
+    for group in features["packs"]:
+        for item in group["files"]:
+            name = item["name"]
+            data = read_under(legacy,"resources/operator/"+name)
+            if len(data) != item["size"] or sha256(data).hexdigest() != item["sha256"] or not data.startswith(b"UnityFS\0"):
+                raise ValueError(f"Feature asset differs from the reviewed artwork: {name}")
+            yield "feature-assets/"+name,data
     for name in ("Install-NativeRealmMenus.ps1", "NativeRealm.ps1", "Stage-RealmRelease.ps1", "realm.example.json"):
         yield "windows/" + name, read_under(ROOT, "tools/windows/" + name)
     for guide in ("RUST_SERVER.md", "MODS.md", "OPERATIONS.md", "ARCHITECTURE.md",

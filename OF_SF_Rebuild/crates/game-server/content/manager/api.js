@@ -22,6 +22,12 @@ export function capacityEditorRange() {
 }
 
 const FRIENDLY_ERRORS = {
+  invalid_feature_catalog:'素材清单未能发布。请检查服务器目录、文件大小、摘要及 Unity 资源类型。',
+  schedule_in_past:'定时发送时间须晚于当前时间。', already_dispatched:'这条横幅已经开始投递，无法撤销。', operation_id_conflict:'本次提交编号已被其他内容使用。',
+  forbidden:'当前管理员没有此项权限。', already_exists:'这个管理员账号已存在，请更换账号名。',
+  fireworks_overlap: '放映时段重叠，请检查开始和结束时间（包括次日凌晨）。',
+  invalid_request: '请检查必填项及输入格式。',
+  revision_conflict: '状态已被其他管理员修改，请刷新后再操作。',
   'Incorrect administrator name or password.': '管理员账号或密码不正确。',
   'Too many login attempts. Retry shortly.': '登录尝试过于频繁，请稍后再试。',
   'Operator permissions have changed. Refresh and retry.': '其他核心管理员已修改此账号的权限，请刷新后重试。',

@@ -1,5 +1,6 @@
 //! Loopback administration with independent SQL capacity, operation-level access and audit.
 mod actions;
+pub(crate) mod banners;
 pub(crate) mod calendar;
 mod codes;
 mod configuration;
@@ -29,7 +30,8 @@ pub(crate) use releases::download;
 pub(crate) use reports::game_operation;
 mod status;
 mod overview;
-pub(crate) use status::update_notice;
+mod shutdown;
+pub(crate) use shutdown::{announce_shutdown,update_notice};
 pub(crate) mod moonspots;
 use anyhow::Result;
 pub use game::gm_command;

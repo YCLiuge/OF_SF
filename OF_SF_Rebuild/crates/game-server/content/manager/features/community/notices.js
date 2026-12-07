@@ -1,6 +1,9 @@
-import { api, h, fmtTime, notify } from '../../api.js';
+import { h, fmtTime, notify, state } from '../../api.js';
+import { mountBanners } from './banners.js';
 
 export async function renderNoticesHub(host, ctx) {
+  const api = ctx.api;
+  const can = name => Boolean(state.operations[name]);
   let before = null;
   let editingNotice = null;
   let showComposer = false;
@@ -9,18 +12,20 @@ export async function renderNoticesHub(host, ctx) {
   const header = h('div', 'wb-header',
     h('div', null,
       h('h1', 'wb-title', '公告与版本分发'),
-      h('p', 'wb-sub', '管理游戏登录界面与公告栏图文通知，托管校验客户端更新压缩包')
+      h('p', 'wb-sub', '向在线玩家广播横幅，管理登录公告与客户端更新包')
     ),
     h('div', 'wb-actions',
-      h('button', {
+      can('notice.publish') && can('maintenance.list') && h('button', {
         type: 'button', class: 'solid-btn sm',
         onClick: () => { editingNotice = null; showComposer = !showComposer; draw(); },
       }, '+ 发布新公告'),
-      h('button', { type: 'button', class: 'ghost-btn sm', onClick: () => load() }, '刷新')
+      can('maintenance.list') && h('button', { type: 'button', class: 'ghost-btn sm', onClick: () => load() }, '刷新')
     )
   );
   const content = h('div', 'grid-split');
-  host.replaceChildren(header, content);
+  const banners = h('section', 'panel');
+  const showBanners = ['banner.publish','banner.list','update-warning'].some(can);
+  host.replaceChildren(header, ...(showBanners ? [banners] : []), content);
 
   let feedData = { notices: [], release: null };
 
@@ -135,8 +140,8 @@ export async function renderNoticesHub(host, ctx) {
       h('div', 'panel-head',
         h('h2', null, '客户端版本托管'),
         h('div', 'row-actions',
-          h('button', { type: 'button', class: 'ghost-btn xs', onClick: () => { showReleaseForm = !showReleaseForm; draw(); } }, showReleaseForm ? '收起表单' : '发布新包'),
-          rel && h('button', {
+          can('release.publish') && h('button', { type: 'button', class: 'ghost-btn xs', onClick: () => { showReleaseForm = !showReleaseForm; draw(); } }, showReleaseForm ? '收起表单' : '发布新包'),
+          rel && can('release.withdraw') && h('button', {
             type: 'button', class: 'danger-btn xs',
             onClick: async () => {
               if (!window.confirm(`确认撤回当前托管的客户端版本 v${rel.version}？`)) return;
@@ -189,11 +194,11 @@ export async function renderNoticesHub(host, ctx) {
                     h('p', { class: 'world-row-desc', style: undefined }, n.content)
                   ),
                   h('div', 'row-actions',
-                    h('button', {
+                    can('notice.edit') && h('button', {
                       type: 'button', class: 'ghost-btn xs',
                       onClick: () => { editingNotice = n; showComposer = true; draw(); },
                     }, '编辑'),
-                    h('button', {
+                    can('notice.withdraw') && h('button', {
                       type: 'button', class: 'danger-btn xs',
                       onClick: async () => {
                         if (!window.confirm(`确认撤回公告「${n.title}」？`)) return;
@@ -218,5 +223,5 @@ export async function renderNoticesHub(host, ctx) {
     content.replaceChildren(buildReleasePanel(), noticesPanel);
   }
 
-  await load();
+  await Promise.all([showBanners && mountBanners(banners,ctx), can('maintenance.list') && load()]);
 }

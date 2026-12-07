@@ -293,9 +293,9 @@ pub(super) fn validate(
                     let cfg = c
                         .row(file, &file.to_lowercase(), n(&g[1])?)
                         .ok_or_else(bad)?;
-                    if u(cfg, "new_weapon_system_type")
-                        != c.row("Character", "character", actor)
-                            .map_or(0, |x| u(x, "new_weapon_system_type"))
+                    let actor_system = c.row("Character", "character", actor)
+                        .map_or(0, |x| u(x, "new_weapon_system_type"));
+                    if !crate::economy::wearable_system(actor_system, u(cfg, "new_weapon_system_type"))
                         || (k == 2 && u(cfg, "new_equip_type") != i as u32 - 1)
                     {
                         ok = false;

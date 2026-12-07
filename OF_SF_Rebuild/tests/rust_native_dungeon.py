@@ -178,7 +178,8 @@ def run(args):
                         held=snapshot.temp_pack.item_infos[0];category=held.WhichOneof("item")
                         item_row=next(x for x in json.loads((data/(category.title()+".json")).read_bytes())[category]["datas"] if x.get("item_i_d")==held.item_id)
                         character_rows={x["i_d"]:x for x in json.loads((data/"Character.json").read_bytes())["character"]["datas"]}
-                        cid=next(c.character_id for c in roster.characters if character_rows[c.character_id].get("new_weapon_system_type",0)==item_row.get("new_weapon_system_type",0))
+                        cid=next(c.character_id for c in roster.characters if
+                                 character_rows[c.character_id].get("new_weapon_system_type") in {1,2,3,4} - {item_row["new_weapon_system_type"]})
                         assert action(c,"TempPackWearEquip",char_id=99,index=1).status==3
                         worn=action(c,"TempPackWearEquip",char_id=cid,index=1)
                         assert worn.status==1 and len(worn.temp_pack.item_infos)==len(snapshot.temp_pack.item_infos)-1,worn

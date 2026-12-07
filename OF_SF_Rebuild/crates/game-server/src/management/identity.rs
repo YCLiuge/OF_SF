@@ -12,6 +12,7 @@ use std::{
 use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 use unicode_normalization::UnicodeNormalization;
+pub(super) mod delegation;
 
 pub(super) struct Principal {
     pub name: String,
@@ -35,10 +36,11 @@ pub(super) struct Authority {
     attempts: Mutex<VecDeque<Instant>>,
 }
 fn all() -> Vec<String> {
-    registry::all().map(|(name, _)| name.to_owned()).collect()
+    registry::all().map(|(name, _)| name.to_owned())
+        .chain(std::iter::once(delegation::CREATE.to_owned())).collect()
 }
 fn grantable(name: &str) -> bool {
-    registry::get(name).is_some_and(|op| op.access.grantable())
+    name == delegation::CREATE || registry::get(name).is_some_and(|op| op.access.grantable())
 }
 fn spelling(name: &str) -> Result<String, Fault> {
     let normalized: String = name.nfkc().collect();
@@ -87,6 +89,13 @@ fn row(r: &sqlx::postgres::PgRow, expires: Option<i64>) -> Principal {
         expires,
     }
 }
+fn operator_summary(r: &sqlx::postgres::PgRow) -> Value {
+    let mut account = row(r, None).public();
+    account["created_by"] = json!(r.get::<Option<String>,_>("created_by"));
+    account["delegated_by"] = json!(r.get::<Option<String>,_>("delegated_by"));
+    account["direct_permissions"] = json!(r.get::<Vec<String>,_>("direct_permissions"));
+    account
+}
 fn permissions(v: &Value) -> Result<Vec<String>, Fault> {
     let entries = v
         .as_array()
@@ -123,7 +132,12 @@ impl Authority {
                 CREATE TABLE IF NOT EXISTS of_manager_sessions(digest bytea PRIMARY KEY,username text NOT NULL REFERENCES of_manager_operators(username) ON DELETE CASCADE,
                 expires timestamptz NOT NULL); CREATE INDEX IF NOT EXISTS of_manager_sessions_user ON of_manager_sessions(username);
                 CREATE TABLE IF NOT EXISTS of_manager_identity_audit(seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,at timestamptz DEFAULT now(),actor text NOT NULL,
-                action text NOT NULL,target text NOT NULL);").execute(&db).await?;
+                action text NOT NULL,target text NOT NULL);
+                ALTER TABLE of_manager_operators ADD COLUMN IF NOT EXISTS created_by text;
+                ALTER TABLE of_manager_operators ADD COLUMN IF NOT EXISTS delegated_by text;
+                ALTER TABLE of_manager_operators ADD COLUMN IF NOT EXISTS direct_permissions text[] NOT NULL DEFAULT '{}';
+                CREATE INDEX IF NOT EXISTS of_manager_delegates ON of_manager_operators(delegated_by) WHERE delegated_by IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS of_manager_creators ON of_manager_operators(created_by) WHERE created_by IS NOT NULL;").execute(&db).await?;
             if let Ok(pwd) = std::env::var("OFSF_ADMIN_INITIAL_PASSWORD") {
                 let salt = random::<[u8; 16]>().to_vec();
                 let verifier = hash(pwd, salt.clone(), &workers)
@@ -241,13 +255,15 @@ impl Authority {
         }
         Ok(())
     }
-    pub async fn operators(&self) -> Result<Value, Fault> {
-        let rows=sqlx::query("SELECT username,is_root,permissions,revision FROM of_manager_operators ORDER BY username").fetch_all(self.db()?).await?;
+    pub async fn operators(&self, actor: &Principal) -> Result<Value, Fault> {
+        let rows=sqlx::query("SELECT username,is_root,permissions,revision,created_by,delegated_by,direct_permissions FROM of_manager_operators
+            WHERE $1 OR created_by=$2 ORDER BY username").bind(actor.root).bind(&actor.name).fetch_all(self.db()?).await?;
+        let accounts: Vec<_> = rows.iter().map(operator_summary).collect();
         Ok(
-            json!({"accounts":rows.iter().map(|r|row(r,None).public()).collect::<Vec<_>>(),"grantable_operations":all().into_iter().filter(|s|grantable(s)).collect::<Vec<_>>()}),
+            json!({"accounts":accounts,"grantable_operations":all().into_iter().filter(|s|grantable(s) && actor.can(s)).collect::<Vec<_>>()}),
         )
     }
-    pub async fn edit(&self, actor: &str, create: bool, v: &Value) -> Result<Value, Fault> {
+    pub async fn edit(&self, actor: &Principal, create: bool, v: &Value) -> Result<Value, Fault> {
         actions::only(
             v,
             if create {
@@ -261,6 +277,9 @@ impl Authority {
             return Err(Fault(409, "already_exists"));
         }
         let ops = permissions(&v["operations"])?;
+        if !actor.root && (!create || !actor.can(delegation::CREATE) || !ops.iter().all(|p| actor.can(p))) {
+            return Err(Fault(403,"forbidden"));
+        }
         let db = self.db()?;
         let credentials = if create {
             let salt = random::<[u8; 16]>().to_vec();
@@ -275,9 +294,13 @@ impl Authority {
             None
         };
         let mut tx = db.begin().await?;
+        delegation::lock(&mut tx).await?;
+        let mut impact = None;
         if let Some((salt, h)) = credentials {
-            let count=sqlx::query("INSERT INTO of_manager_operators(username,salt,verifier,permissions) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING")
-                .bind(&name).bind(salt).bind(h).bind(&ops).execute(&mut *tx).await?.rows_affected();
+            delegation::check_creator(&mut tx, actor, &ops).await?;
+            let count=sqlx::query("INSERT INTO of_manager_operators(username,salt,verifier,permissions,created_by,delegated_by) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
+                .bind(&name).bind(salt).bind(h).bind(&ops).bind(&actor.name)
+                .bind((!actor.root).then_some(&actor.name)).execute(&mut *tx).await?.rows_affected();
             if count != 1 {
                 return Err(Fault(409, "already_exists"));
             }
@@ -289,16 +312,13 @@ impl Authority {
             if old.get::<i64, _>("revision") != v["revision"].as_i64().ok_or(Fault::bad())? {
                 return Err(Fault(409, "revision_conflict"));
             }
-            if old.get::<Vec<String>, _>("permissions") != ops {
-                sqlx::query("UPDATE of_manager_operators SET permissions=$2,revision=revision+1 WHERE username=$1").bind(&name).bind(ops).execute(&mut *tx).await?;
-                sqlx::query("DELETE FROM of_manager_sessions WHERE username=$1")
-                    .bind(&name)
-                    .execute(&mut *tx)
-                    .await?;
+            let previous=old.get::<Vec<String>, _>("permissions");
+            if previous != ops {
+                impact = Some(delegation::replace(&mut tx, &name, &previous, &ops).await?);
             }
         }
         sqlx::query("INSERT INTO of_manager_identity_audit(actor,action,target) VALUES($1,$2,$3)")
-            .bind(actor)
+            .bind(&actor.name)
             .bind(if create {
                 "operators.create"
             } else {
@@ -312,6 +332,11 @@ impl Authority {
             .fetch_one(&mut *tx)
             .await?;
         tx.commit().await?;
-        Ok(row(&r, None).public())
+        let mut result=operator_summary(&r);
+        if let Some((descendants,sessions))=impact {
+            result["affected_descendants"]=json!(descendants);
+            result["expired_sessions"]=json!(sessions);
+        }
+        Ok(result)
     }
 }
