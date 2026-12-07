@@ -180,6 +180,16 @@ def native_dialogs(binary, realm=None):
     try:
         window = wait(lambda: dialog_with(1006))
         combo = user.GetDlgItem(window,1001)
+        saved = None
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\OverField\RealmManager") as key:
+                entry, kind = winreg.QueryValueEx(key, "Mode")
+                if kind == winreg.REG_SZ:
+                    saved = entry
+        except FileNotFoundError:
+            pass
+        expected = {"local": 0, "ssh": 2}.get(saved, 1)
+        assert user.SendMessageW(combo, 0x0147, 0, 0) == expected, "Unexpected startup connection mode"
         for mode, invalid in [(0,"http://example.invalid:18882"),(1,"http://127.0.0.1:18882")]:
             user.SendMessageW(combo,0x014E,mode,0)
             user.SendMessageW(window,0x0111,1001|(1<<16),combo)

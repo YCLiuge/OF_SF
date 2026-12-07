@@ -114,7 +114,7 @@ bool openWorkbench(HWND owner, const std::wstring& url, const std::wstring& key,
 }
 
 struct DialogState {
-    Mode mode = Ssh;
+    Mode mode = RemoteHttps;
     std::wstring addresses[2] = {L"127.0.0.1:18882", L""};
     std::future<std::wstring> probe;
     ManagerEndpoint target;
@@ -195,7 +195,8 @@ INT_PTR CALLBACK mainDialog(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
             if (!saved.empty()) state->addresses[i] = saved;
         }
         const auto saved = readPref(L"Mode");
-        state->mode = saved == L"local" ? Local : saved == L"https" ? RemoteHttps : Ssh;
+        if (saved == L"local") state->mode = Local;
+        else if (saved == L"ssh") state->mode = Ssh;
         SendDlgItemMessageW(window, ID_MODE, CB_SETCURSEL, state->mode, 0);
         SendDlgItemMessageW(window, ID_ADDRESS, EM_SETLIMITTEXT, 2048, 0);
         auto icon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(ID_ICON));
