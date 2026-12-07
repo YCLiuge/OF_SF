@@ -1,0 +1,58 @@
+# Rust 主服与原服对照回归
+
+## 独立 Rust 进程
+
+发行验收使用已冻结的 Windows x64 主程序、原客户端协议和每组独立创建的 PostgreSQL 数据库。玩法与管理路由清单来自一次真实启动的旧服。域回归另行核对回包内容、通知顺序、跨角色可见性、奖励、重连和重启后的持久化结果。多人及容量用例经网络连接到独立主进程。
+
+| 要复查的行为 | 入口 |
+| --- | --- |
+| 注册、TLS 接管、原服 HTTP 和原始客户端资源 | [六组 HTTP 验收](../tools/verify_native_http.py)、[动态资源逐字节对照](rust_retail_overlays.py) |
+| 队伍、课程、竞技场、Boss Rush、野外与个人存档继承 | [多人和迁移场景](rust_native_teams.py) |
+| 经济、礼包、抽卡、发奖和副本结算 | [经济](rust_native_economy.py)、[副本](rust_native_dungeon.py)、[永久兑换](rust_native_fullsave.py) |
+| 剧情、家园、社交与真实 Mod 回包 | [剧情](rust_native_story.py)、[家园](rust_native_home.py)、[社交与 Mod](rust_native_social.py) |
+| 全区旧档、事务恢复、拆分 UID、公用资源和运营回执 | [冷备与恢复](rust_backup.py) |
+| 万人设置写入、20 人房移动、同时领取背包奖励 | [真实 TLS 负载及逐角色核账](rust_native_load.py) |
+| 解压发行 ZIP 后独立开服、验证线程数、重连 | [便携发行包](portable_native.py) |
+
+数据库与证书准备方式见[主服运行说明](../RUST_SERVER.md)。需要检查某个客户端变体时，应保留原客户端的消息 ID、包号、事件顺序及角色初态。同包号重传与新发一次操作可有不同结果。
+
+复跑容量曲线时，用同一次 release 构建生成 `of-game-server.exe` 和 `examples/native_load.exe`。驱动先在新数据库准备测试账号及票据，每个客户端实际完成 TLS 建连、游戏验票、进场并通过心跳屏障才开始计时。以下示例在 Windows 回环链路同时维持 10,240 名在线角色。
+
+```powershell
+cargo build --release --locked -p of-game-server --bin of-game-server --example native_load
+python tests/rust_native_load.py --build-dir target/release --tls --workers 8 --pg-connections 32 --players 10240 --group 20 --source-ip 127.16.1.1 --first-port 30000 --rounds 45 --rate 10000 --writes-only
+python tests/rust_native_load.py --build-dir target/release --tls --workers 8 --pg-connections 32 --players 10240 --group 20 --source-ip 127.16.1.2 --first-port 30000 --campaign-burst
+```
+
+第一组按单调时钟独立发包，从计划发包时刻统计 P99，并对全体最终存档逐行核对。第二组让全部在线角色同时领取同一活动的道具，核对每条原协议回包、每个角色的领取回执和最终背包数量。压测报告保存服务端与驱动程序的 SHA-256，以及数据库同步提交和磁盘刷写设置。
+
+## Python 兼容服对照环境
+
+在重构目录运行以下命令。测试直接发现当前原服 `tests/test_native_*.py`，每个用例保留原有的入口、资源目录、原生报文和断言。需要已经构建的 `rebuild_realm` 动态库。报告目录应提前创建。
+
+```powershell
+& '..\OverField-Server\runtime-win64\python.exe' -B tests/native_suite.py --build-dir target/release --report native-results.json
+```
+
+每个用例使用独立进程和用例自建的临时状态，默认并行度为 2，可指定 `--jobs 1`。`--filter test_native_chat` 可以单独重跑。`--resume --report native-results.json` 从同一份结果继续尚未记录的用例。源代码、资源目录和二进制版本变更后应使用新报告。
+
+原服在进程内创建 `LocalGameService` 的用例安装 Rust 场景处理器，并使用与主管一致的共享输入适用条件。以子进程启动区服的网关和联邦用例改经 `of_rebuild.py` 启停。测试库使用原服协议夹具创建的 SQLite 临时存档。实际 PostgreSQL 单一写入、首次迁移、故障和回滚由 `archive_roundtrip.py`、`room_decor_roundtrip.py` 及 `archive_concurrency.py` 在配置测试 DSN 的环境中分别验证。
+
+JSON 中 `runtime.shared`、`runtime.compat_input`、`runtime.supervisor` 分别统计成功执行测试时启动的共享输入服务、兼容输入服务和重构主管进程。`component_only` 表示正常入口完成、没有启动游戏运行时。`external` 或 `partial` 记录用例自身提示的跳过内容。默认执行原服自测参数，可选的商业客户端资源包校验仅在提供实际文件时才能另行验证。
+
+出现失败时，运行器用相同解释器、原服代码、资源目录和默认参数再跑一遍原服。报告保留两边的异常及其原始用例行号，`stock_status` 给出原服结果，`same_failure_site` 标记是否在同一条用例断言失败。原服也失败的项目仍计入失败项。指定 `--compare-failures native-results.json` 可复核已有报告中的失败项。
+
+## 2026-12-07 本机结果
+
+对工作区原服的 120 个默认入口分别执行。本次使用内置 Windows Python、debug 版本 Rust 场景库和本地原服资源。113 个用例经过重构服务入口并通过，其中实际启动了 247 次共享输入服务、1 次兼容输入服务、3 个重构主管子进程。资源快照用例通过其独立组件校验。默认入口没有报告缺失外部依赖。另有 6 项在重构版与未修改的原服上均失败，两边落在同一条用例断言。[逐项测试结果](results/native-2026-12-07.json)
+
+| 原服用例 | 首个未通过的用例断言 |
+|---|---|
+| `test_native_archive_editions.py:84` | 2026-12-01 典藏转盘是否关闭 |
+| `test_native_chat.py:212` | 重启后的附近聊天历史内容 |
+| `test_native_collection_rewards.py:134` | 旧号文件收藏奖励状态 |
+| `test_native_garden_likes.py:84` | 重登后点赞额度与累计点赞数 |
+| `test_native_import_identity.py:176` | 导入角色的登录、主数据与家园频道 ID |
+| `test_native_import_resume.py:84` | 无任务导入样本的主数据任务列表 |
+
+网关用例包含在 113 项中。该夹具在构造区服后设置远端账号验证，运行器按最终启动配置选择兼容输入后重跑通过，覆盖真实 TLS 网关及原生凭证交接。上述六个失败用例中，排在失败断言以后的步骤没有得到该用例的覆盖。

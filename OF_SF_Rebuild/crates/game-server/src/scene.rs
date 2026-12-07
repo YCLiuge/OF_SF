@@ -1,0 +1,787 @@
+//! Room membership and ordered native fanout. Registry locks only locate room/session
+//! objects. Each room serializes membership snapshots and nonblocking output offers.
+mod chat;
+mod messages;
+mod movement;
+mod instance;
+mod starter;
+mod store;
+mod chairs;
+mod passengers;
+pub(crate) mod actions;
+pub(crate) mod gomoku;
+mod weather;
+pub use store::ChatStore;
+pub(crate) use store::pet_name;
+#[cfg(test)]
+mod tests;
+
+use crate::{network::Peer, proto as pb, wire::Packet};
+use prost::{bytes::Bytes, Message};
+use std::{
+    collections::{BTreeMap, HashMap, VecDeque},
+    io,
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+type Key = (u32, u32);
+pub(crate) fn public_channel(channel:u32)->bool{let r=crate::management::rules::active();(r.public_min..=r.public_max).contains(&channel)}
+fn world_channel(channel:u32)->bool{let r=crate::management::rules::active();(r.world_min..=r.world_max).contains(&channel)}
+pub struct IntroSource(Option<i32>, Option<Vec<u8>>,Vec<Vec<u8>>);
+impl From<(Option<i32>,Option<Vec<u8>>,Vec<Vec<u8>>)> for IntroSource{fn from(v:(Option<i32>,Option<Vec<u8>>,Vec<Vec<u8>>))->Self{Self(v.0,v.1,v.2)}}
+impl From<(Option<i32>, Option<Vec<u8>>)> for IntroSource {
+    fn from(value: (Option<i32>, Option<Vec<u8>>)) -> Self {
+        Self(value.0, value.1,vec![])
+    }
+}
+impl From<Option<i32>> for IntroSource {
+    fn from(value: Option<i32>) -> Self {
+        Self(value, None,vec![])
+    }
+}
+type RoomRef = Arc<Mutex<Room>>;
+type Shards<K, V> = [Mutex<HashMap<K, V>>; 64];
+
+struct Member {
+    peer: Peer,
+    restored: bool,
+    seat:Option<(i64,i32)>,
+    mount:Option<passengers::Mount>,
+    view: pb::ScenePlayer,
+}
+#[derive(Default)]
+struct Room {
+    actions:actions::RoomActions,
+    passengers:usize,
+    boards:HashMap<i64,gomoku::Board>,
+    members: BTreeMap<u32, Member>,
+    garden: Option<Box<pb::SceneData>>,
+    beacons:BTreeMap<u32,pb::MpBeacon>,
+    like_budget: HashMap<u32, u32>,
+}
+struct Cursor {
+    deposit_after_transfer:bool,
+    hud: Hud,
+    instance:Option<instance::Visit>,
+    dungeons:BTreeMap<u32,pb::DungeonData>,
+    location: Option<(Key, RoomRef)>,
+    world: u32,
+    intro_device: Option<i32>,
+    intro_overlay: pb::SceneData,
+}
+#[derive(Default)]
+struct Hud {
+    tutorial: bool,
+    awaiting_collection: bool,
+    furniture: bool,
+    replay_on_ping: bool,
+}
+struct Connection {
+    generation: u64,
+    peer: Peer,
+    cursor: Mutex<Cursor>,
+}
+#[derive(Default)]
+struct ChatChannel {
+    members: HashMap<u32, Peer>,
+    history: VecDeque<pb::ChatMsgData>,
+    restored: bool,
+}
+
+pub struct Scene {
+    players: Shards<u32, Arc<Connection>>,
+    rooms: Shards<Key, RoomRef>,
+    world: Shards<u32, Arc<Mutex<ChatChannel>>>,
+    nearby: Shards<u32, Arc<Mutex<ChatChannel>>>,
+}
+
+fn wire(msg: impl Message) -> Bytes {
+    msg.encode_to_vec().into()
+}
+fn bad(e: prost::DecodeError) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, e)
+}
+fn gone() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotConnected,
+        "role has not entered this realm",
+    )
+}
+fn millis() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+fn game_time() -> i64 {
+    21600 + millis() / 20
+}
+pub(crate) fn tod() -> u32 {
+    (game_time() % 86400) as u32
+}
+fn shard(key: Key) -> usize {
+    (key.0.wrapping_mul(31) ^ key.1) as usize % 64
+}
+fn offer(peer: &Peer, msg: u32, body: &Bytes) {
+    if peer.send(msg, 0, body.clone()).is_err() {
+        peer.disconnect();
+    }
+}
+fn presence(uid: u32, kind: i32, actor: Option<pb::ScenePlayer>) -> Bytes {
+    wire(pb::ServerSceneSyncDataNotice {
+        status: 1,
+        data: vec![pb::ServerSceneSyncData {
+            player_id: uid,
+            server_data: vec![pb::SceneServerData {
+                action_type: kind,
+                player: actor,
+                tod_time: if kind == 20 { tod() } else { 0 },
+                ..Default::default()
+            }],
+        }],
+    })
+}
+
+// First authored Born entry from 1.1.12 ScenesConfigAsset, scaled in native units.
+fn spawn(scene: u32) -> Option<(pb::Vector3, pb::Vector3)> {
+    let (x, y, z, rot) = match scene {
+        100 => (-22, 916, 982, 18630),
+        9999 => (2415, -1, 959, 4435),
+        1 => (638, 98, 4821, 27000),
+        2 => (-1275, 16708, 6381, 14842),
+        3 => (-676, 5815, -64, 9190),
+        4 => (5846, 42729, 628, 32762),
+        5 => (-3110, 20844, 700, 11489),
+        1000 => (605, 1387, 2765, 18000),
+        1001 => (-3929, 1435, -2518, 1675),
+        1002 => (709, 2620, 502, 4036),
+        1003 => (2942, 140, -4363, 27000),
+        _ => return None,
+    };
+    Some((
+        pb::Vector3 {
+            x,
+            y,
+            z,
+            ..Default::default()
+        },
+        pb::Vector3 {
+            y: rot,
+            ..Default::default()
+        },
+    ))
+}
+fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> Bytes {
+    // The native client expects its own character at the head of its scene snapshot.
+    let own = room.members.get(&peer.player.uid).into_iter();
+    let others = room
+        .members
+        .values()
+        .filter(|member| member.peer.player.uid != peer.player.uid);
+    let time = game_time();
+    let mut base = starter::scenery(key.0);
+    if cursor.instance.is_none()&&peer.mp_room.load(std::sync::atomic::Ordering::Acquire)==0{base.moon_spots=crate::management::moonspots::snapshot(key);base.camp_fires=actions::snapshot(key);}
+    base.dungeons=cursor.dungeons.values().cloned().collect();
+    if cursor.instance.is_none(){crate::dungeon::field::fill(peer,key,&mut base);}
+    if let Some(scores)=peer.field_bests.lock().unwrap().get(&key.0){
+        let mut merged: BTreeMap<u32,pb::ChallengeData>=base.challenges.drain(..).map(|v|(v.challenge_id,v)).collect();
+        merged.extend(scores.iter().map(|(&id,v)|(id,*v)));base.challenges=merged.into_values().collect();
+    }
+    base.m_p_beacons=room.beacons.values().cloned().collect();
+    if let Some(g) = &room.garden {
+        base.scene_garden_data.clone_from(&g.scene_garden_data);
+        if let Some(g) = &mut base.scene_garden_data {
+            g.left_like_num = room
+                .like_budget
+                .get(&peer.player.uid)
+                .copied()
+                .unwrap_or_default()
+        }
+        base.room_decor_list.clone_from(&g.room_decor_list);
+        base.placed_characters.clone_from(&g.placed_characters);
+    }
+    base.chair_info_list.extend(room.members.values().filter_map(|m|m.seat.map(|(chair_id,seat_id)|pb::ChairInfo{chair_id,seat_id,player_id:m.peer.player.uid})));
+    let mounted=passengers::snapshot(room,&mut base);
+    let restored = crate::profile::roster::restored(&peer.resource_version);
+    if !restored {
+        crate::profile::roster::residents(&mut base.placed_characters);
+    }
+    if key.0 == 100 {
+        base.treasure_boxes
+            .clone_from(&cursor.intro_overlay.treasure_boxes);
+        for group in &cursor.intro_overlay.collections {
+            if let Some(pristine) = base
+                .collections
+                .iter_mut()
+                .find(|g| g.r#type == group.r#type)
+            {
+                pristine.clone_from(group)
+            }
+        }
+    }
+    crate::economy::life::field::snapshot(peer,key,cursor.instance.as_ref().map(|i|i.did),&mut base);
+    let (fireworks_info,scene_time)=crate::management::fireworks::snapshot(peer,key,cursor.instance.is_some(),(time%86400) as u32);
+    wire(pb::SceneDataNotice {
+        status: 1,
+        data: Some(pb::SceneData {
+            scene_id: key.0,
+            channel_id: key.1,
+            channel_label: key.1,
+            tod_time: scene_time,
+            fireworks_info,
+            weather_type: weather::at(time / 3600),
+            areas: cursor
+                .intro_device
+                .filter(|_| key.0 == 100)
+                .into_iter()
+                .map(|state| pb::AreaData {
+                    area_id: 101,
+                    level: 1,
+                    area_state: state,
+                    ..Default::default()
+                })
+                .chain(peer.region_devices.lock().unwrap().range((key.0,0)..=(key.0,u32::MAX)).map(|(_,a)|a.clone()))
+                .collect(),
+            players: own
+                .chain(others)
+                .map(|m| {
+                    let mut v = m.view.clone();
+                    if let Some(template)=mounted.get(&m.peer.player.uid){v.vehicle_item_id=*template}
+                    if !restored {
+                        crate::profile::roster::scene_player(&mut v);
+                    }
+                    v
+                })
+                .collect(),
+            ..base
+        }),
+    })
+}
+fn place(
+    peer: &Peer,
+    mut actor: pb::ScenePlayer,
+    scene: u32,
+    pose: Option<(Bytes, Bytes)>,
+) -> io::Result<pb::ScenePlayer> {
+    let (mut pos, mut rot) = spawn(scene).ok_or_else(gone)?;
+    if let Some((p, r)) = pose {
+        pos = pb::Vector3::decode(p).map_err(bad)?;
+        rot = pb::Vector3::decode(r).map_err(bad)?;
+    }
+    actor.player_id = peer.player.uid;
+    if actor.player_name.is_empty() {
+        actor.player_name.clone_from(&peer.player.name)
+    }
+    let team = actor.team.as_mut().ok_or_else(gone)?;
+    for member in [&mut team.char1, &mut team.char2, &mut team.char3]
+        .into_iter()
+        .flatten()
+    {
+        member.pos = Some(pos);
+        member.rot = Some(rot);
+    }
+    Ok(actor)
+}
+
+impl Scene {
+    pub fn new() -> Self {
+        Self {
+            players: std::array::from_fn(|_| Mutex::default()),
+            rooms: std::array::from_fn(|_| Mutex::default()),
+            world: std::array::from_fn(|_| Mutex::default()),
+            nearby: std::array::from_fn(|_| Mutex::default()),
+        }
+    }
+    fn entry(&self, peer: &Peer) -> io::Result<Arc<Connection>> {
+        self.players[peer.player.uid as usize % 64]
+            .lock()
+            .unwrap()
+            .get(&peer.player.uid)
+            .filter(|c| c.generation == peer.generation)
+            .cloned()
+            .ok_or_else(gone)
+    }
+    fn room(&self, key: Key) -> RoomRef {
+        self.rooms[shard(key)]
+            .lock()
+            .unwrap()
+            .entry(key)
+            .or_default()
+            .clone()
+    }
+    fn detach(&self, key: Key, room: &RoomRef, peer: &Peer) -> Option<pb::ScenePlayer> {
+        let mut members = room.lock().unwrap();
+        let own = members.members.get(&peer.player.uid)?;
+        if own.peer.generation != peer.generation {
+            return None;
+        }
+        gomoku::depart(&mut members,peer.player.uid);
+        members.actions.leave(peer.player.uid);
+        passengers::depart(&mut members,peer.player.uid);
+        let old = members.members.remove(&peer.player.uid).unwrap();
+        members.like_budget.remove(&peer.player.uid);
+        let departure = presence(peer.player.uid, 2, None);
+        for member in members.members.values() {
+            offer(&member.peer, 1208, &departure);
+        }
+        let empty = members.members.is_empty();
+        drop(members);
+        if empty {
+            let mut index = self.rooms[shard(key)].lock().unwrap();
+            if Arc::strong_count(room) == 2 && index.get(&key).is_some_and(|r| Arc::ptr_eq(r, room))
+            {
+                index.remove(&key);
+            }
+        }
+        Some(old.view)
+    }
+    fn attach(
+        &self,
+        peer: &Peer,
+        cursor: &mut Cursor,
+        key: Key,
+        view: pb::ScenePlayer,
+        reply: Option<(u32, Bytes)>,
+    ) -> io::Result<()> {
+        let room = self.room(key);
+        cursor.location = Some((key, room.clone()));
+        let mut members = room.lock().unwrap();
+        let entered = presence(peer.player.uid, 1, Some(view.clone()));
+        let mut legacy_view = view.clone();
+        let legacy_enter = if crate::profile::roster::scene_player(&mut legacy_view) {
+            presence(peer.player.uid, 1, Some(legacy_view))
+        } else {
+            entered.clone()
+        };
+        members.members.insert(
+            peer.player.uid,
+            Member {
+                peer: peer.clone(),
+                restored: crate::profile::roster::restored(&peer.resource_version),
+                view,
+                seat:None,
+                mount:None,
+            },
+        );
+        if let Some((packet, body)) = reply {
+            peer.send(1202, packet, body)?;
+        }
+        peer.send(1016, 0, snapshot(&members, key, peer, cursor))?;
+        for member in members.members.values() {
+            if member.peer.player.uid != peer.player.uid {
+                offer(
+                    &member.peer,
+                    1208,
+                    if member.restored {
+                        &entered
+                    } else {
+                        &legacy_enter
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+    pub fn join_actor_with_device(
+        &self,
+        peer: &Peer,
+        actor: pb::ScenePlayer,
+        pose: Option<(Bytes, Bytes)>,
+        packet_id: u32,
+        world: u32,
+        saved: impl Into<IntroSource>,
+    ) -> io::Result<()> {
+        let saved = saved.into();
+        let mut dungeons=BTreeMap::new();
+        for raw in saved.2{let d=pb::DungeonData::decode(raw.as_slice()).map_err(bad)?;dungeons.insert(d.dungeon_id,d);}
+        let overlay = pb::SceneData::decode(saved.1.as_deref().unwrap_or_default()).map_err(bad)?;
+        let key = (peer.player.scene, peer.player.channel);
+        let view = place(peer, actor, key.0, pose)?;
+        let entry = self.players[peer.player.uid as usize % 64]
+            .lock()
+            .unwrap()
+            .entry(peer.player.uid)
+            .or_insert_with(|| {
+                Arc::new(Connection {
+                    generation: peer.generation,
+                    peer: peer.clone(),
+                    cursor: Mutex::new(Cursor {
+                        hud: Hud::default(),instance:None,dungeons,deposit_after_transfer:false,
+                        location: None,
+                        intro_device: saved.0,
+                        intro_overlay: overlay,
+                        world: if world_channel(world) {
+                            world
+                        } else {
+                            crate::management::rules::active().world_min
+                        },
+                    }),
+                })
+            })
+            .clone();
+        if entry.generation != peer.generation {
+            return Err(gone());
+        }
+        let mut cursor = entry.cursor.lock().unwrap();
+        if let Some((current, room)) = &cursor.location {
+            peer.send(
+                1016,
+                0,
+                snapshot(&room.lock().unwrap(), *current, peer, &cursor),
+            )?;
+        } else {
+            self.attach(peer, &mut cursor, key, view, None)?;
+        }
+        self.chat_join(peer, &cursor, packet_id)
+    }
+    pub fn finish_login(&self, peer: &Peer) -> io::Result<()> {
+        let entry = self.entry(peer)?;
+        let cursor = entry.cursor.lock().unwrap();
+        let (_, room) = cursor.location.as_ref().ok_or_else(gone)?;
+        let room = room.lock().unwrap();
+        let member = room.members.get(&peer.player.uid).ok_or_else(gone)?;
+        peer.send(
+            1208,
+            0,
+            presence(peer.player.uid, 1, Some(member.view.clone())),
+        )?;
+        peer.send(1208, 0, presence(0, 20, None))
+    }
+    pub fn location(&self, peer: &Peer) -> Option<Key> {
+        let e = self.entry(peer).ok()?;
+        let cursor = e.cursor.lock().unwrap();
+        cursor.location.as_ref().map(|(key, _)| *key)
+    }
+    pub fn remember_challenge(&self,p:&Peer,scene:u32,v:pb::ChallengeData){p.field_bests.lock().unwrap().entry(scene).or_default().insert(v.challenge_id,v);}
+    pub fn actor_snapshot(&self,p:&Peer)->Option<pb::ScenePlayer>{
+        let e=self.entry(p).ok()?;let c=e.cursor.lock().unwrap();let (_,room)=c.location.as_ref()?;
+        let r=room.lock().unwrap();Some(r.members.get(&p.player.uid)?.view.clone())
+    }
+    pub fn depart_vehicle(&self,p:&Peer){
+        if let Ok(e)=self.entry(p){let c=e.cursor.lock().unwrap();if let Some((_,room))=&c.location{passengers::depart(&mut room.lock().unwrap(),p.player.uid);}}
+    }
+    pub(crate) fn consumable_change(&self,p:&Peer,kind:i32,ids:&[u32],added:bool)->io::Result<()> {
+        let entry=self.entry(p)?;let mut cursor=entry.cursor.lock().unwrap();
+        if let Some(v)=&mut cursor.instance{
+            let home=if kind==2{&mut v.home.food_buff_ids}else{&mut v.home.global_buff_ids};
+            if added{for id in ids{if !home.contains(id){home.push(*id)}}}else{home.retain(|id|!ids.contains(id))}
+        }
+        let Some((_,room))=&cursor.location else{return Ok(())};
+        let mut room=room.lock().unwrap();let uid=p.player.uid;let own=room.members.get_mut(&uid).ok_or_else(gone)?;
+        let state=if kind==2{&mut own.view.food_buff_ids}else{&mut own.view.global_buff_ids};
+        if added{for id in ids{if !state.contains(id){state.push(*id)}}}else{state.retain(|id|!ids.contains(id))}
+        let mut actor=pb::ScenePlayer::default();
+        if kind==2{actor.food_buff_ids=ids.to_vec()}else{actor.global_buff_ids=ids.to_vec()}
+        let action=match(kind,added){(2,true)=>14,(2,false)=>15,(_,true)=>18,(_,false)=>19};
+        let notice=presence(uid,action,Some(actor));
+        if cursor.instance.is_some(){offer(p,1208,&notice)}else{for other in room.members.values(){if other.peer.room_team()==p.room_team(){offer(&other.peer,1208,&notice);}}}
+        Ok(())
+    }
+    pub fn publish_dyes(&self,p:&Peer,updated:&[(u32,pb::SceneCharacterOutfitPreset)])->io::Result<()>{
+        if updated.is_empty(){return Ok(())}
+        let apply=|view:&mut pb::ScenePlayer|{let Some(t)=view.team.as_mut() else{return false};let mut changed=false;
+            for member in [&mut t.char1,&mut t.char2,&mut t.char3].into_iter().flatten(){
+                if let Some((_,look))=updated.iter().find(|(id,_)|*id==member.char_id){member.outfit_preset=Some(look.clone());changed=true;}
+            }changed};
+        {
+            let connection=self.entry(p)?;
+            let mut cursor=connection.cursor.lock().unwrap();
+            if let Some(visit)=&mut cursor.instance{apply(&mut visit.home);}
+        }
+        self.update_actor_if(p,4,apply)
+    }
+    pub fn rename(&self, peer: &Peer, name: &str, birthday: bool) {
+        if let Ok(e) = self.entry(peer) {
+            let cursor = e.cursor.lock().unwrap();
+            if let Some((_, room)) = &cursor.location {
+                if let Some(member) = room.lock().unwrap().members.get_mut(&peer.player.uid) {
+                    member.view.player_name = name.to_owned();
+                    member.view.is_birthday = birthday;
+                }
+            }
+        }
+    }
+    pub fn start_hud(&self, peer: &Peer, tutorial: bool) -> io::Result<()> {
+        self.entry(peer)?.cursor.lock().unwrap().hud = Hud {
+            tutorial,
+            awaiting_collection: true,
+            furniture: !tutorial,
+            replay_on_ping: false,
+        };
+        Ok(())
+    }
+    pub fn plaza_hud(&self, peer: &Peer) {
+        if let Ok(e) = self.entry(peer) {
+            let mut cursor = e.cursor.lock().unwrap();
+            if cursor.hud.tutorial {
+                cursor.hud.tutorial = false;
+                cursor.hud.furniture = true;
+            }
+        }
+    }
+    pub fn collection_view(&self, peer: &Peer) -> (bool, bool) {
+        let Ok(e) = self.entry(peer) else {
+            return (false, false);
+        };
+        let mut cursor = e.cursor.lock().unwrap();
+        let hud = &mut cursor.hud;
+        let ready = std::mem::take(&mut hud.awaiting_collection);
+        hud.replay_on_ping |= ready && hud.furniture;
+        (hud.tutorial, ready && !hud.furniture)
+    }
+    pub fn ping_hud(&self, peer: &Peer) -> (bool, bool) {
+        let Ok(e) = self.entry(peer) else {
+            return (false, false);
+        };
+        let mut cursor = e.cursor.lock().unwrap();
+        (
+            std::mem::take(&mut cursor.hud.furniture),
+            std::mem::take(&mut cursor.hud.replay_on_ping),
+        )
+    }
+    pub fn remember_intro_device(&self, peer: &Peer, state: i32) -> io::Result<()> {
+        self.entry(peer)?.cursor.lock().unwrap().intro_device = Some(state);
+        Ok(())
+    }
+    pub fn remember_intro_overlay(&self, peer: &Peer, overlay: pb::SceneData) -> io::Result<()> {
+        self.entry(peer)?.cursor.lock().unwrap().intro_overlay = overlay;
+        Ok(())
+    }
+    pub fn active_peers(&self) -> Vec<Peer> {
+        let mut peers = Vec::new();
+        for shard in &self.players {
+            peers.extend(shard.lock().unwrap().values().map(|p| p.peer.clone()));
+        }
+        peers
+    }
+    pub fn online_peer(&self, uid: u32) -> Option<Peer> {
+        self.players[uid as usize % 64]
+            .lock()
+            .unwrap()
+            .get(&uid)
+            .map(|p| p.peer.clone())
+    }
+    pub fn update_training(&self, p: &Peer, id: u32, level: u32, max_level: u32) {
+        let Ok(e) = self.entry(p) else { return };
+        let cursor = e.cursor.lock().unwrap();
+        let Some((_, room)) = &cursor.location else {
+            return;
+        };
+        let mut room = room.lock().unwrap();
+        if let Some(team) = room
+            .members
+            .get_mut(&p.player.uid)
+            .and_then(|m| m.view.team.as_mut())
+        {
+            for c in [&mut team.char1, &mut team.char2, &mut team.char3]
+                .into_iter()
+                .flatten()
+                .filter(|c| c.char_id == id)
+            {
+                c.char_lv = level;
+                c.char_break_lv = max_level;
+            }
+        }
+    }
+    pub fn pose(&self, peer: &Peer) -> Option<(u32, u32, Bytes, Bytes)> {
+        let e = self.entry(peer).ok()?;
+        let cursor = e.cursor.lock().unwrap();
+        let (key, room) = cursor.location.as_ref()?;
+        if let Some(v)=&cursor.instance{let l=v.home.team.as_ref()?.char1.as_ref()?;return Some((key.0,key.1,wire(l.pos.unwrap_or_default()),wire(l.rot.unwrap_or_default())))}
+        let room = room.lock().unwrap();
+        let lead = room
+            .members
+            .get(&peer.player.uid)?
+            .view
+            .team
+            .as_ref()?
+            .char1
+            .as_ref()?;
+        Some((
+            key.0,
+            key.1,
+            wire(lead.pos.unwrap_or_default()),
+            wire(lead.rot.unwrap_or_default()),
+        ))
+    }
+    pub fn update_actor(
+        &self,
+        peer: &Peer,
+        kind: i32,
+        update: impl FnOnce(&mut pb::ScenePlayer),
+    ) -> io::Result<()> {
+        self.update_actor_if(peer, kind, |actor| {
+            update(actor);
+            true
+        })
+    }
+    pub fn update_actor_if(
+        &self,
+        peer: &Peer,
+        kind: i32,
+        update: impl FnOnce(&mut pb::ScenePlayer) -> bool,
+    ) -> io::Result<()> {
+        self.update_equipment_view(peer,kind,false,update)
+    }
+    pub fn update_equipment_view(&self,peer:&Peer,kind:i32,exclude_owner:bool,update:impl FnOnce(&mut pb::ScenePlayer)->bool)->io::Result<()> {
+        let connection = self.entry(peer)?;
+        let cursor = connection.cursor.lock().unwrap();
+        let (_, room) = cursor.location.as_ref().ok_or_else(gone)?;
+        let mut room = room.lock().unwrap();
+        let own = room.members.get_mut(&peer.player.uid).ok_or_else(gone)?;
+        if !update(&mut own.view) {
+            return Ok(());
+        }
+        let notice = presence(peer.player.uid, kind, Some(own.view.clone()));
+        let mut legacy = own.view.clone();
+        let legacy = if crate::profile::roster::scene_player(&mut legacy) {
+            presence(peer.player.uid, kind, Some(legacy))
+        } else {
+            notice.clone()
+        };
+        passengers::refresh(&mut room,peer.player.uid);
+        for member in room.members.values() {
+            if member.peer.room_team()!=peer.room_team() || (exclude_owner && member.peer.player.uid==peer.player.uid) {continue}
+            offer(
+                &member.peer,
+                1208,
+                if member.restored { &notice } else { &legacy },
+            );
+        }
+        Ok(())
+    }
+    pub fn leave(&self, peer: &Peer) {
+        let mut players = self.players[peer.player.uid as usize % 64].lock().unwrap();
+        if !players
+            .get(&peer.player.uid)
+            .is_some_and(|p| p.generation == peer.generation)
+        {
+            return;
+        }
+        let e = players.remove(&peer.player.uid).unwrap();
+        drop(players);
+        let mut cursor = e.cursor.lock().unwrap();
+        if let Some((key, room)) = cursor.location.take() {
+            self.detach(key, &room, peer);
+            self.unsubscribe(peer, key.1, false);
+        }
+        self.unsubscribe(peer, cursor.world, true);
+    }
+    fn transfer(&self, peer: &Peer, packet: &Packet) -> io::Result<()> {
+        let req = pb::ChangeSceneChannelReq::decode(packet.body.clone()).map_err(bad)?;
+        let e = self.entry(peer)?;
+        let cursor = e.cursor.lock().unwrap();
+        let (oldkey, _) = cursor.location.as_ref().ok_or_else(gone)?;
+        let oldkey = *oldkey;
+        let channel = if req.channel_label != 0 {
+            req.channel_label
+        } else if public_channel(oldkey.1) {
+            oldkey.1
+        } else {
+            crate::management::rules::active().public_min
+        };
+        let channel = if req.scene_id == 9999
+            && req.target_player_label != 0
+            && (req.channel_label == 0 || req.channel_label == req.target_player_label)
+        {
+            req.target_player_label
+        } else if req.channel_label == 0 && req.scene_id == oldkey.0 {
+            oldkey.1
+        } else {
+            channel
+        };
+        let key = (req.scene_id, channel);
+        let mut status = if spawn(key.0).is_none() { 3 } else { 1 };
+        // Private rooms default to owner-only until their PG permission model opens them.
+        if !public_channel(key.1) && (key.0 != 9999 || key.1 != peer.player.uid) {
+            status = 236;
+        }
+        if req.target_player_label != 0 && req.target_player_label != peer.player.uid {
+            status = 236;
+        }
+        drop(cursor);
+        self.transfer_selected(peer, packet.packet_id, key, status, req.target_player_label)
+    }
+    pub fn stage_house(&self, key: Key, peer: &Peer, data: pb::SceneData, left: u32) {
+        let room = self.room(key);
+        let mut r = room.lock().unwrap();
+        r.garden = Some(Box::new(data));
+        r.like_budget.insert(peer.player.uid, left);
+    }
+    pub fn take_plaza_deposit(&self,p:&Peer)->bool{self.entry(p).is_ok_and(|e|std::mem::take(&mut e.cursor.lock().unwrap().deposit_after_transfer))}
+    pub fn publish_room(&self, key: Key, id: u32, body: Bytes, except: Option<u32>) {
+        let room = self.rooms[shard(key)].lock().unwrap().get(&key).cloned();
+        if let Some(room) = room {
+            for m in room.lock().unwrap().members.values() {
+                if Some(m.peer.player.uid) != except {
+                    offer(&m.peer, id, &body)
+                }
+            }
+        }
+    }
+    pub(crate) fn publish_wish_beacon(&self,key:Key,notice:pb::PlaceMoonSpotNotice){
+        let Some(room)=self.rooms[shard(key)].lock().unwrap().get(&key).cloned() else{return};
+        let peers:Vec<_>=room.lock().unwrap().members.values().map(|m|m.peer.clone()).collect();let body=wire(notice);
+        for p in peers{if p.mp_room.load(std::sync::atomic::Ordering::Acquire)==0 && self.dungeon(&p).is_none() && self.location(&p)==Some(key){offer(&p,2746,&body);}}
+    }
+    pub fn publish_beacon(&self,b:pb::MpBeacon){
+        let key=(b.scene_id,b.channel_label);let handle=self.rooms[shard(key)].lock().unwrap().get(&key).cloned();
+        if let Some(handle)=handle{let mut r=handle.lock().unwrap();let owner=b.owner_id;let item=if b.status==0{r.beacons.remove(&owner);pb::MpBeacon::default()}else{r.beacons.insert(owner,b.clone());b};
+            let raw=wire(pb::SceneMpBeaconNotice{status:1,beacons:[(owner,item)].into()});for m in r.members.values(){offer(&m.peer,2424,&raw)}
+        }
+    }
+    pub fn transfer_selected(
+        &self,
+        peer: &Peer,
+        packet_id: u32,
+        key: Key,
+        status: i32,
+        target: u32,
+    ) -> io::Result<()> {
+        let e = self.entry(peer)?;
+        let mut cursor = e.cursor.lock().unwrap();
+        let (oldkey, _) = cursor.location.as_ref().ok_or_else(gone)?;
+        let oldkey = *oldkey;
+        let reply = wire(pb::ChangeSceneChannelRsp {
+            status,
+            scene_id: if status == 1 { key.0 } else { 0 },
+            channel_id: if status == 1 { key.1 } else { 0 },
+            channel_label: if status == 1 { key.1 } else { 0 },
+            target_player_id: if status == 1 { target } else { 0 },
+            ..Default::default()
+        });
+        if status != 1 {
+            return peer.send(1202, packet_id, reply);
+        }
+        cursor.deposit_after_transfer=key.0==9999;
+        let old=cursor.location.as_ref().ok_or_else(gone)?.1.clone();
+        if key == oldkey {
+            let r = old.lock().unwrap();
+            peer.send(1202, packet_id, reply)?;
+            peer.send(1016, 0, snapshot(&r, key, peer, &cursor))?;
+            drop(r);
+            return self.near_history(peer, &cursor);
+        }
+        let view = self.detach(oldkey, &old, peer).ok_or_else(gone)?;
+        *peer.active_flag.lock().unwrap()=None;
+        if oldkey.1 != key.1 {
+            self.unsubscribe(peer, oldkey.1, false);
+        }
+        let view = place(peer, view, key.0, None)?;
+        self.attach(peer, &mut cursor, key, view, Some((packet_id, reply)))?;
+        self.near_history(peer, &cursor)
+    }
+    pub fn handle(&self, peer: &Peer, packet: &Packet) -> io::Result<bool> {
+        match packet.msg_id {
+            1007 => {
+                crate::network::pong(peer,packet)?;
+            }
+            1201 => self.transfer(peer, packet)?,
+            1203 => self.record(peer, &packet.body)?,
+            2307 => weather::forecast(peer, packet)?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+}

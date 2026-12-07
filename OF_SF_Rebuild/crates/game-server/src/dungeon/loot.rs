@@ -1,0 +1,308 @@
+use super::{
+    catalog::{num, rows},
+    *,
+};
+use pb::item_info::Item;
+use rand::{seq::SliceRandom, Rng};
+use std::sync::OnceLock;
+use std::collections::BTreeSet;
+struct Gear {
+    id: u32,
+    quality: u32,
+    levels: Vec<u32>,
+}
+pub(crate) struct Rules {
+    gear: Vec<Gear>,
+    material:Vec<u32>,
+    rarity:HashMap<i32,(usize,usize)>,
+    world: BTreeMap<u32, u32>,
+    items: HashMap<u32, (i32, i32, i64)>,
+    pub bag: HashSet<i32>,
+    pub base: u32,
+    pub abilities: HashMap<i64, i64>,
+    pub natures: HashMap<u32, (bool, i64)>,
+    pub integrity: HashMap<u32, (i64, i64)>,
+    pub refresh: HashMap<u32, i64>,
+}
+static RULES: OnceLock<Rules> = OnceLock::new();
+pub(crate) fn get() -> Result<&'static Rules> {
+    RULES.get().context("exploration resources unavailable")
+}
+pub(super) fn init(root: &Path) -> Result<()> {
+    if RULES.get().is_some() {
+        return Ok(());
+    }
+    let items: HashMap<_, _> = rows(root, "Item", "item")?
+        .into_iter()
+        .map(|v| {
+            (
+                num(&v, "i_d"),
+                (
+                    num(&v, "new_bag_item_tag") as i32,
+                    num(&v, "quality") as i32,
+                    i64::from(num(&v, "stack_count").max(1)),
+                ),
+            )
+        })
+        .collect();
+    let released: HashSet<u32> = rows(root, "ReleasedEquipment", "equipment_ids")?
+        .into_iter()
+        .filter_map(|v| v.as_u64().map(|n| n as u32))
+        .collect();
+    let mut gear = Vec::new();
+    for (file, kind) in [("Weapon", "weapon"), ("Armor", "armor")] {
+        let groups = format!("{kind}_property_group_info");
+        let prop = format!("{kind}_property_i_d");
+        let levels: HashMap<u32, Vec<u32>> = rows(root, file, &format!("{kind}_property"))?
+            .into_iter()
+            .map(|r| {
+                let mut all: Vec<_> = r[&groups]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(|g| num(g, "min_level")..=num(g, "max_level"))
+                    .collect();
+                all.sort_unstable();
+                all.dedup();
+                (num(&r, "i_d"), all)
+            })
+            .collect();
+        for r in rows(root, file, kind)? {
+            let id = num(&r, "item_i_d");
+            let Some(&(_, quality, _)) = items.get(&id) else {
+                continue;
+            };
+            if quality > 0 && released.contains(&id) {
+                if let Some(ls) = levels.get(&num(&r, &prop)) {
+                    gear.push(Gear {
+                        id,
+                        quality: quality as u32,
+                        levels: ls.clone(),
+                    })
+                }
+            }
+        }
+    }
+    let base = rows(root, "GlobalConfig", "config")?
+        .into_iter()
+        .find(|v| v["key"] == "Player_BattleBag_Max_Count")
+        .and_then(|v| v["values"][0].as_str()?.parse().ok())
+        .context("missing exploration capacity")?;
+    let abilities = rows(root, "PlayerAbility", "player_ability")?
+        .into_iter()
+        .filter(|v| num(v, "new_unlock_ability_type") == 103)
+        .map(|v| {
+            (
+                i64::from(num(&v, "i_d")),
+                v["para"].as_f64().unwrap_or_default() as i64,
+            )
+        })
+        .collect();
+    let bag = rows(root, "Item", "item_tag")?
+        .into_iter()
+        .filter(|v| v["in_battle_bag"] == true)
+        .map(|v| num(&v, "new_tag") as i32)
+        .collect();
+    let natures = rows(root, "Pet", "nature")?
+        .into_iter()
+        .filter_map(|r| {
+            let gain = num(&r, "new_skilled_buff_type") == 5;
+            if !gain && num(&r, "new_lack_buff_type") != 5 {
+                return None;
+            }
+            Some((
+                num(&r, "i_d"),
+                (
+                    gain,
+                    r[if gain {
+                        "skilled_buff_value"
+                    } else {
+                        "lack_buff_value"
+                    }][0]
+                        .as_i64()?,
+                ),
+            ))
+        })
+        .collect();
+    let integrity = rows(root, "Pet", "completeness")?
+        .into_iter()
+        .map(|r| {
+            (
+                num(&r, "i_d"),
+                (
+                    i64::from(num(&r, "positive_effect")),
+                    i64::from(num(&r, "reverse_effect")),
+                ),
+            )
+        })
+        .collect();
+    let times: HashMap<_, _> = rows(root, "TreasureBox", "collection_treasure_box")?
+        .into_iter()
+        .map(|r| (num(&r, "i_d"), r["refresh_time"][0].as_i64().unwrap_or(0)))
+        .collect();
+    let refresh = rows(root, "TreasureBox", "treasure_box")?
+        .into_iter()
+        .filter_map(|r| Some((num(&r, "i_d"), *times.get(&num(&r, "relate_i_d"))?)))
+        .collect();
+    let world = rows(root, "Level", "world_level")?
+        .into_iter()
+        .map(|v| (num(&v, "level"), num(&v, "monster_level")))
+        .collect();
+    let material=rows(root,"Spin","spin_item")?.iter()
+        .filter(|r|num(r,"new_spin_type")==1&&num(r,"spin_level")==1)
+        .map(|r|num(r,"get_item_i_d")).filter(|id|items.get(id).is_some_and(|x|x.0==8))
+        .collect::<BTreeSet<_>>().into_iter().collect();
+    let mut rarity=HashMap::new();
+    for id in released{if let Some(&(tag,quality,_))=items.get(&id){let counts=rarity.entry(tag).or_insert((0,0));counts.0+=1;counts.1+=usize::from(quality>=4);}}
+    let _ = RULES.set(Rules {
+        gear,
+        material,rarity,
+        world,
+        items,
+        bag,
+        base,
+        abilities,
+        natures,
+        integrity,
+        refresh,
+    });
+    Ok(())
+}
+impl Rules {
+    fn candidates(&self,tag:i32,grade:Option<u32>,band:(u32,u32))->Vec<(u32,u32,&[u32])>{
+        self.gear.iter().filter_map(|g|{
+            if self.items[&g.id].0!=tag || grade.is_some_and(|cap|g.quality>cap){return None}
+            let lo=g.levels.partition_point(|&lv|lv<band.0);let hi=g.levels.partition_point(|&lv|lv<=band.1);
+            (hi>lo).then(||(g.id,g.quality,&g.levels[lo..hi]))
+        }).collect()
+    }
+    pub(crate) fn field_pick(&self,tag:i32,tier:u32,band:(u32,u32))->Option<(u32,u32)>{
+        let available=self.candidates(tag,None,band);
+        let (rare,common):(Vec<_>,Vec<_>)=available.into_iter().partition(|v|v.1>=4);
+        let &(total,count)=self.rarity.get(&tag)?;let mut rng=rand::thread_rng();let boost=[0,19,36,52,67,80][tier.min(5)as usize];
+        let pool=if common.is_empty()||(!rare.is_empty()&&rng.gen_range(0..(total*100))<count*(100+boost)){rare}else{common};
+        let(id,_,levels)=pool.choose(&mut rng)?;Some((*id,*levels.choose(&mut rng)?))
+    }
+    pub(crate) async fn ground(&self,tx:&mut Tx<'_>,uid:i64,level:u32,selected:u32,encounter:bool)->Result<Vec<pb::ItemDetail>>{
+        let (&tier,&cap)=self.world.range(..=selected).next_back().or_else(||self.world.first_key_value()).context("empty world levels")?;
+        let max=if tier==0&&!encounter{level.max(1).min(cap)}else{cap};let band=((if tier==0{level.min(max)}else{max}).saturating_sub(10).max(1),max);
+        let grade=(!encounter).then_some(tier+1);let weapon=self.candidates(2,grade,band);let armor=self.candidates(3,grade,band);
+        let mut categories=vec![];if !weapon.is_empty(){categories.push(2)}if !armor.is_empty(){categories.extend([3;4])}if !self.material.is_empty(){categories.extend([8;2])}
+        let rolls={let mut rng=rand::thread_rng();(0..rng.gen_range(1..=2)).filter_map(|_|{
+            let tag=*categories.choose(&mut rng)?;if tag==8{Some((*self.material.choose(&mut rng)?,None,rng.gen_range(1..=3)))}else{
+                let(id,lvl)=if encounter{self.field_pick(tag,tier,band)?}else{let(id,_,levels)=(if tag==2{&weapon}else{&armor}).choose(&mut rng)?;(*id,*levels.choose(&mut rng)?)};
+                Some((id,Some(lvl),1))}
+        }).collect::<Vec<_>>()};
+        let gear=rolls.iter().filter_map(|&(id,lv,_)|lv.map(|n|(id,Some(n)))).collect::<Vec<_>>();
+        let mut reserved=crate::economy::reserve_gear(tx,uid,&gear).await?.map_err(|s|anyhow::anyhow!("gear allocation returned {s}"))?.into_iter();
+        rolls.into_iter().map(|(id,lv,n)|{let mut d=if lv.is_some(){reserved.next().context("reserved gear missing")?}else{self.preview(id,n)?};d.pack_type=2;Ok(d)}).collect()
+    }
+    pub(super) fn sweep_gear(&self, pool:&[u32], level:u32, selected:u32, count:usize)->Option<Vec<(u32,u32)>> {
+        let (&tier,&cap)=self.world.range(..=selected).next_back().or_else(||self.world.first_key_value())?;
+        let lo=cap.saturating_sub(10).max(1);
+        let mut choices=Vec::new();
+        for &id in pool {
+            if tier==0{choices.push((id,&[][..]));continue}
+            if let Some(g)=self.gear.iter().find(|g|g.id==id){
+                let levels=&g.levels[g.levels.partition_point(|&s|s<lo)..g.levels.partition_point(|&s|s<=cap)];
+                if !levels.is_empty(){choices.push((id,levels));}
+            }
+        }
+        let mut rng=rand::thread_rng();
+        (0..count).map(|_|{let(id,levels)=choices.choose(&mut rng)?;Some((*id,levels.choose(&mut rng).copied().unwrap_or(level)))}).collect()
+    }
+    pub fn stack(&self, id: u32) -> i64 {
+        self.items.get(&id).map_or(1, |x| x.2)
+    }
+    pub(super) fn preview(&self, id: u32, qty: i64) -> Result<pb::ItemDetail> {
+        let &(tag, quality, _) = self.items.get(&id).context("unknown chest item")?;
+        let item = if tag == 21 {
+            Item::Outfit(pb::Outfit {
+                outfit_id: id,
+                dye_schemes: vec![pb::OutfitDyeScheme {
+                    is_un_lock: true,
+                    ..Default::default()
+                }],
+            })
+        } else {
+            anyhow::ensure!(
+                !matches!(tag, 2 | 3 | 5 | 7 | 17 | 53 | 56),
+                "fixed chest item needs instance data"
+            );
+            Item::BaseItem(pb::BaseItem {
+                item_id: id,
+                num: qty,
+            })
+        };
+        Ok(pb::ItemDetail {
+            extra_quality: quality as u32,
+            pack_type: 2,
+            main_item: Some(pb::ItemInfo {
+                item_id: id,
+                item_tag: tag,
+                item: Some(item),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    }
+    fn choose(&self, level: u32, selected: u32) -> Vec<(u32, Option<u32>)> {
+        let mut rng = rand::thread_rng();
+        let (&tier, &cap) = self
+            .world
+            .range(..=selected)
+            .next_back()
+            .or_else(|| self.world.first_key_value())
+            .expect("world levels");
+        let (lo, hi) = if tier == 0 {
+            (1, level.max(1).min(cap))
+        } else {
+            (cap.saturating_sub(10).max(1), cap)
+        };
+        let eligible: Vec<_> = self
+            .gear
+            .iter()
+            .filter_map(|g| {
+                let ls = &g.levels
+                    [g.levels.partition_point(|&l| l < lo)..g.levels.partition_point(|&l| l <= hi)];
+                (g.quality <= tier + 1 && !ls.is_empty()).then_some((g.id, ls))
+            })
+            .collect();
+        let n = rng.gen_range(1..=2);
+        eligible
+            .choose_multiple(&mut rng, n)
+            .map(|(id, ls)| (*id, ls.choose(&mut rand::thread_rng()).copied()))
+            .collect()
+    }
+    pub async fn roll(
+        &self,
+        tx: &mut Tx<'_>,
+        uid: i64,
+        template: u32,
+        level: u32,
+        selected: u32,
+    ) -> Result<Vec<pb::ItemDetail>> {
+        let fixed = match template {
+            30001 => Some((101, 10)),
+            30002 => Some((102, 10)),
+            101005 => Some((1102, 1)),
+            101007 => Some((1101, 1)),
+            101008 => Some((5041907, 1)),
+            101103 => Some((4200203, 1)),
+            _ => None,
+        };
+        if let Some((id, q)) = fixed {
+            return Ok(vec![self.preview(id, q)?]);
+        }
+        let mut out = vec![self.preview(101, 10)?];
+        let picks = self.choose(level, selected);
+        for mut d in crate::economy::reserve_gear(tx, uid, &picks)
+            .await?
+            .map_err(|code| anyhow::anyhow!("gear roll returned {code}"))?
+        {
+            d.pack_type = 2;
+            out.push(d)
+        }
+        Ok(out)
+    }
+}
