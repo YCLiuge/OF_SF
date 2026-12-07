@@ -25,7 +25,12 @@ pub(super) async fn import(tx: &mut Tx<'_>, uid: i64, v: &Value) -> Result<(), s
     field::ground::import(tx,uid,v).await?;
     for r in v["gather_counts"].as_array().into_iter().flatten(){
         let(scope,place,kind,total,day,used,lucky):(i32,i64,i32,i64,String,i64,i64)=serde_json::from_value(r.clone()).map_err(|_|invalid("invalid gather counters"))?;
-        sqlx::query("INSERT INTO of_native_gather_counts VALUES($1,$2,$3,$4,$5,(CAST($6::text AS date)-DATE '1970-01-01')::bigint,$7,$8)").bind(uid).bind(scope).bind(place).bind(kind).bind(total).bind(day).bind(used).bind(lucky).execute(&mut **tx).await?;
+        // A lifetime-only personal-save import uses an empty day. Keep its total
+        // and retain the same day-zero sentinel as native personal-save imports.
+        sqlx::query("INSERT INTO of_native_gather_counts VALUES($1,$2,$3,$4,$5,
+            coalesce(nullif($6::text,'')::date - DATE '1970-01-01',0)::bigint,$7,$8)")
+            .bind(uid).bind(scope).bind(place).bind(kind).bind(total).bind(day)
+            .bind(used).bind(lucky).execute(&mut **tx).await?;
     }
     for r in v["collection_origin"].as_array().into_iter().flatten(){
         let (item,map):(i64,i64)=serde_json::from_value(r.clone()).map_err(|_|invalid("invalid collection map history"))?;

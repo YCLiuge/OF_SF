@@ -76,10 +76,12 @@ impl GameRuntime for Runtime {
         }
     }
     async fn login_location(&self,p:&Peer,reconnect:bool)->io::Result<(u32,u32)>{
-        let row=sqlx::query("SELECT scene,channel,continued_login,last_join FROM of_native_players WHERE uid=$1 AND epoch=$2")
+        let row=sqlx::query("SELECT scene,channel,continued_login,
+            (last_join < registered_at OR (last_join=registered_at AND source_local_uid IS NOT NULL AND profile_played IS FALSE)) AS first_visit
+            FROM of_native_players WHERE uid=$1 AND epoch=$2")
             .bind(i64::from(p.player.uid)).bind(p.player.epoch).fetch_one(&self.accounts.pool).await.map_err(io::Error::other)?;
         let scene=row.get::<i32,_>("scene") as u32;
-        if reconnect || row.get::<bool,_>("continued_login") || (scene==100 && row.get::<i64,_>("last_join")==0){
+        if reconnect || row.get::<bool,_>("continued_login") || (scene==100 && row.get::<bool,_>("first_visit")){
             self.housing.restored(&self.accounts.pool,p,(scene,row.get::<i64,_>("channel") as u32)).await.map_err(io::Error::other)
         }else{p.plaza_on_login.store(true,Ordering::Release);Ok((9999,crate::management::rules::active().public_min))}
     }

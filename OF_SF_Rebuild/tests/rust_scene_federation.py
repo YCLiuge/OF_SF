@@ -124,17 +124,38 @@ class RustRealm:
 
 def project_old_boot(args,legacy,root):
     import migrate
+    from local_identity import LocalIdentity
     sys.path.insert(0,str(ROOT/"tools"))
     from import_native_backup import project
     ranges={"a":(1000001,1999999),"b":(2000001,2999999)}
     configs=legacy.make_configs(root/"certs",("a","b"),{9999:"a"},uid_ranges=ranges)
     http,game=test_ports(2)
     state=root/"source"
-    with legacy.realm(state,configs["a"],http,game,1000001):
-        pass
+    with legacy.realm(state,configs["a"],http,game,1000001) as node:
+        with legacy.enter(node,1000001):
+            pass
+        identity=LocalIdentity(state/"identity.sqlite3")
+        for expected in range(1000002,1000007):
+            slot,key=identity.create_profile("peer-"+str(expected))
+            with legacy.enter((http,game,{"slot":slot,"profile_key":key}),expected):
+                pass
     future=8_000_000_000_000_000_000
     with closing(sqlite3.connect(state/"game.sqlite")) as old:
         assert old.execute("UPDATE world_boot SET epoch=? WHERE node='a'",(future,)).rowcount==1
+        pids=[r[0] for r in old.execute("SELECT player_id FROM private_slots ORDER BY player_id")]
+        pid,peer,third,fourth,fifth,_=pids
+        old.execute("DELETE FROM realm_native_role_ids")
+        old.executemany("INSERT OR REPLACE INTO realm_public_uids VALUES(?,?)",
+                        zip(pids,[1100001,1050001,1000002,1000003,1000004,1000005]))
+        old.executemany("INSERT INTO private_friend_since VALUES(?,?,?)",
+                        [(pid,peer,123456789),(third,fourth,201),(third,fifth,202)])
+        old.execute("""INSERT INTO private_wish_orders(giver,recipient,shop,grid,pool,created,item,units,extra,extra_units,
+                    replacement,price,unique_goods,closing,sent,count_at_send,mail)
+                    VALUES(?,?,7,8,9,10,11,1,0,0,0,0,0,'',10,1,99)""",(peer,pid))
+        # Source personal-save imports write only the lifetime total. The next
+        # collection writes a normal operating day and daily counters.
+        old.executemany("INSERT OR REPLACE INTO field_gather_counts VALUES(?,?,?,?,?,?,?,?)",
+                        [(pid,0,1,1,71,"",0,0),(pid,0,2,1,32,"2024-01-02",3,1)])
         old.commit()
     backup=root/"cold.zip"
     migrate.backup(state,backup)
@@ -161,7 +182,21 @@ def cold_generation(args,legacy,root):
             assert (p.returncode==0)==expect,p.stderr.decode(errors="replace")[-500:]
         epoch="SELECT epoch FROM of_native_world_boot WHERE node='a'"
         apply(first)  # Earlier migration tools and archives did not supply this field.
+        assert query("SELECT concat_ws(',',place,total,day,used,lucky) FROM of_native_gather_counts WHERE uid=1100001 ORDER BY place")==["1,71,0,0,0","2,32,19724,3,1"]
+        edge="SELECT concat_ws(',',a,b,since) FROM of_native_friend_since ORDER BY a,b"
+        gift="SELECT concat_ws(',',giver,recipient,mail) FROM of_native_wish_orders"
+        repaired=["1000002,1000003,201","1000002,1000004,202"]
+        assert query(edge)==repaired+["1050001,1100001,123456789"]
+        assert query(gift)==["1050001,1100001,99"]
+        # A receipt from an earlier binary may still refer to the SQLite ID
+        # of a different existing player. Preserve fulfilled mail and a live
+        # friendship removal on replay.
+        query("UPDATE of_native_imports SET wish_refs_mapped=false")
+        query("DELETE FROM of_native_friend_since")
+        query("INSERT INTO of_native_friend_since VALUES(1000002,1000004,201),(1000002,1000005,202)")
+        query("UPDATE of_native_wish_orders SET giver=1000002,mail=54321")
         apply(header)
+        assert query(edge)==repaired and query(gift)==["1050001,1100001,54321"]
         assert query(epoch)==[str(future)]
         with native_process(args.binary,args.legacy/"resources",
                             dict(env,OF_FEDERATION_CONFIG=str(config)),http,game):
@@ -170,7 +205,7 @@ def cold_generation(args,legacy,root):
         assert query(epoch)==[str(future+1)]
         apply(dict(header,world_boot=[["a",future+99]],public_mod_catalog={}),expect=False)
         assert query(epoch)==[str(future+1)]
-    print("PASS legacy cold backup, missing-header receipt repair, monotonic world boot across clock rollback, atomic replay",flush=True)
+    print("PASS legacy cold backup, double-remapped friendship age and wish giver, lifetime-only and dated gather counters, missing-header receipt repair, monotonic world boot across clock rollback, atomic replay",flush=True)
 
 
 def exercise(args, legacy, root, modes):

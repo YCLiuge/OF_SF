@@ -13,6 +13,12 @@
 | 全区旧档、事务恢复、拆分 UID、公用资源和运营回执 | [冷备与恢复](rust_backup.py) |
 | 万人设置写入、20 人房移动、同时领取背包奖励 | [真实 TLS 负载及逐角色核账](rust_native_load.py) |
 | 解压发行 ZIP 后独立开服、验证线程数、重连 | [便携发行包](portable_native.py) |
+| 自定义版本、未知 Mod 帧、缺省版本与重连 | [开放客户端用例](rust_open_clients.py)，由 TLS 测试调用 |
+| 不同线路的同一区服、旧启动器建角与目录热发布 | [启动器合约对照](rust_launcher_contracts.py) |
+| 双节点混用旧服和 Rust、节点异常退出与玩家重新出现 | [跨服场景](rust_scene_federation.py) |
+| 旧服首次进入、重新取票和显式恢复的落点 | [原版运维工具对照](legacy_operations.py) |
+| 历史钓获、修复前装备、封存标记与回滚 | [钓鱼差分](rust_fishing_recovery.py) |
+| 恢复时失去数据库连接、写入尚未结束时控制连接断开 | [离线归档](rust_offline_lease.py) 和 [区服接管](rust_realm_ownership.py) |
 
 数据库与证书准备方式见[主服运行说明](../RUST_SERVER.md)。需要检查某个客户端变体时，应保留原客户端的消息 ID、包号、事件顺序及角色初态。同包号重传与新发一次操作可有不同结果。
 

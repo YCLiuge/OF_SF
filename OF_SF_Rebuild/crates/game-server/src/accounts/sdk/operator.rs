@@ -112,12 +112,7 @@ pub(crate) async fn command(
         .connect(&dsn)
         .await?;
     let mut tx = db.begin().await?;
-    ensure!(
-        sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock_shared(6177445104)")
-            .fetch_one(&mut *tx)
-            .await?,
-        "realm startup or offline maintenance in progress"
-    );
+    crate::realm_lease::operator(&mut tx).await?;
     ensure!(
         sqlx::query_scalar::<_, bool>(
             "SELECT to_regclass('public.of_native_pending_import') IS NULL"

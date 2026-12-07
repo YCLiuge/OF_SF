@@ -53,7 +53,7 @@ pub(crate) async fn history(tx: &mut Tx<'_>, uid: i64, v: &Value) -> Result<(), 
     for r in v["friend_since"].as_array().into_iter().flatten() {
         let (other, stamp): (i64, i64) =
             serde_json::from_value(r.clone()).map_err(|_| invalid("invalid friendship start"))?;
-        sqlx::query("INSERT INTO of_native_friend_since VALUES($1,$2,$3)")
+        sqlx::query("INSERT INTO of_native_friend_since VALUES(least($1::bigint,$2::bigint),greatest($1::bigint,$2::bigint),$3)")
             .bind(uid)
             .bind(other)
             .bind(stamp)

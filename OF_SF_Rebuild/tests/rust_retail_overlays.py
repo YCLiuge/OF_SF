@@ -33,6 +33,8 @@ def run(args):
     from realm_resource_versions import ReleaseView,CODE_BUNDLES,PATCH
 
     base=os.environ["OFSF_DATABASE_URL"]
+    executable_sha256=hashlib.sha256(args.binary.read_bytes()).hexdigest()
+    compared=[]
     name="native_view_"+uuid4().hex
     dsn=urlunsplit(urlsplit(base)._replace(path="/"+name))
     dpaths={release:Path(file).resolve() for release,file in (opt.split("=",1) for opt in args.delta)}
@@ -84,6 +86,8 @@ def run(args):
                 valid=CODE_BUNDLES[PATCH][0]
                 with view.open(valid) as original: assert req(http,"GET",route+valid)==(200,original.read())
                 if CODE_BUNDLES[release][0]!=valid:assert req(http,"GET",route+CODE_BUNDLES[release][0])[0]==404
+            compared.append({"release":release,"calendar":version,"http_objects":len(files),
+                             "http_bytes":sum(map(len,files.values())),"manifest_sha256":hashlib.sha256(manifest).hexdigest()})
             return marker,manifest
         admin("CREATE DATABASE "+name)
         try:
@@ -121,6 +125,12 @@ def run(args):
                 mode="stock calendar" if args.stock_calendar_only else "stock and permanent calendars"
                 print(f"PASS {stock.build}/{stock.patch} private_copy={stock.private_copy}: real native discovery, {mode}, old snapshot, byte-exact generated manifests and resource bundles; {len(dpaths)} pinned releases")
         finally:admin("DROP DATABASE "+name+" WITH (FORCE)")
+    assert hashlib.sha256(args.binary.read_bytes()).hexdigest()==executable_sha256, "Candidate changed during test"
+    if args.report:
+        args.report.write_text(json.dumps({"passed":True,"executable_sha256":executable_sha256,
+            "reference_build":stock.build,"reference_release":stock.patch,"mode":mode,
+            "delta_sha256":{r:hashlib.sha256(p.read_bytes()).hexdigest() for r,p in dpaths.items()},
+            "http_comparisons":compared},indent=2)+"\n",encoding="utf-8")
 
 
 if __name__=="__main__":
@@ -131,5 +141,6 @@ if __name__=="__main__":
     cli.add_argument("--delta",action="append",default=[])
     cli.add_argument("--provider",type=Path)
     cli.add_argument("--stock-calendar-only",action="store_true",help="Use a reference release predating permanent events; compare all pinned editions against its live calendar")
+    cli.add_argument("--report",type=Path,help="Write candidate and delta hashes plus successful HTTP comparisons")
     cli.set_defaults(package=None,workers=2,manager=True)
     args=cli.parse_args();args.binary=args.binary.resolve();run(args)

@@ -353,7 +353,8 @@ def project(args, folder, sink):
             held_ids=[(label,wire_uid(pid)) for label,pid in manager_projection.rows(db,"private_import_uid_reservations","uid,player_id")]
             held_names=list(manager_projection.rows(auth,"realm_import_name_reservations","name_key,slot"))
             slots = {a[0] for a in accounts}
-            played_slots = {s for s, in db.execute("SELECT slot FROM private_slots")}
+            original_logins = dict(db.execute("SELECT s.slot,coalesce(p.last_login_time,0) FROM private_slots s LEFT JOIN players p USING(player_id)"))
+            played_slots = original_logins.keys()
             unbound = played_slots - slots
             if unbound:
                 raise ValueError(f"{len(unbound)} game roles have no matching identity profile in this backup")
@@ -411,7 +412,8 @@ def project(args, folder, sink):
                 gift_day=(gift[0].decode() if isinstance(gift[0],bytes) else str(gift[0])).partition("/") if gift else None
                 subject=auth.execute("SELECT subject_hash FROM online_bindings WHERE slot=?",(slot,)).fetchone() if exists(auth,"online_bindings") else None
                 send({"uid": main.player_id, "source_local_uid":pid, "sdk_subject":b64(subject[0]) if subject else None, "username": username if not local_only else "~"+slot, "name_key": unicodedata.normalize("NFKC", main.player_name).casefold(),
-                      "source_played":slot in played_slots,"identity_name_key":unicodedata.normalize("NFKC", nickname.strip()).casefold(),
+                      "source_played":slot in played_slots,"source_last_login":original_logins.get(slot,0),
+                      "identity_name_key":unicodedata.normalize("NFKC", nickname.strip()).casefold(),
                       "local_only":local_only,"personal_import":json.loads(personal.readline()),"profile_key_hashes":[b64(x) for x in dict.fromkeys(key_hashes)],
                       "slot": slot, "registered_at": login.register_time, "salt": b64(salt or b""), "verifier": b64(verifier or b""),
                       "position": b64(pose[0]) if pose else "", "rotation": b64(pose[1]) if pose else "",

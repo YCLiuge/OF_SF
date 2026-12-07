@@ -12,7 +12,7 @@ from zipfile import ZipFile
 ROOT=Path(__file__).resolve().parents[1]
 
 
-def run(path,internal=False):
+def run(path,internal=False,legacy=None):
     started=monotonic()
     with TemporaryDirectory(prefix="OF 原生服务端 ") as temp:
         stage=Path(temp).resolve()
@@ -55,7 +55,8 @@ def run(path,internal=False):
         actual={r["id"] for r in routes["game"]}
         if actual!={r["id"] for r in coverage["protocol"]["routes"] if r["rust_scope"]} or sorted(routes["management"])!=coverage["protocol"]["native_management"]:
             raise ValueError("Extracted executable routes differ from the audited routes")
-        subprocess.run([sys.executable,"-B",str(ROOT/"tests"/"rust_native_tls.py"),"--package",str(stage),"--manager","--handoff","--workers","28"],
+        original=["--legacy",str(legacy.resolve(strict=True))] if legacy else []
+        subprocess.run([sys.executable,"-B",str(ROOT/"tests"/"rust_native_tls.py"),"--package",str(stage),"--manager","--handoff","--workers","28",*original],
                        cwd=stage,check=True,timeout=240)
         print(f"PASS extracted native package: {len(sums)} verified members; executable SHA256 {sums['of-game-server.exe']}")
         return {"zip":path.name,"status":coverage["status"],"zip_sha256":sha256(path.read_bytes()).hexdigest(),
@@ -72,8 +73,10 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("zip",type=Path)
     parser.add_argument("--internal-candidate",action="store_true",help="Accept an explicitly marked internal test ZIP")
+    parser.add_argument("--legacy",type=Path,help="Original runtime and client fixtures for the extracted-package test")
     parser.add_argument("--report",type=Path)
     args=parser.parse_args()
-    evidence=run(args.zip.resolve(strict=True),args.internal_candidate)
+    evidence=run(args.zip.resolve(strict=True),args.internal_candidate,args.legacy)
     if args.report:
+        args.report.parent.mkdir(parents=True,exist_ok=True)
         args.report.write_text(json.dumps(evidence,indent=2)+"\n",encoding="utf-8")

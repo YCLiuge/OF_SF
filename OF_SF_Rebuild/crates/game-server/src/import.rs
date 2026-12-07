@@ -7,6 +7,7 @@ use prost::Message;
 use serde_json::Value;
 use sqlx::{Connection, PgConnection, PgPool};
 use std::io::{self,BufRead};
+mod wish_refs;
 
 fn s<'a>(v:&'a Value,k:&str)->Result<&'a str>{v[k].as_str().with_context(||format!("missing snapshot field {k}"))}
 fn n(v:&Value,k:&str)->Result<i64>{v[k].as_i64().with_context(||format!("missing number {k}"))}
@@ -44,23 +45,56 @@ async fn target(lease: &mut PgConnection, source:&str) -> Result<bool> {
     Ok(false)
 }
 
-pub async fn read(pool:&PgPool,lease:&mut PgConnection,resources:&std::path::Path)->Result<()>{
-    let mut input=io::stdin().lock().lines();
-    let mut next=||->Result<Value>{Ok(serde_json::from_str(&input.next().context("incomplete snapshot stream")??)?)};
-    let header=next()?;
+/// A backup can contain hundreds of MiB of private data. Identify a failing
+/// record without printing the role's UID, name, credential or payload.
+pub(crate) struct SnapshotReader<'a> {
+    lines: io::Lines<io::StdinLock<'a>>,
+    number: usize,
+    role: usize,
+    section: &'static str,
+}
+impl SnapshotReader<'_> {
+    pub(crate) fn stdin() -> Self {
+        Self { lines: io::stdin().lock().lines(), number: 0, role: 0, section: "header" }
+    }
+    pub(crate) fn position(&self) -> String {
+        format!("native import record {} ({}; {} player records read)",self.number,self.section,self.role)
+    }
+    fn next(&mut self)->Result<Value>{
+        self.number+=1;
+        self.section="input";
+        let line=self.lines.next().context("incomplete snapshot stream")??;
+        let item:Value=serde_json::from_str(&line)?;
+        self.section=if self.number==1 {"header"} else if item.get("managed_entry").is_some() {"operations"} else if item.get("end").is_some() {"footer"} else {
+            self.role+=1;
+            "player"
+        };
+        Ok(item)
+    }
+}
+
+pub(crate) async fn read(lease:&mut PgConnection,options:sqlx::postgres::PgConnectOptions,connections:u32,resources:&std::path::Path,reader:&mut SnapshotReader<'_>)->Result<()>{
+    let header=reader.next()?;
     ensure!(header["format"]=="ofsf.native.import/1","unknown snapshot format");
     let source=s(&header,"source")?;
     ensure!(source.len()==64 && source.bytes().all(|c|c.is_ascii_hexdigit()),"invalid source fingerprint");
     let replay = target(lease, source).await?;
     // Hold the catalog and its services during row projection. A receipt replay
     // skips startup housekeeping and never re-applies player data.
-    let _runtime = if replay { None } else {
-        Some(crate::runtime::Runtime::open(pool.clone(),resources).await?)
-    };
+    let _runtime=if !replay {
+        let generation=crate::realm_lease::Generation::start(lease,true).await?;
+        let bootstrap=generation.pool(connections,std::time::Duration::from_secs(10))
+            .connect_with(options.application_name("ofsf-import-bootstrap")).await?;
+        let runtime=Box::pin(crate::runtime::Runtime::open(bootstrap.clone(),resources)).await?;
+        bootstrap.close().await;
+        crate::realm_lease::resume_exclusive(lease).await?;
+        Some(runtime)
+    }else{None};
     // Losing the session that owns the realm lease must also roll back its import.
     let mut tx=lease.begin().await?;
     if replay {sqlx::raw_sql(crate::accounts::import::fishing_recovery::SCHEMA).execute(&mut *tx).await?;}
     let done:Option<i64>=sqlx::query_scalar("SELECT roles FROM of_native_imports WHERE source=$1").bind(source).fetch_optional(&mut *tx).await?;
+    let mut wish_refs=wish_refs::Restore::prepare(&mut tx,source).await?;
     let count:i64=sqlx::query_scalar("SELECT count(*) FROM of_native_players").fetch_one(&mut *tx).await?;
     ensure!(done.is_some()||count==0,"import requires an empty native realm");
     let mut total=0i64;
@@ -77,7 +111,7 @@ pub async fn read(pool:&PgPool,lease:&mut PgConnection,resources:&std::path::Pat
     } else { false };
     let mut highest=1_000_000i64;
     let next_uid=loop{
-        let row=next()?;
+        let mut row=reader.next()?;
         if let Some(kind)=row["managed_entry"].as_str(){
             if done.is_none(){crate::management::import::entry(&mut tx,kind,&row["data"]).await?;}
             continue;
@@ -99,8 +133,21 @@ pub async fn read(pool:&PgPool,lease:&mut PgConnection,resources:&std::path::Pat
             break row["next_uid"].as_i64();
         }
         total+=1;
+        if let Some(ref mut refs)=wish_refs {
+            let uid=n(&row,"uid")?;
+            let local=row["source_local_uid"].as_i64().unwrap_or(uid);
+            refs.stage(&mut tx,local,uid,&mut row["economy"]).await?;
+        }
         if done.is_some(){
             crate::accounts::import::fishing_recovery::restore(&mut tx,n(&row,"uid")?,&row["personal_import"]).await?;
+            // Earlier projectors used the registration timestamp as a placeholder.
+            // Restore the original login only while a migrated role has not yet
+            // admitted a Rust session. Replaying a backup must preserve live progress.
+            if let Some(original)=row["source_last_login"].as_i64(){
+                sqlx::query("UPDATE of_native_players SET last_join=$3 WHERE uid=$1 AND slot=$2 AND epoch=0
+                    AND source_local_uid IS NOT NULL AND last_join=registered_at AND last_join<>$3")
+                    .bind(n(&row,"uid")?).bind(s(&row,"slot")?).bind(original).execute(&mut *tx).await?;
+            }
             if let (true,Some(played),Some(name))=(recover_profile_selection,row["source_played"].as_bool(),row["identity_name_key"].as_str()){
                 sqlx::query("UPDATE of_native_players SET profile_played=coalesce(profile_played,$3),legacy_identity_name_key=coalesce(legacy_identity_name_key,$4) WHERE uid=$1 AND slot=$2 AND (profile_played IS NULL OR legacy_identity_name_key IS NULL)")
                     .bind(n(&row,"uid")?).bind(s(&row,"slot")?).bind(played).bind(name).execute(&mut *tx).await?;
@@ -115,12 +162,16 @@ pub async fn read(pool:&PgPool,lease:&mut PgConnection,resources:&std::path::Pat
         let local_only=row["local_only"].as_bool().unwrap_or(false);
         ensure!(if local_only{salt.is_empty() && verifier.is_empty() && s(&row,"username")?==format!("~{}",s(&row,"slot")?)}else{salt.len()==16 && verifier.len()==32},"invalid account login data");
         highest=highest.max(uid);
+        let registered=n(&row,"registered_at")?;
+        let last_join=row["source_last_login"].as_i64().unwrap_or_else(||{
+            if row["source_played"].as_bool()==Some(false){0}else{registered}
+        });
         sqlx::query("INSERT INTO of_native_players(uid,slot,username,name,name_key,salt,verifier,birthday,registered_at,scene,channel,position,rotation,level,exp,head,sign,main_snapshot,last_join)
-            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$9)")
+            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)")
             .bind(uid).bind(s(&row,"slot")?).bind(s(&row,"username")?).bind(&main_data.player_name).bind(s(&row,"name_key")?)
-            .bind(salt).bind(verifier).bind(&main_data.birthday).bind(n(&row,"registered_at")?).bind(main_data.scene_id as i32)
+            .bind(salt).bind(verifier).bind(&main_data.birthday).bind(registered).bind(main_data.scene_id as i32)
             .bind(i64::from(main_data.channel_id)).bind(blob(&row,"position")?).bind(blob(&row,"rotation")?).bind(main_data.level as i32)
-            .bind(i64::from(main_data.exp)).bind(i64::from(main_data.head)).bind(&main_data.sign).bind(&main).execute(&mut *tx).await?;
+            .bind(i64::from(main_data.exp)).bind(i64::from(main_data.head)).bind(&main_data.sign).bind(&main).bind(last_join).execute(&mut *tx).await?;
         sqlx::query("UPDATE of_native_players SET public_label=nullif($2,uid),source_local_uid=$3,profile_played=$4,legacy_identity_name_key=$5 WHERE uid=$1")
             .bind(uid).bind(i64::from(main_data.player_label)).bind(row["source_local_uid"].as_i64())
             .bind(row["source_played"].as_bool()).bind(row["identity_name_key"].as_str()).execute(&mut *tx).await?;
@@ -240,18 +291,22 @@ pub async fn read(pool:&PgPool,lease:&mut PgConnection,resources:&std::path::Pat
             crate::accounts::import::fishing_recovery::restore(&mut tx,uid,&row["personal_import"]).await?;
         }
     };
-    if input.next().is_some(){bail!("unexpected rows after snapshot footer")}
+    if reader.lines.next().is_some(){bail!("unexpected rows after snapshot footer")}
     if let Some(already)=done { ensure!(already==total,"source role count changed"); }
+    if let Some(refs)=wish_refs {refs.finish(&mut tx,replay).await?;}
     crate::gateway_key::restore(&mut tx, &header["gateway_key"]).await?;
     crate::scene::federation::restore_epochs(&mut tx,&header["world_boot"]).await?;
     crate::http::discovery::restore(&mut tx, &header["public_realm_id"]).await?;
     crate::catalog::restore(&mut tx, &header["public_mod_catalog"]).await?;
-    if done.is_some(){tx.commit().await?;println!("Already imported {total} roles");return Ok(())}
+    if done.is_some(){
+        sqlx::query("UPDATE of_native_imports SET wish_refs_mapped=true WHERE source=$1 AND NOT wish_refs_mapped").bind(source).execute(&mut *tx).await?;
+        tx.commit().await?;println!("Already imported {total} roles");return Ok(())
+    }
     let next_uid=next_uid.unwrap_or(highest+1);
     ensure!((1..i64::from(u32::MAX)).contains(&next_uid),"UID range exhausted");
     crate::management::import::finish(&mut tx).await?;
     sqlx::raw_sql(&format!("ALTER TABLE of_native_players ALTER COLUMN uid RESTART WITH {next_uid}")).execute(&mut *tx).await?;
-    sqlx::query("INSERT INTO of_native_imports(source,roles) VALUES($1,$2)").bind(source).bind(total).execute(&mut *tx).await?;
+    sqlx::query("INSERT INTO of_native_imports(source,roles,wish_refs_mapped) VALUES($1,$2,true)").bind(source).bind(total).execute(&mut *tx).await?;
     sqlx::query("DROP TABLE public.of_native_pending_import").execute(&mut *tx).await?;
     tx.commit().await?;
     println!("Imported {total} native roles");Ok(())

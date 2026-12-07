@@ -345,7 +345,7 @@ def exercise(args,dsn,operators,restore_dsn,temp):
 if __name__=="__main__":
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--binary",type=Path,default=ROOT/"target"/"release"/"of-game-server.exe")
-    p.add_argument("--offline",action="store_true",help="Also require pg_dump/pg_restore and verify stopped-state round trips")
+    p.add_argument("--offline",action="store_true",help="Also require pg_dump, pg_restore and psql, and verify stopped-state round trips")
     p.add_argument("--drain",action="store_true",help="Require admitted account and operator writes to commit during graceful shutdown")
     p.add_argument("--gifts",action="store_true",help="Compare launcher gift catalog and exercise authenticated purchases over TLS")
     p.add_argument("--campaigns",action="store_true",help="Check owner-issued mail and redemption codes against native game clients")

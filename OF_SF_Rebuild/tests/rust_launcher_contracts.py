@@ -57,6 +57,16 @@ def main():
         prior = first.read_bytes()
         cli("create-player","--out",first,ok=False)
         assert first.read_bytes()==prior and sql("SELECT count(*) FROM of_native_players")==["1"]
+        # An initializing or orphaned worker still owns a share, but no live
+        # supervisor has announced readiness. Neither operation may write.
+        sql("SELECT pg_advisory_lock_shared(6177445104::bigint)")
+        try:
+            blocked = tmp/"profiles"/"blocked.json"
+            cli("create-player","--out",blocked,ok=False)
+            cli("bind-sdk","--profile",first,data=b"initializing-subject\n",ok=False)
+            assert not blocked.exists() and sql("SELECT count(*) FROM of_native_players")==["1"]
+        finally:
+            sql("SELECT pg_advisory_unlock_shared(6177445104::bigint)")
         game,api = test_ports()
         cmd = [str(binary),"--workers","3","--game",f"127.0.0.1:{game}","--http",f"127.0.0.1:{api}"]
         def request(path, method="GET", body=None, host="localhost"):
@@ -81,7 +91,9 @@ def main():
                     sleep(.05)
             raise RuntimeError("native listener did not become ready")
         stop,region=start()
-        assert sql("SELECT mode FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND classid=(6177445104::bigint >> 32)::oid AND objid=(6177445104::bigint % 4294967296)::oid AND granted")==["ShareLock"]
+        assert sql("""SELECT l.mode FROM pg_locks l JOIN pg_stat_activity a USING(pid)
+                   WHERE a.application_name='ofsf-realm-control' AND l.locktype='advisory' AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                   AND classid=(6177445104::bigint >> 32)::oid AND objid=(6177445104::bigint % 4294967296)::oid AND granted""")==["ShareLock"]
         active_import=subprocess.run([str(binary),"--import-snapshot"],cwd=tmp,env=env,input=b"",capture_output=True,timeout=15)
         assert active_import.returncode and b"owns this realm" in active_import.stderr
         from unittest.mock import patch

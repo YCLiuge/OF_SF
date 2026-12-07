@@ -1,7 +1,7 @@
 use super::{actions, notices, Fault};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{postgres::PgPoolOptions, PgPool, Row};
+use sqlx::{PgPool, Row};
 use std::{io, path::Path, sync::OnceLock, time::Duration};
 use tokio::{
     fs::File,
@@ -19,7 +19,7 @@ static DOWNLOADS: Semaphore = Semaphore::const_new(2);
 static MEDIA_DB: OnceLock<PgPool> = OnceLock::new();
 pub(super) fn media(db: &PgPool) -> &'static PgPool {
     MEDIA_DB.get_or_init(|| {
-        PgPoolOptions::new()
+        db.options().clone()
             .max_connections(2)
             .acquire_timeout(Duration::from_secs(3))
             .connect_lazy_with(

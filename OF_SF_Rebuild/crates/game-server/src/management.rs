@@ -33,7 +33,6 @@ pub use game::gm_command;
 pub(crate) use notices::public_http;
 pub(crate) use notices::public_feed;
 use sha2::{Digest, Sha256};
-use sqlx::postgres::PgPoolOptions;
 use std::{env, sync::Arc, time::Duration};
 use tokio::{
     net::TcpListener,
@@ -101,19 +100,22 @@ pub async fn migrate(db: &sqlx::PgPool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-pub async fn serve(
+pub(crate) struct ManagerListener {
+    listener: TcpListener,
+    service: Arc<protocol::Service>,
+}
+
+pub(crate) async fn prepare(
     rt: Arc<Runtime>,
     admission: Arc<rebuild_gateway::Admission>,
-    mut stop: watch::Receiver<bool>,
     shutdown: Arc<tokio::sync::Notify>,
-) -> Result<()> {
+) -> Result<Option<ManagerListener>> {
     let port: u16 = env::var("OF_ADMIN_PORT")
         .unwrap_or_else(|_| "0".into())
         .parse()
         .context("invalid OF_ADMIN_PORT")?;
     if port == 0 {
-        let _ = stop.wait_for(|v| *v).await;
-        return Ok(());
+        return Ok(None);
     }
     let token = env::var("OF_ADMIN_TOKEN").context("OF_ADMIN_PORT requires OF_ADMIN_TOKEN")?;
     ensure!(
@@ -141,7 +143,7 @@ pub async fn serve(
             ("idle_in_transaction_session_timeout", "8s"),
         ]);
     let pool = || {
-        PgPoolOptions::new()
+        rt.accounts.pool.options().clone()
             .max_connections(2)
             .acquire_timeout(Duration::from_secs(2))
     };
@@ -154,6 +156,14 @@ pub async fn serve(
         port,
         shutdown,
     });
+    Ok(Some(ManagerListener { listener, service }))
+}
+
+pub(crate) async fn serve(manager: Option<ManagerListener>, mut stop: watch::Receiver<bool>) -> Result<()> {
+    let Some(ManagerListener { listener, service }) = manager else {
+        let _ = stop.wait_for(|v| *v).await;
+        return Ok(());
+    };
     let slots = Arc::new(Semaphore::new(16));
     let mut clients = JoinSet::new();
     loop {

@@ -163,11 +163,25 @@ impl Profiles{
         actor.abyss_rank=crate::dungeon::abyss::titles::current(peer.player.uid);
         send(peer,2648,0,pb::AbyssServerRankNotice{status:1,rank:actor.abyss_rank})?;
         let saved=(row.get::<i32,_>("scene") as u32,row.get::<i64,_>("channel") as u32);
-        let pose=scene.pose(peer).map(|(_,_,p,r)|(p,r)).or_else(||(saved==key && !position.is_empty()).then(||(position.into(),rotation.into())));
+        let start_at_spawn=saved!=key || peer.plaza_on_login.load(std::sync::atomic::Ordering::Acquire);
+        let pose=scene.pose(peer).map(|(_,_,p,r)|(p,r)).or_else(||(!start_at_spawn && !position.is_empty()).then(||(position.into(),rotation.into())));
         if previous_location.is_none(){crate::dungeon::field::restore(pool,peer).await.map_err(io::Error::other)?;}
         {let mut scores=peer.field_bests.lock().unwrap();scores.clear();for(sid,raw)in row.get::<Vec<i64>,_>("challenge_scenes").into_iter().zip(row.get::<Vec<Vec<u8>>,_>("challenge_data")){
             let v=pb::ChallengeData::decode(raw.as_slice()).map_err(io::Error::other)?;scores.entry(sid as u32).or_default().insert(v.challenge_id,v);
         }}
+        if previous_location.is_none(){
+            // Stock commits last_login_time and the selected room before flushing
+            // SceneDataNotice. A client may close as soon as it sees that notice.
+            // Preserve a reconnect's saved pose; a fresh plaza entry uses its spawn.
+            let entered=sqlx::query("UPDATE of_native_players SET last_join=greatest(last_join,extract(epoch FROM now())::bigint),
+                profile_played=true,scene=$3,channel=$4,
+                position=CASE WHEN $5 THEN ''::bytea ELSE position END,
+                rotation=CASE WHEN $5 THEN ''::bytea ELSE rotation END,pose_epoch=$2,pose_seq=0
+                WHERE uid=$1 AND epoch=$2")
+                .bind(uid).bind(peer.player.epoch).bind(key.0 as i32).bind(i64::from(key.1)).bind(start_at_spawn)
+                .execute(pool).await.map_err(io::Error::other)?;
+            if entered.rows_affected()!=1{return Err(io::ErrorKind::ConnectionAborted.into())}
+        }
         scene.join_actor_with_device(peer,actor,pose,packet,row.get::<i32,_>("world_chat") as u32,
             (row.get::<Option<i32>,_>("intro_device"),row.get::<Option<Vec<u8>>,_>("intro_overlay"),row.get::<Vec<Vec<u8>>,_>("dungeon_data")))?;
         scene.start_hud(peer,tutorial)?;
@@ -183,8 +197,6 @@ impl Profiles{
             if pending{for (id,no,body) in economy::wishes::login(pool,peer).await.map_err(io::Error::other)?{peer.send(id,no,body.into())?;}}
             scene.finish_login(peer)?;
         }
-        sqlx::query("UPDATE of_native_players SET last_join=extract(epoch FROM now())::bigint,profile_played=true WHERE uid=$1 AND epoch=$2")
-            .bind(uid).bind(peer.player.epoch).execute(pool).await.map_err(io::Error::other)?;
         Ok(())
     }
     pub async fn ping_hud(&self,pool:&PgPool,scene:&Scene,p:&Peer)->io::Result<()>{

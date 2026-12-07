@@ -59,6 +59,8 @@ def files(legacy,build):
     if binary[:2] != b"MZ" or binary[off:off+6] != b"PE\0\0\x64\x86" or struct.unpack_from("<H",binary,off+24)[0] != 0x20b:
         raise ValueError("Expected a Windows x64 of-game-server.exe")
     yield "of-game-server.exe", binary
+    for name in ("Install-NativeRealmMenus.ps1", "NativeRealm.ps1", "Stage-RealmRelease.ps1", "realm.example.json"):
+        yield "windows/" + name, read_under(ROOT, "tools/windows/" + name)
     for guide in ("RUST_SERVER.md", "MODS.md", "OPERATIONS.md", "ARCHITECTURE.md"):
         yield guide, read_under(ROOT, guide)
     yield "LICENSE", read_under(ROOT,"LICENSE")
@@ -81,7 +83,13 @@ def files(legacy,build):
             continue
         data = read_under(legacy,rel)
         if sha256(data).hexdigest() != digest:
-            raise ValueError("Original runtime input changed: "+rel)
+            # The Windows Git checkout and the official realm ZIP use different
+            # line endings for some JSON tables. Publish the catalogued bytes.
+            if rel in catalog:
+                lf = data.replace(b"\r\n", b"\n")
+                data = lf if sha256(lf).hexdigest() == digest else lf.replace(b"\n", b"\r\n")
+            if sha256(data).hexdigest() != digest:
+                raise ValueError("Original runtime input changed: "+rel)
         yield name, data
     if observed!=catalog:
         raise ValueError(f"Original JSON inventory differs from the pinned catalog, missing {sorted(catalog-observed)}, unpinned {sorted(observed-catalog)}")

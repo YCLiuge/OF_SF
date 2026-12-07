@@ -31,15 +31,18 @@ def interrupt_import_owner(command, environment, query, lines):
             deadline = monotonic() + 30
             while monotonic() < deadline:
                 owners = query("""SELECT a.pid FROM pg_stat_activity a JOIN pg_locks l USING (pid)
-                    WHERE a.datname=current_database() AND l.locktype='advisory' AND l.granted
+                    WHERE a.datname=current_database() AND a.application_name='ofsf-realm-control'
+                      AND l.locktype='advisory' AND l.granted AND l.mode='ExclusiveLock'
                       AND l.classid=(6177445104::bigint >> 32)::oid
                       AND l.objid=(6177445104::bigint % 4294967296)::oid AND l.objsubid=1
-                      AND a.state='idle in transaction' AND a.query LIKE '%of_native_%'""")
+                      AND a.state='idle in transaction' AND EXISTS (SELECT FROM pg_locks snapshot
+                        WHERE snapshot.pid=a.pid AND snapshot.locktype='relation' AND snapshot.granted
+                        AND snapshot.relation=to_regclass('public.of_native_players'))""")
                 if owners:
                     break
                 sleep(0.05)
             assert len(owners) == 1, "Archive writer must own the realm lease on its own SQL connection"
-            assert query(f"SELECT pg_terminate_backend({int(owners[0])})") == ["t"]
+            assert query(f"SELECT pg_terminate_backend({int(owners[0])},3000)") == ["t"]
             importer.communicate(input=b"".join(lines[1:]), timeout=30)
             assert importer.returncode != 0, "Disconnected import unexpectedly committed"
         finally:
@@ -143,6 +146,9 @@ def run(args):
                 from time import time
                 db.execute("INSERT OR REPLACE INTO player_kv VALUES(?,'global_buff','471',?)",(local_uid,int(time())+10000))
             if args.identity:
+                # Keep the archived timestamp distinct from registration and
+                # from the temporary projector's later protocol login.
+                db.execute("UPDATE players SET last_login_time=register_time+1 WHERE player_id=?", (local_uid,))
                 db.execute("INSERT INTO realm_public_uids(player_id,uid) VALUES(?,?)",(uid,public_uid))
                 db.execute("INSERT INTO realm_native_role_ids(player_id) VALUES(?)",(uid,))
             if args.battles:
@@ -235,6 +241,9 @@ def run(args):
         # that omitted the gateway key. Replaying the same backup repairs its key.
         query("UPDATE public.of_native_gateway_key SET key=sha256(key),from_backup=false")
         query(f"UPDATE of_native_players SET profile_played=NULL,legacy_identity_name_key=NULL WHERE uid={local_uid}")
+        if args.identity:
+            assert query(f"SELECT last_join-registered_at FROM of_native_players WHERE uid={local_uid}") == ["1"]
+            query(f"UPDATE of_native_players SET last_join=registered_at WHERE uid={local_uid}")
         if args.fishing_history:
             assert query("SELECT floor FROM of_native_fishing_receipts WHERE source_checked AND receipt='historic-fishing'")==["8"]
             assert query("SELECT delta FROM of_native_fishing_rod_repairs WHERE instance=17")==["300"]
@@ -244,6 +253,11 @@ def run(args):
             query("INSERT INTO of_native_fishing_receipts(uid,receipt,floor) SELECT uid,id,1 FROM of_native_personal_receipts WHERE id='historic-fishing'")
         subprocess.run(cmd,env=env,cwd=tmp,check=True,timeout=90)
         assert query(f"SELECT legacy_identity_name_key FROM of_native_players WHERE uid={local_uid} AND profile_played")==["历史身份名"]
+        if args.identity:
+            assert query(f"SELECT last_join-registered_at FROM of_native_players WHERE uid={local_uid}") == ["1"]
+            # An admitted Rust session can legitimately have joined in the
+            # registration second. An archive replay must leave that history alone.
+            query(f"UPDATE of_native_players SET epoch=1,last_join=registered_at WHERE uid={local_uid}")
         assert query(realm_id_query)==[public_realm]
         assert query(gateway_fingerprint_query)==[gateway_fingerprint]
         if args.fishing_history:
@@ -254,6 +268,8 @@ def run(args):
         revision=query("SELECT xmin::text FROM public.of_native_gateway_key")
         subprocess.run(direct,input=b"".join(lines),env=env,stdout=subprocess.DEVNULL,check=True,timeout=90)
         assert query("SELECT xmin::text FROM public.of_native_gateway_key")==revision
+        if args.identity:
+            assert query(f"SELECT last_join-registered_at FROM of_native_players WHERE uid={local_uid}") == ["0"]
         conflicting=dict(json.loads(header),public_realm_id=secrets.token_hex(16))
         conflict=subprocess.run(direct,input=json.dumps(conflicting).encode()+b"\n"+b"".join(lines[1:]),
                                 env=env,capture_output=True,timeout=90)

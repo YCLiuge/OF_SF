@@ -119,10 +119,7 @@ pub(crate) async fn request(
     v: Value,
     socket: Endpoints,
 ) -> Result<(u16, Value)> {
-    let object = v.as_object().ok_or(Failure(400, "invalid_request"))?;
-    if action == "prepare"
-        && (object.len() != 2 || v.get("ticket").is_none() || !v["slot"].is_string())
-    {
+    if !v.is_object() || (action == "prepare" && (v.get("ticket").is_none() || !v["slot"].is_string())) {
         return Err(Failure(400, "invalid_request"));
     }
     let seats = SEATS
@@ -142,9 +139,6 @@ pub(crate) async fn request(
         .and_then(|v| u32::try_from(v).ok())
         .filter(|p| *p != 0)
         .ok_or(Failure(400, "invalid_request"))?;
-    if object.len() != 2 {
-        return Err(Failure(400, "invalid_request"));
-    }
     let owner = tokio::task::spawn_blocking(move || windows::child(socket, pid, &seats.path))
         .await
         .ok()

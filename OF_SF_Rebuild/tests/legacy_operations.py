@@ -4,10 +4,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import socket
+import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.request import Request, urlopen
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,8 +19,51 @@ from archive_retirement import connection
 from archive_roundtrip import serving, test_ports
 
 
+def profile_login(profile, http, game, *, reconnect=False):
+    from test_game_realm import login
+    keys = json.loads(profile.read_bytes())
+    body = json.dumps({key: keys[key] for key in ("slot", "profile_key")}).encode()
+    request = Request(f"http://127.0.0.1:{http}/local/v1/sessions", data=body,
+                      headers={"Content-Type":"application/json"})
+    with urlopen(request, timeout=10) as response:
+        ticket = json.load(response)["ticket"]
+    return login(game, ticket, reconnect=reconnect)
+
+
+def close_abruptly(stream):
+    stream.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
+                      struct.pack("hh" if os.name == "nt" else "ii",1,0))
+    stream.close()
+
+
+def check_saved_room(profile, http, game):
+    from test_game_realm import MsgId, pb, encode, join, next_msg
+    stream, _, _ = profile_login(profile, http, game)
+    with stream:
+        join(stream)
+        switch = pb.ChangeSceneChannelReq(scene_id=1, channel_label=7)
+        stream.sendall(encode(MsgId.ChangeSceneChannelReq, switch.SerializeToString(), 9))
+        assert next_msg(stream, MsgId.ChangeSceneChannelRsp, pb.ChangeSceneChannelRsp).status == pb.StatusCode_OK
+        moved = next_msg(stream, MsgId.SceneDataNotice, pb.SceneDataNotice).data
+        assert (moved.scene_id, moved.channel_id) == (1, 7)
+        close_abruptly(stream)
+    rooms = []
+    for reconnect in (True, False):
+        stream, info, _ = profile_login(profile, http, game, reconnect=reconnect)
+        with stream:
+            _, snapshot = join(stream)
+            room = (snapshot.data.scene_id, snapshot.data.channel_id)
+            assert room == (info.scene_id, info.channel_id)
+            rooms.append(room)
+    assert rooms == [(1, 7), (9999, 1)]
+    return rooms
+
+
 def run(args):
     original = args.legacy.resolve(strict=True)
+    from of_rebuild import load_legacy
+    load_legacy(original)
+    sys.path.insert(0, str(original / "tests"))
     bundled = original / "runtime-win64" / "python.exe"
     python = bundled if sys.platform == "win32" and bundled.exists() else sys.executable
     direct = [str(python), "-B", str(original / "of.py")]
@@ -51,14 +97,55 @@ def run(args):
                    OF_GAME_PORT=str(game), OF_HTTP_PORT=str(http))
         with serving(state_cmd, env, root / ".realm.active"):
             options = ["--url", f"http://127.0.0.1:{http}", "--profile", profile]
+            # A socket lost after PlayerLoginRsp but before requesting its first
+            # snapshot has not yet played the tutorial.
+            stream, location, _ = profile_login(profile,http,game)
+            assert location.scene_id == 100
+            close_abruptly(stream)
             # First login initializes the stock character. Compare an existing
             # player's next session at both entry points.
-            invoke(direct, "check-player", *options)
+            first = invoke(direct, "check-player", *options)
             output = invoke(direct, "check-player", *options)
             wrapped = invoke(wrapper, "check-player", *options)
             assert output == wrapped, (output, wrapped)
             assert b"Login confirmed" in output
             result["check_player"] = output.decode("ascii").strip()
+            result["check_player_first"] = first.decode("ascii").strip()
+            result["saved_rooms"] = check_saved_room(profile,http,game)
+
+        if args.binary:
+            from rust_native_tls import serving as native_serving
+            from test_native_player_gateway import certificates
+            dsn = os.environ["OFSF_DATABASE_URL"]
+            name = "offline_player_" + uuid4().hex
+            native_dsn = urlunsplit(urlsplit(dsn)._replace(path="/" + name))
+            native_profile = root / "native-player.json"
+            ports = test_ports(4)
+            args.binary = args.binary.resolve(strict=True)
+            args.legacy = original
+            with connection(dsn) as admin:
+                admin("CREATE DATABASE " + name)
+                try:
+                    invoke([args.binary], "create-player", "--nickname", "NativeQA", "--out", native_profile,
+                           "--resources", original / "resources", env=dict(os.environ, OFSF_DATABASE_URL=native_dsn))
+                    with native_serving(args, native_dsn, certificates(root), ports, False, "unused"):
+                        cli = ["check-player","--url",f"http://127.0.0.1:{ports[1]}","--profile",native_profile]
+                        stream, location, _ = profile_login(native_profile,ports[1],ports[0])
+                        assert location.scene_id == 100
+                        close_abruptly(stream)
+                        reply = invoke(wrapper,*cli)
+                        assert b"Login confirmed" in reply
+                        result["rust_check_player"] = reply.decode("ascii").strip()
+                        resumed = invoke(wrapper,*cli)
+                        result["rust_check_player_resumed"] = resumed.decode("ascii").strip()
+                        assert reply == first, (reply, first)
+                        assert resumed == output, (resumed, output)
+                        with connection(native_dsn) as inspect:
+                            assert inspect("SELECT count(*) FROM of_native_players WHERE last_join>=registered_at AND profile_played") == ["1"]
+                        result["rust_saved_rooms"] = check_saved_room(native_profile,ports[1],ports[0])
+                        result["executable_sha256"] = hashlib.sha256(args.binary.read_bytes()).hexdigest()
+                finally:
+                    admin("DROP DATABASE " + name)
 
         if args.psql:
             archive = root / "synthetic-backup.zip"
@@ -92,4 +179,6 @@ if __name__ == "__main__":
     parser.add_argument("--release", default="2026-11-25-19-54-41")
     parser.add_argument("--psql", type=Path, help="Enable report comparisons using a disposable PostgreSQL database")
     parser.add_argument("--report", type=Path, help="Write the compared outputs and ZIP digest")
+    parser.add_argument("--binary", type=Path, help="Exercise check-player against an independently started Rust candidate too")
+    parser.set_defaults(manager=False, package=None, workers=2)
     run(parser.parse_args())

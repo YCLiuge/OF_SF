@@ -14,6 +14,7 @@ mod mods;
 mod multiplayer;
 mod network;
 mod profile;
+mod realm_lease;
 #[allow(dead_code, clippy::all)]
 mod proto;
 mod progress;
@@ -29,7 +30,7 @@ mod wire;
 
 use anyhow::{Context, Result};
 use std::{env, sync::Arc, time::Duration};
-use sqlx::postgres::{PgConnectOptions,PgPoolOptions};
+use sqlx::{postgres::PgConnectOptions,Connection,PgConnection};
 use tokio::{net::TcpListener, sync::watch};
 
 fn main() -> Result<()> {
@@ -61,15 +62,18 @@ async fn run(settings:settings::Settings,workers:settings::Workers) -> Result<()
     anyhow::ensure!(api.ip().is_loopback() && game.ip().is_loopback(), "use the TLS gateway for public connections");
     let mut options:PgConnectOptions=env::var("OFSF_DATABASE_URL").context("set OFSF_DATABASE_URL")?.parse()?;
     if !import {options=options.options([("statement_timeout","12s"),("lock_timeout","4s"),("idle_in_transaction_session_timeout","20s")]);}
-    let db = PgPoolOptions::new().max_connections(connections).acquire_timeout(Duration::from_secs(10))
-        .connect_with(options).await?;
-    let mut lease=db.acquire().await?.detach();
-    let acquired:bool=sqlx::query_scalar("SELECT pg_try_advisory_lock(6177445104)").fetch_one(&mut lease).await?;
+    let mut lease=PgConnection::connect_with(&options.clone().application_name("ofsf-realm-control")).await?;
+    let acquired=realm_lease::exclusive(&mut lease).await?;
     anyhow::ensure!(acquired,"another game server owns this realm database");
     if import {
         anyhow::ensure!(public.is_none() && cert.is_none() && key.is_none(), "offline import does not take TLS listener options");
-        return import::read(&db,&mut lease,&resources).await;
+        let mut source=import::SnapshotReader::stdin();
+        return Box::pin(import::read(&mut lease,options,connections,&resources,&mut source))
+            .await.with_context(||source.position());
     }
+    let generation=realm_lease::Generation::start(&mut lease,true).await?;
+    let db=generation.pool(connections,Duration::from_secs(10))
+        .connect_with(options.application_name("ofsf-game")).await?;
     import::ensure_ready(&db).await?;
     let source_key = gateway_key::load(&db).await?;
     let gateway=match (public,cert,key) {
@@ -93,10 +97,9 @@ async fn run(settings:settings::Settings,workers:settings::Workers) -> Result<()
     let http_socket = TcpListener::bind(api).await?;
     let (stop, watch) = watch::channel(false);
     let world_tasks=scene::federation::start(runtime.clone(),watch.clone()).await?;
-    // Keep a shared lease through shutdown. A second server or maintenance job needs the
-    // exclusive lease; a running operator may provision a role using the compatible shared mode.
-    sqlx::query("SELECT pg_advisory_lock_shared(6177445104)").execute(&mut lease).await?;
-    sqlx::query("SELECT pg_advisory_unlock(6177445104)").execute(&mut lease).await?;
+    let admin_stop=Arc::new(tokio::sync::Notify::new());
+    let admin_listener=management::prepare(runtime.clone(),admissions.clone(),admin_stop.clone()).await?;
+    realm_lease::publish_ready(&mut lease).await?;
     let rounds_task=tokio::spawn(multiplayer::service()?.maintain(runtime.clone(),watch.clone()));
     let snapshot_task=tokio::spawn(runtime.clone().maintain(watch.clone()));
     println!("Rust game={} http={} connections={limit} postgres_pool={connections} workers={} worker_source={} logical_cpus={}", game_socket.local_addr()?, http_socket.local_addr()?,workers.worker_threads,workers.source,workers.logical_cpus);
@@ -118,11 +121,10 @@ async fn run(settings:settings::Settings,workers:settings::Workers) -> Result<()
         }
     };
     let game = network::serve_tcp(game_socket, runtime.clone(), game_sessions, admissions.clone(), watch.clone());
-    let admin_stop=Arc::new(tokio::sync::Notify::new());
-    let manager=management::serve(runtime.clone(),admissions,watch.clone(),admin_stop.clone());
+    let manager=management::serve(admin_listener,watch.clone());
     let api = http::serve(http_socket, runtime.clone(), watch, game_socket_port,source_key);
     tokio::pin!(game, api,gateway,manager);
-    tokio::select! {
+    let lost_owner=tokio::select! {
         r = &mut game => {r?; anyhow::bail!("game listener stopped unexpectedly")}
         r = &mut api => {r?; anyhow::bail!("account listener stopped unexpectedly")}
         r = &mut gateway => {r?; anyhow::bail!("TLS listener stopped unexpectedly")}
@@ -130,11 +132,12 @@ async fn run(settings:settings::Settings,workers:settings::Workers) -> Result<()
         _ = async { loop {
             tokio::time::sleep(Duration::from_secs(2)).await;
             if !matches!(tokio::time::timeout(Duration::from_secs(4),sqlx::query("SELECT 1").execute(&mut lease)).await,Ok(Ok(_))){break}
-        }} => anyhow::bail!("lost PostgreSQL realm ownership"),
-        _ = admin_stop.notified() => {}
-        r = shutdown_signal() => {r?}
-    }
+        }} => true,
+        _ = admin_stop.notified() => false,
+        r = shutdown_signal() => {r?;false}
+    };
     stop.send_replace(true);
+    let lost_owner=lost_owner || !matches!(tokio::time::timeout(Duration::from_secs(4),realm_lease::withdraw_ready(&mut lease)).await,Ok(Ok(())));
     let (g,h,t,m) = tokio::join!(game,api,gateway,manager);
     g?;
     h?;
@@ -143,6 +146,7 @@ async fn run(settings:settings::Settings,workers:settings::Workers) -> Result<()
     rounds_task.await?;
     snapshot_task.await?;
     for task in world_tasks {task.await??;}
+    anyhow::ensure!(!lost_owner,"lost PostgreSQL realm ownership");
     Ok(())
 }
 

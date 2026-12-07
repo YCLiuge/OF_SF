@@ -177,22 +177,14 @@ pub(crate) async fn create(mut args: impl Iterator<Item = OsString>) -> Result<(
         }
     }
     let dsn = env::var("OFSF_DATABASE_URL").context("set OFSF_DATABASE_URL")?;
-    let pool = sqlx::postgres::PgPoolOptions::new()
-        .max_connections(3)
-        .connect(&dsn)
-        .await?;
-    let mut owner = pool.acquire().await?.detach();
+    let options:sqlx::postgres::PgConnectOptions=dsn.parse()?;
+    let mut owner=PgConnection::connect_with(&options.clone().application_name("ofsf-create-control")).await?;
+    let exclusive=crate::realm_lease::exclusive(&mut owner).await?;
     let mut tx = owner.begin().await?;
-    let exclusive: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(6177445104)")
-        .fetch_one(&mut *tx)
-        .await?;
-    if !exclusive {
-        let online: bool =
-            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock_shared(6177445104)")
-                .fetch_one(&mut *tx)
-                .await?;
-        ensure!(online, "realm startup or offline maintenance in progress");
-    }
+    if !exclusive {crate::realm_lease::online(&mut tx).await?;}
+    let generation=crate::realm_lease::Generation::start(&mut tx,exclusive).await?;
+    let pool=generation.pool(3,std::time::Duration::from_secs(10))
+        .connect_with(options.application_name("ofsf-create-bootstrap")).await?;
     crate::import::ensure_ready(&pool).await?;
     let initialized: bool =
         sqlx::query_scalar("SELECT to_regclass('public.of_native_players') IS NOT NULL")

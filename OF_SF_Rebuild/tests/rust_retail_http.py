@@ -114,21 +114,35 @@ def run(args):
                 exe=client/"launcher.exe";shutil.copyfile(client/"python.exe",exe)
                 (client/".of-private-client.json").write_text("{}")
                 (client/"version").write_text("2026-10-21-14-06-13")
-                env.update(OF_ACCOUNT_NATIVE="1",OF_PRIVATE_CLIENT_EXE=str(exe))
+                env.update(OF_ACCOUNT_NATIVE="1",OF_PRIVATE_CLIENT_EXE=str(exe),
+                           OF_QUICKSDK_VERIFY_URL="https://sdkapi-of.inutan.com/webapi/checkUserInfo")
                 with patch.dict(os.environ,env),serving(args,dsn,certs,ports,False,"ignored"):
                     creds={"username":"local-seat-test","password":secrets.token_urlsafe(18)}
                     account=request("register",{**creds,"nickname":"本机接续"},201)
-                    p=request("prepare",{"slot":account["slot"],"ticket":account["ticket"]},200)
+                    metadata={"client_version":"community.991","manifest":"custom-package","mods":["local.unlisted"]}
+                    p=request("prepare",{"slot":account["slot"],"ticket":account["ticket"],**metadata},200)
                     assert p["pending"].startswith("ofh_") and p["expires_in"]==3600
                     assert request("launch",{"slot":p["slot"],"pending":p["pending"]},200)["ticket"].startswith("oft_")
                     account=request("login",creds,200)
                     proc=subprocess.Popen([str(exe),"-B",str(Path(__file__).resolve()),"--child",str(game),"--legacy",str(args.legacy)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
                     try:
-                        assert request("attach",{"pid":proc.pid,"ticket":account["ticket"]},200)=={"ok":True}
+                        assert request("attach",{"pid":proc.pid,"ticket":account["ticket"],**metadata},200)=={"ok":True}
                         out,err=proc.communicate(b"attached\n",timeout=35)
                         assert proc.returncode==0,err.decode(errors="replace")
                     finally:
                         if proc.poll() is None:proc.kill();proc.wait()
+                    from local_identity import LocalIdentity
+                    from player_tls_channels import PlayerTlsChannels
+                    from remote_password import RemotePassword
+                    from rust_native_tls import http_json
+                    from rust_open_clients import verify_open_clients
+                    tls=PlayerTlsChannels(f"https://localhost:{ports[2]}",str(certs/"ca.pem"),account_port=http,game_port=game)
+                    launcher=RemotePassword(LocalIdentity(folder/"public-launcher.sqlite"),tls,http,game)
+                    def public_account(action,data):
+                        with tls.open(http) as channel:
+                            return http_json(channel,"POST","/local/v1/accounts/"+action,data)
+                    verify_open_clients(public_account,launcher,tls,game)
+                    print("PASS custom launcher metadata on local prepare and attach; public TLS tickets with local SDK enabled")
             print("PASS real PC discovery, both mounts, private origin, credential boundaries, local health, unavailable resources and Windows launcher-owned Unity handoff"+(", official mounted range/HEAD" if args.mount else ""))
         finally:admin("DROP DATABASE "+name+" WITH (FORCE)")
 if __name__=="__main__":

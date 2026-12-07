@@ -46,6 +46,7 @@ if __name__ == "__main__":
     parser.add_argument("--check-complete",action="store_true",help="Fail if any registered game message has no Rust business path")
     args=parser.parse_args()
     report=audit(args.legacy,args.binary)
+    args.output.parent.mkdir(parents=True,exist_ok=True)
     args.output.write_text(json.dumps(report,ensure_ascii=False,indent=2)+"\n",encoding="utf8")
     print({k:v for k,v in report.items() if isinstance(v,int)})
     if args.check_complete and (report["without_rust_business_path"] or report["missing_management"] or report["missing_http"]):
