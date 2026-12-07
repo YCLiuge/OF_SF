@@ -11,6 +11,7 @@ mod passengers;
 pub(crate) mod actions;
 pub(crate) mod gomoku;
 mod weather;
+pub(crate) mod federation;
 pub use store::ChatStore;
 pub(crate) use store::pet_name;
 #[cfg(test)]
@@ -52,6 +53,7 @@ struct Member {
 }
 #[derive(Default)]
 struct Room {
+    remote: Option<Arc<federation::RemoteView>>,
     actions:actions::RoomActions,
     passengers:usize,
     boards:HashMap<i64,gomoku::Board>,
@@ -90,6 +92,7 @@ struct ChatChannel {
 }
 
 pub struct Scene {
+    federation_range: std::sync::OnceLock<(u32,u32)>,
     players: Shards<u32, Arc<Connection>>,
     rooms: Shards<Key, RoomRef>,
     world: Shards<u32, Arc<Mutex<ChatChannel>>>,
@@ -258,6 +261,11 @@ fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> Bytes {
         }),
     })
 }
+fn send_snapshot(room:&Room,key:Key,peer:&Peer,cursor:&Cursor)->io::Result<()> {
+    peer.send(1016,0,snapshot(room,key,peer,cursor))?;
+    if let Some(view)=&room.remote {view.enter(peer);}
+    Ok(())
+}
 fn place(
     peer: &Peer,
     mut actor: pb::ScenePlayer,
@@ -287,6 +295,7 @@ fn place(
 impl Scene {
     pub fn new() -> Self {
         Self {
+            federation_range: std::sync::OnceLock::new(),
             players: std::array::from_fn(|_| Mutex::default()),
             rooms: std::array::from_fn(|_| Mutex::default()),
             world: std::array::from_fn(|_| Mutex::default()),
@@ -367,7 +376,7 @@ impl Scene {
         if let Some((packet, body)) = reply {
             peer.send(1202, packet, body)?;
         }
-        peer.send(1016, 0, snapshot(&members, key, peer, cursor))?;
+        send_snapshot(&members, key, peer, cursor)?;
         for member in members.members.values() {
             if member.peer.player.uid != peer.player.uid {
                 offer(
@@ -425,11 +434,7 @@ impl Scene {
         }
         let mut cursor = entry.cursor.lock().unwrap();
         if let Some((current, room)) = &cursor.location {
-            peer.send(
-                1016,
-                0,
-                snapshot(&room.lock().unwrap(), *current, peer, &cursor),
-            )?;
+            send_snapshot(&room.lock().unwrap(), *current, peer, &cursor)?;
         } else {
             self.attach(peer, &mut cursor, key, view, None)?;
         }
@@ -759,7 +764,7 @@ impl Scene {
         if key == oldkey {
             let r = old.lock().unwrap();
             peer.send(1202, packet_id, reply)?;
-            peer.send(1016, 0, snapshot(&r, key, peer, &cursor))?;
+            send_snapshot(&r, key, peer, &cursor)?;
             drop(r);
             return self.near_history(peer, &cursor);
         }

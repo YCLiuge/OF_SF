@@ -1,4 +1,5 @@
 mod retail;
+pub(crate) mod discovery;
 pub(crate) mod routes;
 use crate::{
     accounts::{challenge, Failure, REALM},
@@ -42,7 +43,7 @@ async fn response(stream: &mut TcpStream, code: u16, value: Value) -> io::Result
 async fn serve_one(
     mut stream: TcpStream,
     rt: &Runtime,
-    game_port: u16,
+    discovery: &discovery::Discovery,
     key: &[u8; 32],
     retail: &retail::Retail,
     mut shutdown: watch::Receiver<bool>,
@@ -123,7 +124,7 @@ async fn serve_one(
         if h.contains(['/', '\\','@','#','?',',',' ','\t']){return None}
         let u=url::Url::parse(&format!("http://{h}")).ok()?;
         let host=u.host_str()?;
-        Some(host.eq_ignore_ascii_case("localhost")||retail.advertised_host(host)||host.trim_matches(|c|c=='['||c==']').parse::<std::net::IpAddr>().ok().is_some_and(|ip|ip.is_loopback()))
+        Some(host.eq_ignore_ascii_case("localhost")||discovery.accepts(host)||retail.advertised_host(host)||host.trim_matches(|c|c=='['||c==']').parse::<std::net::IpAddr>().ok().is_some_and(|ip|ip.is_loopback()))
     }).unwrap_or(false);
     if origin||!trusted{return response(input.get_mut(),403,json!({"error":"request rejected"})).await}
     let preview=method=="POST" && path=="/local/v1/accounts/import-preview";
@@ -193,7 +194,7 @@ async fn serve_one(
             return response(&mut stream,415,json!({"error":"expected application/json"})).await
         }
     }
-    let region=||json!({"realm":REALM,"game_host":"127.0.0.1","game_port":game_port,"game_protocol":"overfield-packethead-protobuf","client_version":"1.1.12","account_features":["captcha_lookup_v1","password_change_v1","first_launch_wait_v1","nickname_check_v1"],"save_import_features":["pets","field_progress","public_uid_label","fishing_rods","profile_sign","badge_tree","profile_birthday","achievement_history","map_achievement_history","home_furniture","appearance_selection"]});
+    let region=||discovery.document.clone();
     let (code,result)=match (method,path){
         ("GET","/private/gifts") if credentials=>(403,json!({"error":"public catalog does not take credentials"})),
         ("GET","/private/gifts")=>(200,crate::economy::gift_catalogue().map_err(io::Error::other)?),
@@ -207,7 +208,10 @@ async fn serve_one(
             Err(_)=>(400,json!({"error":"invalid_request"})),
         },
         ("GET","/of-contracts/v1/realm"|"/of-contracts/v1/content") if credentials=>(403,json!({"error":"public catalog does not take credentials"})),
-        ("GET","/of-contracts/v1/realm"|"/of-contracts/v1/content")=>rt.catalog.page(path).await,
+        ("GET","/of-contracts/v1/realm"|"/of-contracts/v1/content")=>match rt.catalog.page(path.ends_with("/realm")).await {
+            Ok(bytes)=>return public_payload(&mut stream,method,"application/json; charset=utf-8",&bytes).await,
+            Err(_)=>(503,json!({"error":"content_catalog_unavailable"})),
+        },
         ("POST",path) if routes::known_account(path)=>{
             let source=if let Some(header)=signed{
                 let Some(id)=challenge::source(header,key,path,&body) else{return response(&mut stream,403,json!({"error":"invalid_gateway"})).await};
@@ -239,6 +243,7 @@ pub async fn serve(
     key: [u8; 32],
 ) -> io::Result<()> {
     let permits = Arc::new(Semaphore::new(256));
+    let discovery=Arc::new(discovery::Discovery::open(&rt.accounts.pool,port).await.map_err(io::Error::other)?);
     let retail=Arc::new(retail::Retail::new(listener.local_addr()?.port(),port).await.map_err(io::Error::other)?);
     let mut clients = JoinSet::new();
     loop {
@@ -248,9 +253,9 @@ pub async fn serve(
             next=listener.accept()=>{
                 let (stream,_)=next?;
                 let Ok(ticket)=permits.clone().try_acquire_owned() else{continue};
-                let rt=rt.clone();let retail=retail.clone();
+                let rt=rt.clone();let retail=retail.clone();let discovery=discovery.clone();
                 let shutdown=close.clone();
-                clients.spawn(async move{let _ticket=ticket; let _=serve_one(stream,&rt,port,&key,&retail,shutdown).await;});
+                clients.spawn(async move{let _ticket=ticket; let _=serve_one(stream,&rt,&discovery,&key,&retail,shutdown).await;});
             }
         }
     }

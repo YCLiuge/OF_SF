@@ -45,7 +45,7 @@ fn rows<'a>(v: &'a Value, section: &str) -> Result<&'a Vec<Value>> {
         .as_array()
         .with_context(|| format!("missing {section} table"))
 }
-pub(super) fn load(root: &Path) -> Result<()> {
+pub(crate) fn load(root: &Path) -> Result<()> {
     if RULES.get().is_some() {
         return Ok(());
     }

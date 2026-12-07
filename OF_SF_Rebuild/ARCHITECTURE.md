@@ -1,5 +1,9 @@
 # Rust 主服的并发设计
 
+启动与停服维护在独立 PostgreSQL 连接上申请区服独占租约。完成监听器和游戏状态初始化后，主服在同一连接上先取得共享租约，再释放独占租约。在线创建角色与 SDK 绑定可以并行申请共享租约。第二个主服、冷备导入和归档恢复仍需先取得独占租约。冷备写事务始终使用持有独占租约的连接，数据库连接中断会回滚本次导入。
+
+跨服问题可从 [WORLD/1 传输](crates/world/src/lib.rs) 跟到[场景所有者和投影](crates/game-server/src/scene/federation.rs)。单区服默认关闭跨节点通信。账号和资产留在本区事务内，远端共享公开场景成员与动作。启动器认错区服时先查[入口公告与持久化身份](crates/game-server/src/http/discovery.rs)。Mod 资源摘要异常时先查[目录解析与原子发布](crates/game-server/src/catalog.rs)。冷备来源与补录顺序集中在[导入事务](crates/game-server/src/import.rs)。
+
 一个区服由持有 PostgreSQL 区服租约的 Rust 进程负责。玩家入口在同一进程中终止 TLS，然后把游戏流交给公共协议处理器。Tokio 调度连接读写和业务任务。工作线程数量、游戏连接数和数据库连接数分别配置。配置入口见 [settings.rs](crates/game-server/src/settings.rs)。
 
 | 执行范围 | 共享状态与等待范围 | 可观察行为 |

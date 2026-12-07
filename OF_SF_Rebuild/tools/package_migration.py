@@ -10,7 +10,8 @@ from package_server import PORTABLE, ROOT, pack, read_under
 
 def contents(legacy, _build):
     scripts = [ROOT / "tools/import_native_backup.py", ROOT / "tools/import_operator_accounts.py", ROOT / "tools/prepare_retail_overlays.py",
-               ROOT / "tools/retail_recipe.py", *sorted((ROOT / "tools").glob("*_projection.py")),
+               ROOT / "tools/retail_recipe.py", ROOT / "tools/legacy_operations.py",
+               *sorted((ROOT / "tools").glob("*_projection.py")),
                *sorted((ROOT / "tools").glob("personal_*_journal.py"))]
     for script in scripts:
         yield script.name, read_under(ROOT, script.relative_to(ROOT))

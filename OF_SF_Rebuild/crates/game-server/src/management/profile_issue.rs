@@ -113,6 +113,121 @@ fn private_file(path: &Path) -> Result<fs::File> {
     }
 }
 
+// Publish before committing so a committed profile always has a durable copy of its secret.
+fn publish(target: &Path, document: &serde_json::Value) -> Result<()> {
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let file_name = target
+        .file_name()
+        .context("expected a new profile filename")?;
+    fs::create_dir_all(parent)?;
+    let parent = parent.canonicalize()?;
+    let temporary = parent.join(format!(".of-issue-{:032x}.tmp", rand::random::<u128>()));
+    let mut handle = private_file(&temporary)?;
+    let staged = StagedFile(temporary);
+    serde_json::to_writer(&mut handle, document)?;
+    handle.write_all(b"\n")?;
+    handle.sync_all()?;
+    drop(handle);
+    fs::hard_link(&staged.0, parent.join(file_name)).context("could not publish credential; choose an unused filename on a filesystem supporting hard links")?;
+    #[cfg(unix)]
+    fs::File::open(&parent)?.sync_all()?;
+    Ok(())
+}
+
+pub(crate) async fn create(mut args: impl Iterator<Item = OsString>) -> Result<()> {
+    const USAGE: &str =
+        "create-player [--nickname NAME | --ask-name] [--out NEW_FILE] [--resources DIR]";
+    let mut nickname = None;
+    let mut ask = false;
+    let mut output = None;
+    let mut resources = env::var_os("OFSF_RESOURCES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| "resources".into());
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--help") => {
+                println!("{USAGE}");
+                return Ok(());
+            }
+            Some("--ask-name") if nickname.is_none() => ask = true,
+            Some("--nickname") if !ask && nickname.is_none() => {
+                nickname = Some(
+                    args.next()
+                        .and_then(|v| v.into_string().ok())
+                        .context(USAGE)?,
+                )
+            }
+            Some("--out") if output.is_none() => {
+                output = Some(PathBuf::from(args.next().context(USAGE)?))
+            }
+            Some("--resources") => resources = PathBuf::from(args.next().context(USAGE)?),
+            _ => bail!(USAGE),
+        }
+    }
+    if ask {
+        print!("Nickname (Enter for automatic): ");
+        std::io::stdout().flush()?;
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line)?;
+        if !line.trim().is_empty() {
+            nickname = Some(line.trim().into())
+        }
+    }
+    let dsn = env::var("OFSF_DATABASE_URL").context("set OFSF_DATABASE_URL")?;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(3)
+        .connect(&dsn)
+        .await?;
+    let mut owner = pool.acquire().await?.detach();
+    let mut tx = owner.begin().await?;
+    let exclusive: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(6177445104)")
+        .fetch_one(&mut *tx)
+        .await?;
+    if !exclusive {
+        let online: bool =
+            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock_shared(6177445104)")
+                .fetch_one(&mut *tx)
+                .await?;
+        ensure!(online, "realm startup or offline maintenance in progress");
+    }
+    crate::import::ensure_ready(&pool).await?;
+    let initialized: bool =
+        sqlx::query_scalar("SELECT to_regclass('public.of_native_players') IS NOT NULL")
+            .fetch_one(&mut *tx)
+            .await?;
+    if initialized {
+        crate::scene::actions::load_role_catalog(&resources)?;
+        crate::management::rules::startup(&pool).await?;
+        let starter =
+            serde_json::from_slice(include_bytes!("../../content/starter-inventory.json"))?;
+        crate::economy::prepare_starter(&pool, &starter).await?;
+    } else {
+        ensure!(exclusive, "cannot initialize an active realm");
+        crate::runtime::Runtime::open(pool.clone(), &resources).await?;
+    }
+    let doc = accounts::create_profile(&mut tx, nickname.as_deref())
+        .await
+        .map_err(|e| anyhow::anyhow!(e.1))?;
+    let target = output.unwrap_or_else(|| {
+        Path::new("profiles").join(format!(
+            "{}.json",
+            doc["slot"].as_str().expect("generated slot")
+        ))
+    });
+    publish(&target, &doc)?;
+    tx.commit()
+        .await
+        .context("credential was written; verify its login before reissuing")?;
+    println!(
+        "Private player created. Credentials file: {}",
+        target.display()
+    );
+    Ok(())
+}
+
 pub(super) async fn command(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     let (mut slot, mut nickname, mut output) = (None, None, None);
     while let Some(flag) = args.next() {
@@ -135,11 +250,6 @@ pub(super) async fn command(mut args: impl Iterator<Item = OsString>) -> Result<
         }
     }
     let target = output.context(USAGE)?;
-    let parent = target
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let file_name = target.file_name().context(USAGE)?;
     let dsn = env::var("OFSF_DATABASE_URL").context("set OFSF_DATABASE_URL")?;
     let mut db = PgConnection::connect(&dsn).await?;
     let mut tx = db.begin().await?;
@@ -168,22 +278,10 @@ pub(super) async fn command(mut args: impl Iterator<Item = OsString>) -> Result<
         .bind(uid).bind(primary).bind(digest).execute(&mut *tx).await?;
     sqlx::query("INSERT INTO of_native_management_audit(actor,operation,uid,outcome,detail) VALUES('db:'||session_user,'issue-profile',$1,'complete','')")
         .bind(uid).execute(&mut *tx).await?;
-    fs::create_dir_all(parent)?;
-    let parent = parent.canonicalize()?;
-    let target = parent.join(file_name);
-    let temporary = parent.join(format!(".of-issue-{:032x}.tmp", rand::random::<u128>()));
-    let mut handle = private_file(&temporary)?;
-    let staged = StagedFile(temporary);
-    serde_json::to_writer(
-        &mut handle,
+    publish(
+        &target,
         &json!({"realm":accounts::REALM,"slot":slot,"profile_key":key,"nickname":display}),
     )?;
-    handle.write_all(b"\n")?;
-    handle.sync_all()?;
-    drop(handle);
-    fs::hard_link(&staged.0, &target).context("could not publish credential; choose an unused filename on a filesystem supporting hard links")?;
-    #[cfg(unix)]
-    fs::File::open(&parent)?.sync_all()?;
     // If the commit acknowledgement is lost, retain the already-published private file.
     // This ordering cannot leave an active credential with a missing output file.
     tx.commit()

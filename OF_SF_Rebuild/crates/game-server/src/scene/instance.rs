@@ -92,7 +92,7 @@ impl Scene {
         if let Some(v) = c.instance.take() {
             self.attach(p, &mut c, key, v.home, None)?
         } else if let Some((_, room)) = &c.location {
-            p.send(1016, 0, snapshot(&room.lock().unwrap(), key, p, &c))?;
+            send_snapshot(&room.lock().unwrap(),key,p,&c)?;
         }
         Ok(())
     }

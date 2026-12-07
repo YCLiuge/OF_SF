@@ -164,6 +164,18 @@ pub(super) fn validate(
         }
         outfits.insert(id, json!([id, clean.into_iter().collect::<Vec<_>>()]));
     }
+    counts["背包物品"] = json!(stacks.len());
+    counts["服饰"] = json!(outfits.len());
+    plan["stacks"] = json!(stacks.into_values().collect::<Vec<_>>());
+    plan["outfits"] = json!(outfits.into_values().collect::<Vec<_>>());
+    let (actors, refs) = equipment(c, data, plan, counts, true)?;
+    selections::validate(c, data, plan, counts, &actors, &refs)?;
+    Ok(())
+}
+
+pub(super) fn equipment(
+    c: &Catalog, data: &Value, plan: &mut Value, counts: &mut Value, deduct_realm_grants: bool,
+) -> Result<(Set<u32>, Map<u32, u32>)> {
     let raw_rods = optional(data, "fishing_rods", 2300)?
         .iter()
         .map(|v| ns(v, 3))
@@ -212,7 +224,7 @@ pub(super) fn validate(
                     && (r[2] < u(cfg, "durability")
                         || (r[0] != 0 && data.get("appearance").is_none()))
             });
-            if kind == 1 && tool(cfg) && level == 1 && rank <= 1 && !needs_wear {
+            if deduct_realm_grants && kind == 1 && tool(cfg) && level == 1 && rank <= 1 && !needs_wear {
                 continue;
             }
             json!([kind, key, level, rank])
@@ -266,13 +278,8 @@ pub(super) fn validate(
         counts["探索员鱼竿"] = json!(rods.len());
         counts["鱼竿耐久"] = json!(wear.len());
     }
-    counts["背包物品"] = json!(stacks.len());
-    counts["服饰"] = json!(outfits.len());
     counts["装备"] = json!(gear.len());
-    plan["stacks"] = json!(stacks.into_values().collect::<Vec<_>>());
-    plan["outfits"] = json!(outfits.into_values().collect::<Vec<_>>());
     plan["gear"] = json!(gear);
     plan["fishing_rods"] = json!(rod_list);
-    selections::validate(c, data, plan, counts, &actors, &refs)?;
-    Ok(())
+    Ok((actors, refs))
 }

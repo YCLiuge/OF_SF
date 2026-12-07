@@ -5,9 +5,13 @@ use std::{env, net::SocketAddr, num::NonZeroUsize, path::PathBuf};
 pub const HELP: &str = "of-game-server [--game ADDRESS] [--http ADDRESS] [--resources DIR] [--workers N|auto] [--connections N] [--pg-connections N]
 Public TLS: --tls-listen ADDRESS --cert CERT.pem --key KEY.pem
 PostgreSQL connection string: OFSF_DATABASE_URL
+Optional scene federation: OF_FEDERATION_CONFIG, federation-check --config FILE [--peers].
 Worker preference: --workers, OFSF_WORKER_THREADS, TOKIO_WORKER_THREADS, automatic sizing.
-Offline SDK binding: --bind-sdk PROFILE.json or --unbind-sdk PROFILE.json (UID on standard input).
+Player provisioning: create-player [--nickname NAME] [--out NEW_FILE] [--resources DIR].
+SDK bindings: bind-sdk | unbind-sdk --profile FILE (UID on standard input).
+Public Mod catalog: content validate|publish SOURCE (OFSF_CONTENT_CATALOG selects the output).
 Offline profile issuance: issue-profile | export-player [--slot SLOT | --nickname NAME] --out NEW_FILE.
+Offline fishing maintenance: recover-fishing-level --uid UID [--apply], fishing-rod-proof --source BACKUP --out PROOF, recover-fishing-rods --proof PROOF --before REALM.zip [--apply].
 Use --runtime-info to inspect resolved settings without connecting to a database.";
 
 #[derive(Debug)]

@@ -3,7 +3,7 @@ use icu_properties::{
     props::{GeneralCategory, GeneralCategoryGroup as Group},
     CodePointMapData,
 };
-fn visible(input: &str) -> bool {
+pub(crate) fn visible(input: &str) -> bool {
     let category = CodePointMapData::<GeneralCategory>::new();
     let mut visible = false;
     for c in input.chars() {

@@ -74,8 +74,11 @@ pub(crate) async fn command(
     remove: bool,
 ) -> anyhow::Result<()> {
     let files: Vec<_> = args.collect();
-    ensure!(files.len() == 1, "provide exactly one private profile file");
-    let p = PathBuf::from(&files[0]);
+    let p = match files.as_slice() {
+        [file] => PathBuf::from(file),
+        [flag, file] if flag == "--profile" => PathBuf::from(file),
+        _ => anyhow::bail!("provide one private profile file using --profile FILE"),
+    };
     let mut f = std::fs::File::open(p)?;
     let mut data = Vec::new();
     (&mut f).take(16385).read_to_end(&mut data)?;
@@ -110,12 +113,19 @@ pub(crate) async fn command(
         .await?;
     let mut tx = db.begin().await?;
     ensure!(
-        sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock(6177445104)")
+        sqlx::query_scalar::<_, bool>("SELECT pg_try_advisory_xact_lock_shared(6177445104)")
             .fetch_one(&mut *tx)
             .await?,
-        "stop the realm before changing an issuer binding"
+        "realm startup or offline maintenance in progress"
     );
-    sqlx::raw_sql(DDL).execute(&mut *tx).await?;
+    ensure!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT to_regclass('public.of_native_pending_import') IS NULL"
+        )
+        .fetch_one(&mut *tx)
+        .await?,
+        "unfinished offline import"
+    );
     let value = salt(&mut tx).await?;
     let hash = subject(&value, &sdk).context("invalid SDK user ID")?;
     // The first hash is the original private profile. Additional issued game keys can log
@@ -138,16 +148,21 @@ pub(crate) async fn command(
             "selected binding does not exist"
         );
     } else {
-        let collisions:i64=sqlx::query_scalar("SELECT count(*) FROM of_native_sdk_bindings WHERE (subject=$1 OR uid=$2) AND NOT(subject=$1 AND uid=$2)").bind(&hash).bind(id).fetch_one(&mut *tx).await?;
-        ensure!(
-            collisions == 0,
-            "SDK or private profile already has a different binding"
-        );
         sqlx::query("INSERT INTO of_native_sdk_bindings VALUES($1,$2) ON CONFLICT DO NOTHING")
-            .bind(hash)
+            .bind(&hash)
             .bind(id)
             .execute(&mut *tx)
             .await?;
+        ensure!(
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT FROM of_native_sdk_bindings WHERE subject=$1 AND uid=$2)"
+            )
+            .bind(hash)
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?,
+            "SDK or private profile already has a different binding"
+        );
     }
     tx.commit().await?;
     println!("Private realm binding updated.");

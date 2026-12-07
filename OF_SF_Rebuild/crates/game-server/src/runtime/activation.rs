@@ -4,10 +4,11 @@ use std::{io, time::Duration};
 type Update = Result<PgQueryResult, sqlx::Error>;
 
 async fn apply(pool: &PgPool, uid: i64, epoch: i64) -> Update {
-    sqlx::query("UPDATE of_native_players SET epoch=$2, economic_session=reserved_economic_session,
-                continued_login=reserved_continued WHERE uid=$1 AND reservation_epoch=$2 AND epoch<$2
+    sqlx::query("WITH policy AS MATERIALIZED (SELECT set_config('ofsf.fishing_min_level',$3,true))
+                UPDATE of_native_players SET epoch=$2, economic_session=reserved_economic_session,
+                continued_login=reserved_continued FROM policy WHERE uid=$1 AND reservation_epoch=$2 AND epoch<$2
                 AND of_native_admission(uid) IS NULL")
-        .bind(uid).bind(epoch).execute(pool).await
+        .bind(uid).bind(epoch).bind(crate::management::rules::active().fishing_min_level.to_string()).execute(pool).await
 }
 
 pub(super) async fn activate(pool: &PgPool, uid: i64, epoch: i64) -> io::Result<bool> {

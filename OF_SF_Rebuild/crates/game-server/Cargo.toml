@@ -6,8 +6,10 @@ edition = "2021"
 [dependencies]
 anyhow = "1"
 rebuild-gateway = { path = "../gateway", default-features = false }
+rebuild-world = { path = "../world" }
 base64 = "0.22"
 prost = "0.13"
+rusqlite = { version = "0.32", features = ["bundled"] }
 png = "0.17"
 jpeg-decoder = { version = "0.3.2", default-features = false }
 hmac = "0.12"

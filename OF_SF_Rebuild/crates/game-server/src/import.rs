@@ -59,6 +59,7 @@ pub async fn read(pool:&PgPool,lease:&mut PgConnection,resources:&std::path::Pat
     };
     // Losing the session that owns the realm lease must also roll back its import.
     let mut tx=lease.begin().await?;
+    if replay {sqlx::raw_sql(crate::accounts::import::fishing_recovery::SCHEMA).execute(&mut *tx).await?;}
     let done:Option<i64>=sqlx::query_scalar("SELECT roles FROM of_native_imports WHERE source=$1").bind(source).fetch_optional(&mut *tx).await?;
     let count:i64=sqlx::query_scalar("SELECT count(*) FROM of_native_players").fetch_one(&mut *tx).await?;
     ensure!(done.is_some()||count==0,"import requires an empty native realm");
@@ -99,6 +100,7 @@ pub async fn read(pool:&PgPool,lease:&mut PgConnection,resources:&std::path::Pat
         }
         total+=1;
         if done.is_some(){
+            crate::accounts::import::fishing_recovery::restore(&mut tx,n(&row,"uid")?,&row["personal_import"]).await?;
             if let (true,Some(played),Some(name))=(recover_profile_selection,row["source_played"].as_bool(),row["identity_name_key"].as_str()){
                 sqlx::query("UPDATE of_native_players SET profile_played=coalesce(profile_played,$3),legacy_identity_name_key=coalesce(legacy_identity_name_key,$4) WHERE uid=$1 AND slot=$2 AND (profile_played IS NULL OR legacy_identity_name_key IS NULL)")
                     .bind(n(&row,"uid")?).bind(s(&row,"slot")?).bind(played).bind(name).execute(&mut *tx).await?;
@@ -233,11 +235,17 @@ pub async fn read(pool:&PgPool,lease:&mut PgConnection,resources:&std::path::Pat
             }
         }
         crate::accounts::sdk::restore_binding(&mut tx,uid,&row["sdk_subject"]).await?;
-        if !row["personal_import"].is_null(){crate::accounts::import::restore_cold(&mut tx,uid,&row["personal_import"]).await?;}
+        if !row["personal_import"].is_null(){
+            crate::accounts::import::restore_cold(&mut tx,uid,&row["personal_import"]).await?;
+            crate::accounts::import::fishing_recovery::restore(&mut tx,uid,&row["personal_import"]).await?;
+        }
     };
     if input.next().is_some(){bail!("unexpected rows after snapshot footer")}
     if let Some(already)=done { ensure!(already==total,"source role count changed"); }
     crate::gateway_key::restore(&mut tx, &header["gateway_key"]).await?;
+    crate::scene::federation::restore_epochs(&mut tx,&header["world_boot"]).await?;
+    crate::http::discovery::restore(&mut tx, &header["public_realm_id"]).await?;
+    crate::catalog::restore(&mut tx, &header["public_mod_catalog"]).await?;
     if done.is_some(){tx.commit().await?;println!("Already imported {total} roles");return Ok(())}
     let next_uid=next_uid.unwrap_or(highest+1);
     ensure!((1..i64::from(u32::MAX)).contains(&next_uid),"UID range exhausted");

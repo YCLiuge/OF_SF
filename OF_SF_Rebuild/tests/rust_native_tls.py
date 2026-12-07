@@ -284,7 +284,7 @@ def exercise(args, state, dsn, query):
                         with connection(dsn) as observer:
                             end=monotonic()+7
                             while observer("""SELECT EXISTS(SELECT FROM pg_stat_activity WHERE datname=current_database()
-                                          AND wait_event='PgSleep' AND query LIKE 'UPDATE of_native_players SET epoch=%')""")!=["t"]:
+                                          AND wait_event='PgSleep' AND query LIKE '%UPDATE of_native_players SET epoch=%')""")!=["t"]:
                                 assert monotonic()<end,"did not see PG activation waiting"
                                 sleep(.025)
                         start=monotonic()
@@ -316,6 +316,8 @@ def exercise(args, state, dsn, query):
         assert account("login", {"password": first})[0] == 401
         assert account("login", {"password": second})[0] == 200
         assert query("SELECT convert_from(value,'UTF8') FROM of_native_archive WHERE key=convert_to('community-setting','UTF8')") == ["after-activation-failure" if args.handoff else "enabled"]
+        from rust_open_clients import verify_open_clients
+        verify_open_clients(account, original, tls, game)
 
     # Restart the same Rust authority in mandatory public-challenge mode.
     with serving(args, dsn, certs, ports, True, admin_token):

@@ -138,6 +138,34 @@ fn goals(c: &Catalog, id: u32) -> HashSet<u32> {
     .flat_map(|r| arr(&r["achieve_condition_i_d"]).map(n).collect::<Vec<_>>())
     .collect()
 }
+pub(super) fn daily_fish_goals(c: &Catalog) -> HashSet<u32> {
+    records(c, "Fishing", "fishing_level")
+        .flat_map(|r| arr(&r["fishing_level_quest"]))
+        .map(|r| n(&r["achieve_condition_i_d"]))
+        .collect()
+}
+
+pub(super) fn catch_floor(c: &Catalog, daily: &HashSet<u32>, id: u32, status: u64, cs: &[Vec<u32>]) -> u32 {
+    let ids: HashSet<_> = cs.iter().map(|condition| condition[0]).collect();
+    if !(1..=3).contains(&status) || ids.len() != cs.len() {
+        return 1;
+    }
+    let authored = if id == 0 {
+        ids.len() == 1 && ids.is_subset(daily)
+    } else {
+        ids == goals(c, id)
+    };
+    if !authored {
+        return 1;
+    }
+    cs.iter().filter(|r| r[2] > 0 && (1..=3).contains(&r[1])).filter_map(|r| {
+        let achievement = c.row("Achieve", "achieve", r[0])?;
+        let species = achievement["param"].as_array()?;
+        if n(&achievement["new_achieve_condition"]) != 28 || species.len() != 1 { return None }
+        let fish = c.row("Fishing", "fishing_info", n(&species[0]))?;
+        Some(n(&fish["need_level"]).max(1))
+    }).max().unwrap_or(1)
+}
 fn book(c: &Catalog) -> HashSet<u32> {
     records(c, "AchieveQuest", "achieve_quest_group")
         .flat_map(|r| arr(&r["achieve_quest_group_info"]))
@@ -355,10 +383,7 @@ pub(super) fn validate(c: &Catalog, v: &Value) -> Result<(Value, Value)> {
                 .push(qid)
         }
     }
-    let daily_fish: HashSet<u32> = records(c, "Fishing", "fishing_level")
-        .flat_map(|r| arr(&r["fishing_level_quest"]))
-        .map(|r| n(&r["achieve_condition_i_d"]))
-        .collect();
+    let daily_fish = daily_fish_goals(c);
     let mut fishing_floor = 1;
     let mut quests = vec![];
     let mut extra = BTreeMap::<u32, Option<(&str, Value)>>::new();
@@ -374,24 +399,7 @@ pub(super) fn validate(c: &Catalog, v: &Value) -> Result<(Value, Value)> {
             .map(|v| nums(v, 3))
             .collect::<Result<Vec<_>>>()?;
         let ids = cs.iter().map(|r| r[0]).collect::<BTreeSet<_>>();
-        if (1..=3).contains(&status)
-            && ids.len() == cs.len()
-            && ((id == 0 && ids.len() == 1 && ids.iter().all(|i| daily_fish.contains(i)))
-                || (id != 0 && ids == goals(c, id).into_iter().collect()))
-        {
-            for row in &cs {
-                if row[2] > 0 && (1..=3).contains(&row[1]) {
-                    if let Some(rule) = c.row("Achieve", "achieve", row[0]).filter(|r| {
-                        n(&r["new_achieve_condition"]) == 28
-                            && r["param"].as_array().is_some_and(|a| a.len() == 1)
-                    }) {
-                        if let Some(fish) = c.row("Fishing", "fishing_info", n(&rule["param"][0])) {
-                            fishing_floor = fishing_floor.max(n(&fish["need_level"]));
-                        }
-                    }
-                }
-            }
-        }
+        fishing_floor = fishing_floor.max(catch_floor(c, &daily_fish, id, status, &cs));
         if id == 0 {
             if let Some(qids) = inferred.get(&ids).filter(|s| s.len() == 1) {
                 id = qids[0]

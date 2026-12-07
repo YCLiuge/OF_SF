@@ -73,6 +73,11 @@ def run(args):
         state=tmp/"source"
         state.mkdir()
         identity=LocalIdentity(state/"identity.sqlite3")
+        from private_profiles import _public_realm_id
+        public_realm = _public_realm_id(identity)
+        from of_contracts import CONTENT_FILE, CONTENT_PATH, REALM_PATH, encode_catalog
+        original_catalog=json.dumps({"items":[{"title":"旧服指引","kind":"guide","id":"realm.guide","text":"冷迁移后仍可见"}],"contract_version":"0.1.0"},indent=2).encode()
+        (state/CONTENT_FILE).write_bytes(original_catalog)
         gateway_fingerprint=sha256(player_gateway_peer.prepare(identity)).hexdigest()
         service=LocalGameService(identity,state,args.legacy/"resources",port=0)
         service.start()
@@ -164,11 +169,19 @@ def run(args):
             db.execute("INSERT INTO items_s(player_id,instance_id,item_detail_blob) VALUES(?,?,?)",(uid,321123,poster.SerializeToString()))
             db.execute("INSERT OR REPLACE INTO player_kv VALUES(?,'world_level','highest',2)",(uid,))
             db.execute("INSERT OR REPLACE INTO private_wishes VALUES(?,?,?,?,?)",(uid,5,4,3,2))
+            if args.fishing_history:
+                target_slot=db.execute("SELECT slot FROM private_slots WHERE player_id=?",(uid,)).fetchone()[0]
+                db.execute("INSERT INTO private_import_receipt VALUES(?,?,?,'{}','applied',1)",(target_slot,uid,"historic-fishing"))
+                db.execute("INSERT OR REPLACE INTO player_kv VALUES(?,'import_fishing','floor_v1','8')",(uid,))
+                db.execute("INSERT INTO player_kv VALUES(?,'import_rod_wear_v1','historic-fishing:17','300')",(uid,))
             db.commit()
             item_count=db.execute("SELECT count(*) FROM items").fetchone()[0]+db.execute("SELECT count(*) FROM items_s").fetchone()[0]
         if args.operators:
             import rust_operator_backup
             operators=rust_operator_backup.prepare(args,state,identity,uid,local_uid,public_uid)
+        if args.fishing_history:
+            from realm_rules import configure
+            configure(state,{"fishing_min_level":4})
         # A historical profile may have a different launcher nickname from its game role.
         with identity._write() as auth:
             auth.execute("UPDATE profiles SET nickname=?,name_key=? WHERE slot=?",("历史身份名","历史身份名",slot))
@@ -213,16 +226,39 @@ def run(args):
         subprocess.run(cmd,env=env,cwd=tmp,check=True,timeout=90)
         gateway_fingerprint_query="SELECT encode(sha256(key),'hex') FROM public.of_native_gateway_key WHERE from_backup"
         assert query(gateway_fingerprint_query)==[gateway_fingerprint]
+        realm_id_query="SELECT encode(value,'hex') FROM public.of_native_realm_id WHERE singleton"
+        assert query(realm_id_query)==[public_realm]
+        assert query("SELECT encode(sha256(body),'hex') FROM public.of_native_archived_catalog WHERE singleton")==[sha256(original_catalog).hexdigest()]
+        # Older native imports did not store the launcher's durable realm identity.
+        query("DROP TABLE public.of_native_realm_id")
         # Simulate a database already serving players after an import by a build
         # that omitted the gateway key. Replaying the same backup repairs its key.
         query("UPDATE public.of_native_gateway_key SET key=sha256(key),from_backup=false")
         query(f"UPDATE of_native_players SET profile_played=NULL,legacy_identity_name_key=NULL WHERE uid={local_uid}")
+        if args.fishing_history:
+            assert query("SELECT floor FROM of_native_fishing_receipts WHERE source_checked AND receipt='historic-fishing'")==["8"]
+            assert query("SELECT delta FROM of_native_fishing_rod_repairs WHERE instance=17")==["300"]
+            query("DELETE FROM of_native_fishing_receipts")
+            # A native login between upgrade and replay may have derived a lower
+            # minimum from its partial archive. Restore the authoritative cache.
+            query("INSERT INTO of_native_fishing_receipts(uid,receipt,floor) SELECT uid,id,1 FROM of_native_personal_receipts WHERE id='historic-fishing'")
         subprocess.run(cmd,env=env,cwd=tmp,check=True,timeout=90)
         assert query(f"SELECT legacy_identity_name_key FROM of_native_players WHERE uid={local_uid} AND profile_played")==["历史身份名"]
+        assert query(realm_id_query)==[public_realm]
         assert query(gateway_fingerprint_query)==[gateway_fingerprint]
+        if args.fishing_history:
+            assert query("SELECT floor FROM of_native_fishing_receipts WHERE source_checked AND receipt='historic-fishing'")==["8"]
+            assert query("SELECT delta FROM of_native_fishing_rod_repairs WHERE instance=17")==["300"]
+            query("INSERT INTO of_native_life_base SELECT uid,2,2,732 FROM of_native_fishing_receipts WHERE receipt='historic-fishing' ON CONFLICT(uid,kind) DO UPDATE SET level=2,proficiency=732")
+            query(f"INSERT INTO of_native_life_base VALUES({local_uid},2,1,95) ON CONFLICT(uid,kind) DO UPDATE SET level=1,proficiency=95")
         revision=query("SELECT xmin::text FROM public.of_native_gateway_key")
         subprocess.run(direct,input=b"".join(lines),env=env,stdout=subprocess.DEVNULL,check=True,timeout=90)
         assert query("SELECT xmin::text FROM public.of_native_gateway_key")==revision
+        conflicting=dict(json.loads(header),public_realm_id=secrets.token_hex(16))
+        conflict=subprocess.run(direct,input=json.dumps(conflicting).encode()+b"\n"+b"".join(lines[1:]),
+                                env=env,capture_output=True,timeout=90)
+        assert conflict.returncode and b"another advertised realm identity" in conflict.stderr
+        assert query(realm_id_query)==[public_realm]
         changed_header=dict(json.loads(header),gateway_key=b64encode(secrets.token_bytes(32)).decode())
         conflict=subprocess.run(direct,input=json.dumps(changed_header).encode()+b"\n"+b"".join(lines[1:]),
                                 env=env,capture_output=True,timeout=90)
@@ -273,6 +309,7 @@ def run(args):
                     (s,k,t,b64decode(raw).hex() if raw else raw,c,n) for s,d,k,t,raw,c,n in source["boxes"] if d==dynamic)
             print("PASS migrated OFFULLSAVE collections, challenge protobufs, field activities/boxes, scoped receipts and replay guard")
         http_port,game=test_ports()
+        env["OF_PLAYER_PUBLIC_ENDPOINTS"]="https://Example.TEST,https://[2001:db8::1]:8443/"
         cmd=[str(args.binary),"--resources",str(args.legacy/"resources"),"--game",f"127.0.0.1:{game}","--http",f"127.0.0.1:{http_port}"]
         with subprocess.Popen(cmd,env=env) as native:
             try:
@@ -293,6 +330,21 @@ def run(args):
                         if native.poll() is not None or monotonic()>until: raise
                         sleep(.08)
                 bare_credentials={"slot":slot,"profile_key":legacy_key}
+                with closing(http.client.HTTPConnection("127.0.0.1",http_port,timeout=10)) as h:
+                    h.request("GET","/local/v1/region")
+                    region=json.load(h.getresponse())
+                    assert region["realm_id"]==public_realm
+                    assert region["public_endpoints"]==["https://example.test:443","https://[2001:db8::1]:8443"]
+                for route in (CONTENT_PATH,REALM_PATH):
+                    with closing(http.client.HTTPConnection("127.0.0.1",http_port,timeout=10)) as h:
+                        h.request("GET",route)
+                        response=h.getresponse()
+                        assert response.status==200
+                        body=response.read()
+                        if route==CONTENT_PATH:
+                            assert body==encode_catalog(original_catalog)
+                        else:
+                            assert json.loads(body)["content_manifest"]==sha256(encode_catalog(original_catalog)).hexdigest()
                 blocked_file=tmp/"blocked.json"
                 busy=subprocess.run([str(args.binary),"export-player","--slot",slot,"--out",str(blocked_file)],env=env,capture_output=True,timeout=10)
                 assert busy.returncode and b"stop the realm" in busy.stderr and not blocked_file.exists()
@@ -301,6 +353,9 @@ def run(args):
                 bare,_,same_uid=login(game,legacy_session["ticket"])
                 with closing(bare):
                     restored,view=join(bare)
+                    if args.fishing_history:
+                        info=call(bare,"GetLifeInfo",348,life_type=pb.LIFE_TYPE_Fishing).life_base_info
+                        assert (info.level,info.proficiency_value)==(4,95)
                     if args.battles:
                         rust_battle_backup.native(bare,restored,call,battle_state)
                     if args.economy_history:
@@ -359,6 +414,10 @@ def run(args):
                     snapshot,scene=join(client)
                     assert (snapshot.player_id,snapshot.player_label)==(uid,public_uid)
                     assert next_msg(client, MsgId.PetWarehouseLimitNotice, pb.PetWarehouseLimitNotice).warehouse_limit==123
+                    if args.fishing_history:
+                        info=call(client,"GetLifeInfo",348,life_type=pb.LIFE_TYPE_Fishing).life_base_info
+                        assert (info.level,info.proficiency_value)==(8,732)
+                        print("PASS current cold converter, replay of pre-recovery PostgreSQL metadata, and fishing level/proficiency on normal game login")
                     assert query(f"SELECT actor FROM of_native_downed WHERE uid={actual} AND scope=0")==["101001"]
                     assert call(client,"CharacterRevive",255,character_id=101001).status==1
                     assert query(f"SELECT count(*) FROM of_native_downed WHERE uid={actual} AND scope=0")==["0"]
@@ -452,6 +511,7 @@ if __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--legacy-receipt-stream",action="store_true",help="Exercise an older intermediate snapshot that emitted archaeology receipts twice (use with --permanent)")
     parser.add_argument("--economy-history",action="store_true",help="Restore timed consumables and pre-receipt collection records from the stopped original realm")
+    parser.add_argument("--fishing-history",action="store_true",help="Round-trip sealed fishing floors and repair markers, backfill a previous Rust import, and verify normal game login")
     parser.add_argument("--battles",action="store_true",help="Exercise native Boss Rush, field rewards, action codes and daily job migration")
     parser.add_argument("--binary",type=Path,default=ROOT/"target/release/of-game-server.exe")
     parser.add_argument("--legacy",type=Path,default=ROOT.parent/"OverField-Server")

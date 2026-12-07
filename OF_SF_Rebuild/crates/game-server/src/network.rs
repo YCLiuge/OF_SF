@@ -57,6 +57,8 @@ pub(crate) struct Broadcast {
     body: Bytes,
 }
 impl Broadcast {
+    /// Federated peer snapshots already contain native IDs assigned by the remote home node.
+    pub(crate) fn from_wire_ids(msg_id:u32,body:Bytes)->Self {Self{msg_id,body}}
     pub(crate) fn new(msg_id:u32,body:Bytes)->io::Result<Self>{
         let body=crate::identities::packet(msg_id,body,crate::identities::Direction::Output)?;
         Ok(Self{msg_id,body})
@@ -326,6 +328,10 @@ impl Peer {
 
     pub fn disconnect(&self) {
         self.closed.send_replace(true);
+    }
+
+    pub(crate) fn is_disconnected(&self) -> bool {
+        *self.closed.borrow()
     }
 
     #[cfg(test)]

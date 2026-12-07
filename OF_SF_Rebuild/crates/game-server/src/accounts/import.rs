@@ -9,6 +9,7 @@ mod catalog;
 mod cold;
 mod identity;
 mod progress;
+pub(crate) mod fishing_recovery;
 mod world;
 use catalog::Catalog;
 pub(crate) use cold::restore_cold;
@@ -46,6 +47,7 @@ pub(crate) async fn load(db: &PgPool, root: &Path) -> anyhow::Result<()> {
     sqlx::raw_sql(include_str!("import/schema.sql"))
         .execute(db)
         .await?;
+    sqlx::raw_sql(fishing_recovery::SCHEMA).execute(db).await?;
     CATALOG.get_or_init(|| Catalog::new(root));
     Ok(())
 }
@@ -310,6 +312,8 @@ pub(super) async fn request(db: &PgPool, action: &str, mut v: Value) -> Result<(
                     .await?;
                 sqlx::query("INSERT INTO of_native_import_delta SELECT $1,coalesce(b.entity,a.entity),coalesce(b.k,a.k),b.v,a.v FROM of_personal_before b FULL JOIN of_native_personal_snapshot($1,$2,$3) a USING(entity,k) WHERE b.v IS DISTINCT FROM a.v").bind(uid).bind(&ts).bind(FIELDS).execute(&mut *tx).await?;
                 sqlx::query("INSERT INTO of_native_personal_receipts VALUES($1,$2,$3::jsonb,'applied',false) ON CONFLICT(uid) DO UPDATE SET id=excluded.id,counts=excluded.counts,state='applied',sealed=false").bind(uid).bind(id).bind(counts.to_string()).execute(&mut *tx).await?;
+                fishing_recovery::prepare(&mut tx, CATALOG.get().ok_or_else(bad)?, uid, id).await
+                    .map_err(|error| {eprintln!("fishing import history: {error}"); Failure(503,"database_unavailable")})?;
                 sqlx::query("DELETE FROM of_native_import_previews WHERE uid=$1")
                     .bind(uid)
                     .execute(&mut *tx)

@@ -6,6 +6,7 @@ use unicode_normalization::UnicodeNormalization;
 pub(crate) mod roster;
 mod warehouse;
 mod identity;
+pub(crate) use identity::visible as visible_nickname;
 mod appearance;
 mod dress;
 mod consumables;

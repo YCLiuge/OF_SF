@@ -36,6 +36,7 @@ impl Runtime{
         crate::management::rules::startup(&db).await?;
         economy::migrate(&db).await?;
         crate::story::migrate(&db).await?;
+        crate::accounts::import::fishing_recovery::upgrade(&db).await?;
         economy::load_catalog(&db,resources).await?;
         crate::progress::load(resources)?;
         crate::story::directory::load(resources)?;
@@ -48,7 +49,8 @@ impl Runtime{
         let mods=Mods::load(std::env::var_os("OFSF_MODS").map(PathBuf::from).as_deref())?;
         // A stopped process cannot hold a live login. Limit resumed tickets to their reconnect grace.
         sqlx::query("UPDATE of_native_tickets SET epoch=NULL,reconnect_until=least(expires,now()+interval '15 minutes') WHERE kind='resume' AND epoch>0").execute(&db).await?;
-        Ok(Self{accounts:Accounts::new(db)?,catalog:crate::catalog::Catalog::new(),scene:Scene::new(),chat,profiles,housing,dungeon:crate::dungeon::Catalog::load(resources)?,social:crate::social::SocialRules::load(resources)?,training:crate::training::Training::load(resources)?,mods,telemetry:crate::telemetry::Telemetry::new(),pose_seq:AtomicU64::new(1)})
+        let catalog=crate::catalog::Catalog::open(&db).await?;
+        Ok(Self{accounts:Accounts::new(db)?,catalog,scene:Scene::new(),chat,profiles,housing,dungeon:crate::dungeon::Catalog::load(resources)?,social:crate::social::SocialRules::load(resources)?,training:crate::training::Training::load(resources)?,mods,telemetry:crate::telemetry::Telemetry::new(),pose_seq:AtomicU64::new(1)})
     }
     pub async fn refresh_abyss(&self)->anyhow::Result<()> {self.dungeon.refresh_titles(&self.accounts.pool,&self.scene).await}
     pub fn requests(&self)->u64{self.telemetry.requests()}
@@ -62,6 +64,7 @@ impl GameRuntime for Runtime {
         self.accounts.consume(token,claimed_slot).await.map_err(io::Error::other)
     }
     async fn activate(&self,p:&Player)->io::Result<bool>{
+        if !self.scene.owns_native_uid(p.uid) {return Ok(false);}
         activation::activate(&self.accounts.pool,i64::from(p.uid),p.epoch).await
     }
     async fn local_launcher(&self,socket:crate::accounts::seats::Endpoints,req:&crate::proto::VerifyLoginTokenReq)->io::Result<Option<Player>>{

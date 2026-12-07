@@ -10,6 +10,18 @@
 | 某个客户端操作响应异常 | 在 `of-game-server.exe --list-routes` 输出中查原版请求号，再核对对应事务和通知的先后顺序 | [路由表](crates/game-server/src/routes.rs) · [主分派](crates/game-server/src/runtime/dispatch.rs) |
 | 输入密码后排队、已在线玩家正常 | `realm.telemetry.runtime.password_workers` 的在用数、等待数和上限，主机可供 scrypt 使用的内存 | [密码作业队列](crates/game-server/src/accounts/password_workers.rs) |
 
+## 已封存的个人存档钓鱼修复
+
+在发行包目录执行以下命令。第一条从玩家自持的原始全进度备份生成仅含公开 UID、装备序列摘要、鱼竿条目与耐久的证明。其余两条使用环境变量 `OFSF_DATABASE_URL` 选定 PostgreSQL 区服，要求主服已停止。默认仅预览。核对输出后，用相同参数加上 `--apply` 写入。
+
+~~~powershell
+.\of-game-server.exe fishing-rod-proof --source player-backup.zip --out rod-proof.json
+.\of-game-server.exe recover-fishing-rods --proof rod-proof.json --before realm-before-wear.zip
+.\of-game-server.exe recover-fishing-level --uid 123456
+~~~
+
+`--before` 使用旧版在鱼竿消耗前生成的完整区服备份 ZIP。工具匹配封存回执、完整装备序列、实例及历史耐久，保留玩家后来消耗的耐久。已修复的实例可安全重试。由早期 Rust 转换器迁入的存档若提示缺少原服修复记录，使用新版迁移工具向同一数据库重放首次迁入的那份原始备份即可补回标记。详情见[实现](crates/game-server/src/accounts/import/fishing_recovery.rs)。
+
 ## 旧兼容服
 
 区服入口是 [of_rebuild.py](of_rebuild.py)，负责读取配置、装配服务、绑定存储和管理关闭顺序。运维请求由原服 Manager 完成鉴权，再进入重构服的管理路由。网关、场景、设置库和资产库可分别构建与测试。下表中的路径按请求执行顺序排列。

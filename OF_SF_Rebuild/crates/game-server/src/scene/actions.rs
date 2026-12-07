@@ -7,6 +7,7 @@ use super::*;
 use crate::economy::payments::{pay, Receipt};
 use anyhow::{Context, Result};
 use catalog::rules;
+pub(crate) use catalog::load as load_role_catalog;
 use prost::Message;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::{collections::BTreeSet, path::Path, time::Instant};

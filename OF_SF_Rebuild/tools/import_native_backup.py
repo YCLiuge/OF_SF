@@ -4,6 +4,7 @@ from base64 import b64encode
 from contextlib import closing, contextmanager
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import socket
 import sqlite3
@@ -11,6 +12,7 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory, TemporaryFile
 from time import monotonic, sleep, time
+from zipfile import ZipFile
 import unicodedata
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -276,6 +278,21 @@ def project(args, folder, sink):
 
     files = databases(args.backup, folder)
     stamp = sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    content_name = "of-contracts-content.json"
+    catalog = None
+    if content_name in files:
+        with ZipFile(args.backup) as source, source.open("data/"+content_name) as member:
+            # The original route reads at most 64 KiB + 1. A malformed operator file must
+            # retain its original 503 behavior without preventing the rest of the realm from importing.
+            prefix = member.read(65537)
+            digest = sha256(prefix)
+            size = len(prefix)
+            for block in iter(lambda: member.read(1024*1024), b""):
+                digest.update(block)
+                size += len(block)
+            if files[content_name] != {"size":size,"sha256":digest.hexdigest()}:
+                raise ValueError("Backup digest mismatch for the public Mod catalog")
+            catalog = b64(prefix)
     # Run the original notice JPEG upgrade only in the isolated staging copy.
     from realm_maintenance import Maintenance
     from types import SimpleNamespace
@@ -291,17 +308,28 @@ def project(args, folder, sink):
         reserved = [code for code, in auth.execute("SELECT code FROM realm_reward_codes WHERE code IN ('OFGEMS','OFSALE','OFMONTH','OFPASS')")] if exists(auth,"realm_reward_codes") else []
         with closing(sqlite3.connect(folder/"game.sqlite")) as old_game:
             sandbag_totals=old_game.execute("SELECT event,hits FROM sandbag_totals").fetchall() if exists(old_game,"sandbag_totals") else []
+            world_boot=old_game.execute("SELECT node,epoch FROM world_boot ORDER BY node").fetchall() if exists(old_game,"world_boot") else []
         sdk_salt=auth.execute("SELECT salt FROM online_salt WHERE id=1").fetchone() if exists(auth,"online_salt") else None
         gateway_key=auth.execute("SELECT key FROM realm_gateway_key WHERE id=1").fetchone() if exists(auth,"realm_gateway_key") else None
+        public_id=auth.execute("SELECT value FROM realm_public_id WHERE id=1").fetchone() if exists(auth,"realm_public_id") else None
         send({"format": "ofsf.native.import/1", "source": stamp, "sdk_salt":b64(sdk_salt[0]) if sdk_salt else None, "recruit_policy": setting("private_gacha_config"),"sandbag_totals":sandbag_totals,
               "gateway_key": b64(gateway_key[0]) if gateway_key else None,
+              "world_boot": world_boot,
+              "public_realm_id": public_id[0].hex() if public_id else None,
+              "public_mod_catalog": catalog,
               "event_policy":active,"reserved_offer_codes":reserved,
               "permanent": bool(active and json.loads(active).get("mode") == "permanent")})
     with closing(sqlite3.connect(folder / "game.sqlite")) as db:
         if exists(db, "rebuild_archive") and db.execute("SELECT 1 FROM rebuild_archive").fetchone():
             raise ValueError("This backup refers to external PostgreSQL data. Export that archive on a stopped copy before projecting it.")
     identity = LocalIdentity(folder / "identity.sqlite3")
-    game = LocalGameService(identity, folder, lib / "resources", port=0)
+    # Staging logins must never join a live world or advance its generation.
+    world_config = os.environ.pop("OF_FEDERATION_CONFIG", None)
+    try:
+        game = LocalGameService(identity, folder, lib / "resources", port=0)
+    finally:
+        if world_config is not None:
+            os.environ["OF_FEDERATION_CONFIG"] = world_config
     game.start()
     try:
         # A role can import a personal save before ever requesting client settings.

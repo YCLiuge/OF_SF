@@ -68,6 +68,25 @@ def project(auth,db,slot):
     if row is None:return result
     if not binding or binding[0]!=row[4]:raise ValueError("personal import receipt does not own this role")
     result["receipt"]={"id":row[0],"counts":json.loads(row[1]),"state":row[2],"sealed":bool(row[3])}
+    if row[2]=="applied":
+        pid=binding[0]
+        floor=None
+        from save_import_fishing import sealed_floor
+        db.execute("SAVEPOINT original_fishing_floor")
+        try:
+            if not row[3]:
+                # First login seals an applied import before measuring its numbered quests.
+                db.execute("UPDATE private_import_receipt SET sealed=1 WHERE slot=?",(slot,))
+            floor=sealed_floor(db,pid,slot)
+        finally:
+            db.execute("ROLLBACK TO original_fishing_floor")
+            db.execute("RELEASE original_fishing_floor")
+        prefix=row[0]+":"
+        markers=[]
+        for key,delta in db.execute("SELECT k,v FROM player_kv WHERE player_id=? AND ns='import_rod_wear_v1'",(pid,)):
+            if key.startswith(prefix):
+                markers.append([int(key[len(prefix):]),int(delta)])
+        result["fishing_recovery"]={"floor":floor,"rods":markers}
     if row[3] or row[2]!="applied":return result
     pid=binding[0]
     alias=db.execute("SELECT uid FROM realm_public_uids WHERE player_id=?",(pid,)).fetchone()

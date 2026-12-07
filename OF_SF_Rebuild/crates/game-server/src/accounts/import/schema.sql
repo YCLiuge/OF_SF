@@ -13,12 +13,21 @@ CREATE TABLE IF NOT EXISTS of_native_import_uid_holds(label bigint PRIMARY KEY,u
 CREATE TABLE IF NOT EXISTS of_native_import_name_holds(name_key text PRIMARY KEY,uid bigint NOT NULL UNIQUE REFERENCES of_native_players ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS of_native_import_quest_history(uid bigint REFERENCES of_native_players ON DELETE CASCADE,quest bigint NOT NULL,payload bytea NOT NULL,PRIMARY KEY(uid,quest));
 CREATE OR REPLACE FUNCTION of_native_seal_personal() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE minimum bigint;
 BEGIN
     UPDATE of_native_personal_receipts SET sealed=true WHERE uid=NEW.uid AND NOT sealed;
     IF FOUND THEN
         DELETE FROM of_native_import_delta WHERE uid=NEW.uid;
         DELETE FROM of_native_import_uid_holds WHERE uid=NEW.uid;
         DELETE FROM of_native_import_name_holds WHERE uid=NEW.uid;
+    END IF;
+    SELECT greatest(1,
+        nullif(current_setting('ofsf.fishing_min_level',true),'')::bigint,
+        (SELECT f.floor FROM of_native_personal_receipts r JOIN of_native_fishing_receipts f
+         ON f.uid=r.uid AND f.receipt=r.id WHERE r.uid=NEW.uid AND r.sealed AND r.state='applied')) INTO minimum;
+    IF minimum > 1 THEN
+        INSERT INTO of_native_life_base(uid,kind,level,proficiency) VALUES(NEW.uid,2,minimum,0)
+        ON CONFLICT(uid,kind) DO UPDATE SET level=excluded.level WHERE of_native_life_base.level<excluded.level;
     END IF;
     RETURN NULL;
 END $$;

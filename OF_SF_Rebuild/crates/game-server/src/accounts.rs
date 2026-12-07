@@ -17,6 +17,7 @@ pub struct Accounts {
     pub pool: PgPool,
     hashes: password_workers::PasswordWorkers,
     open: bool,
+    local_registration: bool,
     challenges:challenge::Challenges,
     require_challenge:bool,
 }
@@ -72,6 +73,26 @@ async fn access_tokens(tx:&mut Transaction<'_,Postgres>,uid:i64,reply:&mut Value
     reply["gift_expires_in"]=300.into();
     Ok(())
 }
+pub(crate) async fn create_profile(tx:&mut Transaction<'_,Postgres>,nickname:Option<&str>)->Result<Value>{
+    let slot=format!("ofp_{:032x}",rand::random::<u128>());
+    let proof=token("ofk_");
+    let name=match nickname {
+        Some(value) if crate::profile::visible_nickname(value) => value.trim().nfc().collect(),
+        Some(_) => return Err(Failure(400,"invalid request for local realm")),
+        None => format!("队长{}",&slot[slot.len()-12..]),
+    };
+    let key=name_key(&name).map_err(|_|Failure(400,"invalid request for local realm"))?;
+    let uid:i64=sqlx::query_scalar("INSERT INTO of_native_players(uid,slot,username,name,name_key,salt,verifier)
+        VALUES(of_native_next_uid(),$1,'~'||$1,$2,$3,''::bytea,''::bytea) RETURNING uid")
+        .bind(&slot).bind(&name).bind(key).fetch_one(&mut **tx).await.map_err(|e| {
+            let error=Failure::from(e);
+            if error.0==409 { Failure(409,"nickname in use") } else {error}
+        })?;
+    sqlx::query("INSERT INTO of_native_legacy_profiles VALUES($1,true,true,$2)")
+        .bind(uid).bind(vec![digest(&proof)]).execute(&mut **tx).await?;
+    economy::enroll_starter(tx,uid).await?;
+    Ok(json!({"realm":REALM,"slot":slot,"nickname":name,"profile_key":proof}))
+}
 impl Accounts {
     fn check_admission(reason:Option<String>)->Result<()>{
         match reason.as_deref(){
@@ -81,7 +102,17 @@ impl Accounts {
         }
     }
     pub fn new(pool:PgPool)->anyhow::Result<Self> {
-        Ok(Self {pool,hashes:password_workers::PasswordWorkers::configured()?,open:std::env::var("OF_ACCOUNT_REGISTRATION").as_deref()!=Ok("closed"),challenges:Default::default(),require_challenge:std::env::var("OFSF_REQUIRE_ACCOUNT_CHALLENGE").as_deref()==Ok("1")})
+        let policy = |name, fallback| -> anyhow::Result<bool> {
+            match std::env::var(name).as_deref() {
+                Ok("open") => Ok(true),
+                Ok("closed") => Ok(false),
+                Err(std::env::VarError::NotPresent) => Ok(fallback),
+                _ => anyhow::bail!("{name} must be open or closed"),
+            }
+        };
+        let local_registration = policy("OF_REGISTRATION", true)?;
+        let open = policy("OF_ACCOUNT_REGISTRATION", local_registration)?;
+        Ok(Self {pool,hashes:password_workers::PasswordWorkers::configured()?,open,local_registration,challenges:Default::default(),require_challenge:std::env::var("OFSF_REQUIRE_ACCOUNT_CHALLENGE").as_deref()==Ok("1")})
     }
     pub(crate) fn password_workers(&self)->Value{self.hashes.telemetry()}
     async fn hash(&self,password:&str,salt:Vec<u8>)->Result<Vec<u8>>{
@@ -95,23 +126,12 @@ impl Accounts {
     }
     pub(crate) async fn local_profile(&self,create:bool,v:Value,region:Value)->Result<(u16,Value)>{
         if create{
-            if !self.open{return Err(Failure(403,"new profile registration is closed"))}
-            let slot=format!("ofp_{:032x}",rand::random::<u128>());
-            let proof=token("ofk_");
-            let name=match v.get("nickname"){
-                Some(n) if n.as_str().is_none()=>return Err(Failure(400,"invalid_request")),
-                Some(n) if !n.as_str().unwrap_or("").trim().is_empty()=>n.as_str().unwrap().trim().to_owned(),
-                _=>format!("队长{:012x}",rand::random::<u64>()>>16),
-            };
-            let key=name_key(&name)?;
+            if !self.local_registration{return Err(Failure(403,"new profile registration is closed"))}
+            let nickname=v.get("nickname").map(|n|n.as_str().ok_or(Failure(400,"invalid request for local realm"))).transpose()?;
             let mut tx=self.pool.begin().await?;
-            let uid:i64=sqlx::query_scalar("INSERT INTO of_native_players(uid,slot,username,name,name_key,salt,verifier)
-                VALUES(of_native_next_uid(),$1,'~'||$1,$2,$3,''::bytea,''::bytea) RETURNING uid")
-                .bind(&slot).bind(&name).bind(key).fetch_one(&mut *tx).await?;
-            sqlx::query("INSERT INTO of_native_legacy_profiles VALUES($1,true,true,$2)").bind(uid).bind(vec![digest(&proof)]).execute(&mut *tx).await?;
-            economy::enroll_starter(&mut tx,uid).await?;
+            let profile=create_profile(&mut tx,nickname).await?;
             tx.commit().await?;
-            return Ok((201,json!({"realm":REALM,"slot":slot,"nickname":name,"profile_key":proof})))
+            return Ok((201,profile))
         }
         let slot=field(&v,"slot")?;let key=field(&v,"profile_key")?;
         let mut tx=self.pool.begin().await?;

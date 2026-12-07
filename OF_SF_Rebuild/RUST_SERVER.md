@@ -25,7 +25,64 @@ $env:OFSF_DATABASE_URL = [System.Net.NetworkCredential]::new('', $dbUri).Passwor
 Invoke-RestMethod 'http://127.0.0.1:18881/healthz'
 ```
 
+## 原版运维工具
+
+仓库中的 `tools/legacy_operations.py` 和迁移工具包根目录的同名脚本提供四个原版命令。通过 `--legacy` 指向完整的原版程序目录，工具使用其中的 `of.py`、协议库和游戏资源。Windows 优先使用该目录随附的 Python。命令保留原版参数、标准输出和退出状态，输入与输出的相对路径以当前工作目录为准。
+
+```powershell
+$old = 'D:\Restore\OverField-Server'
+$ops = '.\tools\legacy_operations.py'
+$client = 'D:\TapTap\PC Games\176228'
+$version = '2026-11-25-19-54-41'
+python $ops --legacy $old resource-check --client-root $client --release $version
+python $ops --legacy $old resource-pack --client-root $client --release $version --out '.\evening-original.zip'
+python $ops --legacy $old check-player --url http://127.0.0.1:18881 --profile '.\test-player.json'
+python $ops --legacy $old postgres-report refresh '.\realm-backup.zip'
+python $ops --legacy $old postgres-report verify '.\realm-backup.zip'
+```
+
+`resource-check` 核对当前激活的 TapTap 零售版本、清单与可访问的资源文件，输出资源数、总字节数和关键 SHA-256。`resource-pack` 从已有安装或保存的原件创建指定版本的差量 ZIP，并校验所有成员。输出须为新文件。用 `check-player` 可对运行中的区服实际取票、登录并检查首场景，使用该区服签发的测试档案。
+
+`postgres-report` 接受原服格式的停服备份。通过 libpq 的 `PGSERVICE` 或 `PGHOST`、`PGPORT`、`PGDATABASE`、`PGUSER` 和口令文件选定报告库。可用 `--psql` 指定客户端路径。`refresh` 根据该备份更新 `of_sf_report` schema 中的玩家、库存和快照统计，`verify` 对照同一份备份核验已有报告。
+
+## 跨节点公共场景
+
+有多个独立角色数据库的区服可使用 r13.33 原有的 World/1 配置加入同一世界。每个节点保留自己的角色数据，按 `scenes` 分配公共场景和频道的在线角色视图。一个场景配置为 `["a","b"]` 时，频道 1、3、5 由 a 管理，频道 2、4、6 由 b 管理。
+
+将 `OF_FEDERATION_CONFIG` 设置为本机的节点 JSON 路径。配置含 `world`、`node`、`key`、`bind`、`nodes` 和 `scenes`，证书及私钥路径相对于该 JSON。每个节点配置自己的 `host`、`port`、`cert` 和闭区间 `uids`。所有节点使用相同的世界名、各节点证书指纹、UID 划分和频道分配，区服在可达的专用端口上相互连接。节点证书须覆盖对端访问时使用的 DNS 名或 IP，具备服务端及客户端身份用途。沿用旧配置时可逐个节点切换。
+
+```powershell
+$env:OF_FEDERATION_CONFIG = 'D:\OverFieldWorld\node-a.json'
+.\of-game-server.exe federation-check --config $env:OF_FEDERATION_CONFIG
+.\of-game-server.exe federation-check --config $env:OF_FEDERATION_CONFIG --peers
+```
+
+第一条检查命令会输出路由清单摘要和节点 UID 区间。第二条并发进行双向身份认证并向各节点发出只读探测，任一节点未通过时以非零状态退出。每个对端分别拥有四条并发调用通道、四条可接收入站通道和最多 32 个等候调用的位置。单个节点掉线时，其他对端继续独立处理。未设置该环境变量的区服独立运行。
+
+World/1 的每份公告最多包含 512 名角色。统计单位是“一个来源区服发给一个场景归属节点”的全部公开角色，归属该节点的所有场景和频道合计。第 513 名角色出现后，这条路由的完整公告无法发送，最后成功发布的名单在六秒租约到期后撤下。来源区服内的玩家照常游戏，其他路由按各自的人数继续同步。人数回到 512 以内后会自动发布完整名单。多区服规划可按各来源的同时在线人数和玩家实际聚集的频道分配归属节点。
+
+每次来源区服重启都会在自己的 PostgreSQL 中递增发布世代。归属节点拒绝比已接收世代或序号更早的公告。归属节点重启后会更换启动标识，要求来源重新提交完整名单，收到各来源的第一份完整公告后重新建立顺序记录。旧协议的完整公告没有归属节点启动标识，归属节点重启至新世代首次发布之间存在接受旧完整公告的窗口。
+
 ## 玩家接续个人存档
+
+### 开放服、启动器与 Mod
+
+公网玩家可以使用自定义客户端。注册和游戏登录使用账号或角色票据；版本字符串供已知版本选择活动展示，玩家可以省略或自定义。登录协议不要求上传安装文件、包体哈希或 Mod 清单。服务端扩展消息的注册与回包约定见 [Mod 接口](MODS.md)。
+
+在原启动器中发布备用线路时，单域名填写 `OF_PLAYER_PUBLIC_PORTS`，多域名填写 `OF_PLAYER_PUBLIC_ENDPOINTS`。二者选其一，依优先顺序最多填写八个互异入口。`OF_GAME_HOST` 是公告的游戏地址。`OF_HTTP_HOSTS` 可添加 HTTP 入口主机名。配置公开线路后，`/local/v1/region` 返回稳定的 `realm_id`。迁移旧区会恢复原值，换线路或重启仍可使用已有区服记录。
+
+开放服默认允许账号与本地角色注册。原部署中的 `OF_REGISTRATION` 可单独控制角色注册，`OF_ACCOUNT_REGISTRATION` 可显式指定密码账号注册策略。两项均支持 `open` 和 `closed`。服主可以在游戏运行期间创建角色以及绑定或解绑 SDK 身份。
+
+```powershell
+.\of-game-server.exe create-player --nickname 新玩家 --out .\profiles\new.json
+.\of-game-server.exe bind-sdk --profile .\profiles\new.json
+.\of-game-server.exe content validate .\catalog.json
+.\of-game-server.exe content publish .\catalog.json
+```
+
+`content publish` 原子替换 `OFSF_CONTENT_CATALOG` 指定的本地目录文件，默认位置为工作目录的 `of-contracts-content.json`。摘要按客户端实际收到的 UTF-8 内容计算。两次 HTTP 请求间恰逢发布时，客户端可重读清单与内容。旧区冷备中的原目录会随 PostgreSQL 一起恢复；同路径的本地发布文件优先。备份服主自行发布的替换文件时，将该文件与 PostgreSQL 备份一起保存。
+
+### 个人存档导入
 
 玩家使用原启动器登录账号，点击「继承已有存档」，打开备份 ZIP、`snapshot.json` 或备份结果目录，预览旧存档中的身份和进度，再确认应用。正式应用前会重新检查昵称和公开 UID 是否仍可用。已经进过游戏的角色可以按原服规定补录成就和探索历史。实际可用操作、会导入的条目数和冲突原因均由预览返回。
 
@@ -41,7 +98,7 @@ Invoke-RestMethod 'http://127.0.0.1:18881/healthz'
 
 服主可为同机运行的国服 PC 客户端启用原发行方校验。将游戏监听设为 `127.0.0.1`，设置 `OF_QUICKSDK_VERIFY_URL=https://sdkapi-of.inutan.com/webapi/checkUserInfo` 后启动。默认仅已绑定的角色能通过此方式登录。普通注册和原启动器继续使用区服票据。启用本机席位模式时，以席位启动器的绑定流程为准。
 
-停服后执行 `of-game-server.exe --bind-sdk PROFILE.json`，按提示输入要关联的 SDK 用户 ID。使用启动器保存的私有角色文件，其角色密钥必须与当前区服匹配。解绑使用 `--unbind-sdk PROFILE.json`。一名 SDK 用户对应一个区服角色。服主若希望通过发行方校验的新用户自动建角，可在启动前设置 `OF_QUICKSDK_CREATE_PLAYERS=1`。清除 `OF_QUICKSDK_VERIFY_URL` 即可在下次启动关闭此项。
+在运行中或已停止的区服执行 `of-game-server.exe bind-sdk --profile PROFILE.json`，按提示输入要关联的 SDK 用户 ID。使用启动器保存的原始私有角色文件。解绑使用 `unbind-sdk --profile PROFILE.json`。旧参数 `--bind-sdk FILE` 和 `--unbind-sdk FILE` 仍可使用。一名 SDK 用户对应一个区服角色。服主若希望通过发行方校验的新用户自动建角，可在启动前设置 `OF_QUICKSDK_CREATE_PLAYERS=1`。清除 `OF_QUICKSDK_VERIFY_URL` 即可在下次启动关闭此项。
 
 发行方校验使用系统信任的 HTTPS 证书，仅提交本次 SDK 用户 ID 和票据。数据库保存带区服随机盐的身份摘要和角色关联。现有区服冷迁移一并保留盐和关联。
 

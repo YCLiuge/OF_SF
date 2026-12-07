@@ -108,15 +108,18 @@ def run(args):
                 tree=dict(id=101,enabled=True,opens_at="2023-01-20 04:59:13",closes_at="2080-06-18 19:23:15")
                 change("blessings.set",{"trees":[tree]})
                 change("plaza.set",stage2)
-                compare("auto",dict(stage2,blessings=[tree]))
-                change("events.set",{"mode":"permanent","events":[]})
-                plan=dict(stage2,activity_mode="permanent",blessings=[tree])
+                plan=dict(stage2,blessings=[tree])
                 compare("auto",plan)
+                if not args.stock_calendar_only:
+                    change("events.set",{"mode":"permanent","events":[]})
+                    plan["activity_mode"]="permanent"
+                    compare("auto",plan)
                 for release,file in dpaths.items():change("resources.import",{"release":release,"file":str(file)})
                 for release in dpaths:
                     change("resources.set",{"release":release})
                     compare(release,plan)
-                print(f"PASS {stock.build}/{stock.patch} private_copy={stock.private_copy}: real native discovery, unseen live calendar and permanent mode, old snapshot, byte-exact generated manifests and resource bundles; {len(dpaths)} pinned releases")
+                mode="stock calendar" if args.stock_calendar_only else "stock and permanent calendars"
+                print(f"PASS {stock.build}/{stock.patch} private_copy={stock.private_copy}: real native discovery, {mode}, old snapshot, byte-exact generated manifests and resource bundles; {len(dpaths)} pinned releases")
         finally:admin("DROP DATABASE "+name+" WITH (FORCE)")
 
 
@@ -127,5 +130,6 @@ if __name__=="__main__":
     cli.add_argument("--client",type=Path,required=True)
     cli.add_argument("--delta",action="append",default=[])
     cli.add_argument("--provider",type=Path)
+    cli.add_argument("--stock-calendar-only",action="store_true",help="Use a reference release predating permanent events; compare all pinned editions against its live calendar")
     cli.set_defaults(package=None,workers=2,manager=True)
     args=cli.parse_args();args.binary=args.binary.resolve();run(args)

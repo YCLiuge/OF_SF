@@ -72,6 +72,9 @@ impl Labels {
 pub(crate) fn public(key: u32) -> u32 {
     publication::with_index(|idx| idx.map_or(key, |ids| ids.number(key, true, Direction::Output)))
 }
+pub(crate) fn wire_id(key: u32) -> u32 {
+    publication::with_index(|idx| idx.map_or(key, |ids| ids.number(key, false, Direction::Output)))
+}
 pub(crate) fn packet(id: u32, bytes: Bytes, direction: Direction) -> io::Result<Bytes> {
     publication::with_index(|idx| {
         let Some(labels) = idx else { return Ok(bytes) };

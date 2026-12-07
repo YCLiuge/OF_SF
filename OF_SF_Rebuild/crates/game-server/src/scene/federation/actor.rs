@@ -1,0 +1,236 @@
+use super::super::Key;
+use crate::{network::Broadcast, proto as pb};
+use anyhow::{ensure, Result};
+use prost::Message;
+use serde::{Deserialize, Serialize, Serializer};
+use std::collections::BTreeMap;
+
+pub(super) type View = BTreeMap<u32, Actor>;
+type Vector = [i32; 4];
+type Row = (u32, u32, u32, String, u32, u32, u32, Vector, Vector);
+
+/// The WORLD/1 public avatar row. Only these fields cross the home node boundary.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(from = "Row")]
+pub(super) struct Actor {
+    pub uid: u32,
+    pub room: Key,
+    name: String,
+    character: u32,
+    level: u32,
+    weapon: u32,
+    position: Vector,
+    rotation: Vector,
+}
+
+impl From<Row> for Actor {
+    fn from(
+        (uid, scene, channel, name, character, level, weapon, position, rotation): Row,
+    ) -> Self {
+        Self {
+            uid,
+            room: (scene, channel),
+            name,
+            character,
+            level,
+            weapon,
+            position,
+            rotation,
+        }
+    }
+}
+
+impl Serialize for Actor {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (
+            self.uid,
+            self.room.0,
+            self.room.1,
+            &self.name,
+            self.character,
+            self.level,
+            self.weapon,
+            self.position,
+            self.rotation,
+        )
+            .serialize(serializer)
+    }
+}
+
+fn coords(vector: Option<pb::Vector3>) -> Vector {
+    let v = vector.unwrap_or_default();
+    if v.decimal_places > 9 {
+        [0; 4]
+    } else {
+        [v.x, v.y, v.z, v.decimal_places as i32]
+    }
+}
+
+fn native([x, y, z, scale]: Vector) -> Option<pb::Vector3> {
+    Some(pb::Vector3 {
+        x,
+        y,
+        z,
+        decimal_places: scale as u32,
+    })
+}
+
+impl Actor {
+    fn name(name: &str, uid: u32) -> String {
+        let mut name: String = name.chars().take(64).filter(|c| *c >= ' ').collect();
+        if name.is_empty() {
+            name = uid.to_string();
+        }
+        name
+    }
+
+    pub fn capture(uid: u32, room: Key, name: &str, lead: &pb::SceneCharacter) -> Self {
+        Self {
+            uid,
+            room,
+            name: Self::name(name, uid),
+            character: lead.char_id,
+            level: lead.char_lv,
+            weapon: lead.weapon_id,
+            position: coords(lead.pos),
+            rotation: coords(lead.rot),
+        }
+    }
+
+    pub fn refresh(&mut self, room: Key, name: &str, lead: &pb::SceneCharacter) -> bool {
+        let position = coords(lead.pos);
+        let rotation = coords(lead.rot);
+        let mut changed = self.room != room
+            || self.character != lead.char_id
+            || self.level != lead.char_lv
+            || self.weapon != lead.weapon_id
+            || self.position != position
+            || self.rotation != rotation;
+        if self.name != name {
+            let normalized = Self::name(name, self.uid);
+            if self.name != normalized {
+                self.name = normalized;
+                changed = true;
+            }
+        }
+        if changed {
+            self.room = room;
+            self.character = lead.char_id;
+            self.level = lead.char_lv;
+            self.weapon = lead.weapon_id;
+            self.position = position;
+            self.rotation = rotation;
+        }
+        changed
+    }
+
+    pub fn validate(&self, range: (u32, u32)) -> Result<()> {
+        ensure!(
+            (range.0..=range.1).contains(&self.uid)
+                && self.character != 0
+                && !self.name.is_empty()
+                && self.name.chars().count() <= 64
+                && self.name.chars().all(|c| c >= ' ')
+                && (0..=9).contains(&self.position[3])
+                && (0..=9).contains(&self.rotation[3]),
+            "invalid public actor"
+        );
+        Ok(())
+    }
+
+    fn same_appearance(&self, other: &Self) -> bool {
+        self.name == other.name
+            && self.character == other.character
+            && self.level == other.level
+            && self.weapon == other.weapon
+    }
+
+    fn player(&self) -> pb::ScenePlayer {
+        pb::ScenePlayer {
+            player_id: self.uid,
+            player_name: self.name.clone(),
+            team: Some(pb::SceneTeam {
+                char1: Some(pb::SceneCharacter {
+                    char_id: self.character,
+                    char_lv: self.level,
+                    weapon_id: self.weapon,
+                    pos: native(self.position),
+                    rot: native(self.rotation),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+}
+
+fn change(uid: u32, player: Option<pb::ScenePlayer>) -> pb::ServerSceneSyncData {
+    pb::ServerSceneSyncData {
+        player_id: uid,
+        server_data: vec![pb::SceneServerData {
+            action_type: if player.is_some() { 1 } else { 2 },
+            player,
+            ..Default::default()
+        }],
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Updates {
+    changes: Vec<pb::ServerSceneSyncData>,
+    movement: Vec<pb::SceneSyncData>,
+}
+
+impl Updates {
+    pub fn compare(&mut self, previous: &View, next: &View) {
+        let Self { changes, movement } = self;
+        for uid in previous.keys().filter(|uid| !next.contains_key(uid)) {
+            changes.push(change(*uid, None));
+        }
+        for (uid, actor) in next {
+            match previous.get(uid) {
+                Some(old) if old == actor => {}
+                Some(old) if old.same_appearance(actor) => movement.push(pb::SceneSyncData {
+                    player_id: *uid,
+                    data: vec![pb::PlayerRecorderData {
+                        char_recorder_data_lst: vec![pb::CharacterRecorderData {
+                            char_id: actor.character,
+                            pos: native(actor.position),
+                            rot: native(actor.rotation),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }],
+                }),
+                old => {
+                    if old.is_some() {
+                        changes.push(change(*uid, None));
+                    }
+                    changes.push(change(*uid, Some(actor.player())));
+                }
+            }
+        }
+    }
+
+    pub fn frames(self) -> Vec<Broadcast> {
+        let mut out = Vec::new();
+        for chunk in self.changes.chunks(128) {
+            let body = pb::ServerSceneSyncDataNotice {
+                status: 1,
+                data: chunk.to_vec(),
+            }
+            .encode_to_vec();
+            out.push(Broadcast::from_wire_ids(1208, body.into()));
+        }
+        for chunk in self.movement.chunks(128) {
+            let body = pb::PlayerSceneSyncDataNotice {
+                status: 1,
+                data: chunk.to_vec(),
+            }
+            .encode_to_vec();
+            out.push(Broadcast::from_wire_ids(1206, body.into()));
+        }
+        out
+    }
+}

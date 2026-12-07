@@ -35,8 +35,14 @@ use tokio::{net::TcpListener, sync::watch};
 fn main() -> Result<()> {
     match env::args_os().nth(1).as_deref().and_then(std::ffi::OsStr::to_str){
         Some("--help")=>{println!("{}",settings::HELP);return Ok(())}
+        Some("content")=>return catalog::command(env::args_os().skip(2)),
+        Some("create-player")=>return tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(management::profile_issue::create(env::args_os().skip(2))),
         Some("--list-routes")=>{println!("{}",routes::manifest());return Ok(())}
-        Some(cmd @ ("--bind-sdk"|"--unbind-sdk"))=>return tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(accounts::sdk::command(env::args_os().skip(2),cmd=="--unbind-sdk")),
+        Some("federation-check")=>return tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(rebuild_world::check(env::args_os().skip(2))),
+        Some(cmd @ ("recover-fishing-level" | "fishing-rod-proof" | "recover-fishing-rods")) =>
+            return tokio::runtime::Builder::new_current_thread().enable_all().build()?
+                .block_on(accounts::import::fishing_recovery::command(cmd, env::args_os().skip(2))),
+        Some(cmd @ ("--bind-sdk"|"--unbind-sdk"|"bind-sdk"|"unbind-sdk"))=>return tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(accounts::sdk::command(env::args_os().skip(2),cmd.trim_start_matches('-')=="unbind-sdk")),
         Some("--offline-operation")=>return tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(management::offline_command(env::args_os().skip(2))),
         Some("issue-profile"|"export-player")=>return tokio::runtime::Builder::new_current_thread().enable_all().build()?.block_on(management::offline_command(env::args_os().skip(1))),
         _=>()
@@ -86,6 +92,11 @@ async fn run(settings:settings::Settings,workers:settings::Workers) -> Result<()
     let game_socket = TcpListener::bind(game).await?;
     let http_socket = TcpListener::bind(api).await?;
     let (stop, watch) = watch::channel(false);
+    let world_tasks=scene::federation::start(runtime.clone(),watch.clone()).await?;
+    // Keep a shared lease through shutdown. A second server or maintenance job needs the
+    // exclusive lease; a running operator may provision a role using the compatible shared mode.
+    sqlx::query("SELECT pg_advisory_lock_shared(6177445104)").execute(&mut lease).await?;
+    sqlx::query("SELECT pg_advisory_unlock(6177445104)").execute(&mut lease).await?;
     let rounds_task=tokio::spawn(multiplayer::service()?.maintain(runtime.clone(),watch.clone()));
     let snapshot_task=tokio::spawn(runtime.clone().maintain(watch.clone()));
     println!("Rust game={} http={} connections={limit} postgres_pool={connections} workers={} worker_source={} logical_cpus={}", game_socket.local_addr()?, http_socket.local_addr()?,workers.worker_threads,workers.source,workers.logical_cpus);
@@ -131,6 +142,7 @@ async fn run(settings:settings::Settings,workers:settings::Workers) -> Result<()
     m?;
     rounds_task.await?;
     snapshot_task.await?;
+    for task in world_tasks {task.await??;}
     Ok(())
 }
 
