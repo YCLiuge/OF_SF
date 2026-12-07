@@ -1,10 +1,14 @@
 # Drop-in supervisor for the existing Windows player entry scheduled task.
 [CmdletBinding()]
 param(
-    [string]$ServerRoot = (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)),
+    [string]$ServerRoot,
     [ValidateRange(1, 65535)][int]$Port = 18447
 )
 $ErrorActionPreference = 'Stop'
+if (-not $ServerRoot) {
+    # PowerShell 5.1 with -File can bind defaults before it sets PSScriptRoot.
+    $ServerRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))
+}
 $release = (Get-Content -Raw -LiteralPath (Join-Path $ServerRoot 'ops\current.json') | ConvertFrom-Json).sha256
 if ($release -notmatch '^[a-f0-9]{64}$') { throw 'Invalid release pointer' }
 $server = Join-Path $ServerRoot "releases\$release\OverField-Server"
