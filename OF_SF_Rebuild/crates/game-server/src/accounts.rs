@@ -115,6 +115,7 @@ impl Accounts {
         Ok(Self {pool,hashes:password_workers::PasswordWorkers::configured()?,open,local_registration,challenges:Default::default(),require_challenge:std::env::var("OFSF_REQUIRE_ACCOUNT_CHALLENGE").as_deref()==Ok("1")})
     }
     pub(crate) fn password_workers(&self)->Value{self.hashes.telemetry()}
+    pub(crate) fn registration_open(&self) -> bool { self.open }
     async fn hash(&self,password:&str,salt:Vec<u8>)->Result<Vec<u8>>{
         if !(8..=128).contains(&password.chars().count()){return Err(Failure(400,"invalid_password"))}
         let permit=self.hashes.acquire().await?;

@@ -1,6 +1,6 @@
 # OverField 原生 Rust 主服
 
-Windows x64 原生主服由一个 `of-game-server.exe` 提供公网 TLS、账号、游戏协议、房间广播、原管理网页和本机管理 API。Tokio 调度玩家连接，PostgreSQL 保存角色、资产和运营设置。服务机需要随包资源和可用的 PostgreSQL。Python 用于开发测试、旧服冷备转换和离线准备客户端资源模板。
+Windows x64 原生主服由一个 `of-game-server.exe` 提供公网 TLS、账号、游戏协议、房间广播和原生管理 API，并内嵌按需加载的网页工作台。Tokio 调度玩家连接，PostgreSQL 保存角色、资产和运营设置。服务机需要随包资源和可用的 PostgreSQL。Python 用于开发测试、旧服冷备转换和离线准备客户端资源模板。
 
 发行包中的 `NATIVE-COVERAGE.json` 列出原服实际注册的 294 个玩法请求、58 个管理操作和 53 项 HTTP 方法与路径，并附同一可执行文件的行为测试记录及 SHA-256。正常启动只需解压后的主服目录、数据库连接和自己的证书。
 
@@ -109,6 +109,8 @@ World/1 的每份公告最多包含 512 名角色。统计单位是“一个来�
 
 `--workers 28` 指定 Tokio 主运行时使用 28 个工作线程，`--workers 56` 可使用 56 个。启动时按命令行、`OFSF_WORKER_THREADS`、`TOKIO_WORKER_THREADS` 的顺序取第一个设置。显式传入 `auto` 使用自动估算。可以在无数据库的环境中运行 `.\of-game-server.exe --workers 28 --runtime-info` 查看解析结果。工作线程数量在进程启动时生效。已启动的实例会在启动日志与 `realm.telemetry.runtime.worker_threads` 显示实际线程数。
 
+管理端使用独立的 Tokio 运行时。工作线程由 `OFSF_ADMIN_WORKER_THREADS` 设置，默认 1。独立 Windows 客户端、本机及远程接入、操作注册表与工作台扩展见[管理端架构](crates/game-server/MANAGEMENT.md)。
+
 Windows 自动值取进程可用逻辑处理器数的 40% 向上取整，至少为 1。在可见 56 逻辑处理器时初始值为 23。这个估算以本地 20 逻辑处理器实测的 8 个工作线程为起点。56 线程机器的最佳值仍需同规格隔离环境实测确定。Linux 自动值使用进程可用逻辑处理器数。`--connections` 单独控制游戏连接容量，`--pg-connections` 单独控制主 PostgreSQL 连接池上限。每个玩家的网络等待由异步任务承担。
 
 账号密码使用旧服相同的 scrypt 参数。其并行作业数通过环境变量 `OFSF_PASSWORD_JOBS` 单独设置，默认 8。每个运行中的作业约需 32 MiB 算法工作内存。短时登录高峰可等待空位，等候位上限为作业数的两倍，最多 64 个，等待期限为 3 秒。管理操作 `realm.telemetry` 的 `runtime.password_workers` 返回运行数、等待数和各自上限。在线游戏和持票恢复可以独立进行。
@@ -126,7 +128,7 @@ $env:OF_ADMIN_TOKEN = [BitConverter]::ToString($buffer).Replace('-', '')
 $env:OF_ADMIN_PORT = '18882'
 ```
 
-管理进程可使用该令牌取得本区服的核心管理员权限。原管理网页地址为 `http://127.0.0.1:18882/admin/`。网页密码登录还需配置独立操作员数据库的连接串 `OFSF_OPERATOR_DATABASE_URL`。首次初始化可从密钥管理环境提供 8 至 128 字符的 `OFSF_ADMIN_INITIAL_PASSWORD` 创建用户名 `root`，完成后可移除该变量。核心管理员可通过 `POST /admin/v1/operators` 创建操作员，提交 `username`、`password` 和 `operations` 数组。变更权限时向 `/admin/v1/operators/permissions` 提交 `username`、当前 `revision` 和新 `operations`，提交成功后该操作员已有会话即时失效。操作员使用浏览器的 HttpOnly 会话 Cookie 登录。每个账户可见和可用的操作以 `/admin/v1/schema` 及 `/admin/v1/openapi.json` 为准。
+管理进程可使用该令牌取得本区服的核心管理员权限。本机管理网页地址为 `http://127.0.0.1:18882/admin/`。网页密码登录还需配置独立操作员数据库的连接串 `OFSF_OPERATOR_DATABASE_URL`。首次初始化可从密钥管理环境提供 8 至 128 字符的 `OFSF_ADMIN_INITIAL_PASSWORD` 创建用户名 `root`，完成后可移除该变量。核心管理员可通过 `POST /admin/v1/operators` 创建操作员，提交 `username`、`password` 和 `operations` 数组。变更权限时向 `/admin/v1/operators/permissions` 提交 `username`、当前 `revision` 和新 `operations`，提交成功后该操作员已有会话即时失效。操作员使用浏览器的 HttpOnly 会话 Cookie 登录。每个账户可见和可用的操作以 `/admin/v1/schema` 及 `/admin/v1/openapi.json` 为准。
 
 | GET 路径（相对于 `/admin/v1/operations/`） | 内容 |
 | --- | --- |

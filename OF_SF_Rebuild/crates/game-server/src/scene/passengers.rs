@@ -53,9 +53,11 @@ impl Mount {
     }
     fn announce(self, room: &Room, rider: u32, sitting: bool, echo: bool) {
         let (id, body) = self.event(rider, sitting);
+        let event =
+            crate::network::Broadcast::new(id, body).expect("server-encoded passenger event");
         for (&uid, m) in &room.members {
-            if echo || uid != rider {
-                offer(&m.peer, id, &body)
+            if m.peer.room_team() == 0 && (echo || uid != rider) {
+                event.offer(&m.peer);
             }
         }
     }
@@ -201,7 +203,13 @@ impl Scene {
         else {
             return (583, seat);
         };
-        if p.room_team()!=0 || r.members.get(&owner).is_some_and(|m|m.peer.room_team()!=0){return (583,seat)}
+        if p.room_team() != 0
+            || r.members
+                .get(&owner)
+                .is_some_and(|m| m.peer.room_team() != 0)
+        {
+            return (583, seat);
+        }
         if !sitting {
             let Some(previous) = rider.mount.filter(|m| m.kind == kind && m.owner == owner) else {
                 return (583, seat);

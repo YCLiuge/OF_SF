@@ -14,7 +14,7 @@ def exercise(legacy,peer,dsn,pb,connect):
     def rpc(s,name,packet=None,**fields):return call(s,name,packet or next(seq),**fields)
     def frames(s):
         s.sendall(encode(MsgId.PlayerPingReq,pb.PlayerPingReq().SerializeToString(),3888));out=[]
-        kinds=("PopEmojiNotice","PlaceCampFireNotice","RemoveCampFireNotice","SceneInterActionPlayStatusNotice","SendActionNotice","SendActionStudyNotice","ActionStudyNotice","SendMultipleActionCompleteNotice","ClapResultNotice","ThrowDiceNotice","ThrowDiceResultNotice","ServerSceneSyncDataNotice","AchieveActionUnLockNotice")
+        kinds=("PopEmojiNotice","PlaceCampFireNotice","RemoveCampFireNotice","SceneInterActionPlayStatusNotice","SendActionNotice","SendActionStudyNotice","ActionStudyNotice","SendMultipleActionCompleteNotice","ClapResultNotice","ThrowDiceNotice","ThrowDiceResultNotice","ServerSceneSyncDataNotice","AchieveActionUnLockNotice","SceneSitChairRsp")
         known={getattr(MsgId,k):getattr(pb,k) for k in kinds}
         while True:
             h,raw=receive(s)
@@ -31,6 +31,12 @@ def exercise(legacy,peer,dsn,pb,connect):
     assert rpc(a,"PopEmoji",emoji_id=612033).status==12
     assert rpc(a,"PopEmoji",emoji_id=101).status==1
     assert notices(b,"PopEmojiNotice")[0].from_player_id==owner and not notices(c,"PopEmojiNotice")
+    for sitting in (True, False):
+        for _ in range(2):
+            assert rpc(a,"SceneSitChair",chair_id=1,seat_id=0,is_sit=sitting).status==1
+        seen=notices(b,"SceneSitChairRsp")
+        assert [(v.player_id,v.chair_id,v.is_sit) for v in seen]==[(owner,1,sitting)]
+        assert not notices(c,"SceneSitChairRsp")
     act=pb.ScenePlayerActionStatus(id=39,value1=101)
     assert rpc(a,"SceneInterActionPlayStatus",push_type=2,action_status=act).status==1
     assert notices(b,"SceneInterActionPlayStatusNotice")[0].action_status==act and not notices(c,"SceneInterActionPlayStatusNotice")
@@ -82,7 +88,17 @@ def exercise(legacy,peer,dsn,pb,connect):
         assert rpc(b,"ChangeMusicalItem",source=1,musical_item_instance_id=43212).musical_item_id==item
         first=rpc(a,"PlayMusicNote",music_note_id=song);assert first.status==1 and rpc(b,"PlayMusicNote",music_note_id=song,join_player_id=owner).start_time==first.start_time
         assert rpc(c,"PlayMusicNote",music_note_id=song,join_player_id=owner).status==3
+        def student_music():
+            return [action.player for v in notices(a,"ServerSceneSyncDataNotice") for row in v.data
+                    if row.player_id==student for action in row.server_data
+                    if action.action_type==pb.SceneActionType_UPDATE_MUSICAL_ITEM]
+        assert student_music()[-1].playing_music_note.start_time==first.start_time
+        assert rpc(b,"PlayMusicNote",music_note_id=song,join_player_id=owner).start_time==first.start_time
+        assert not student_music()
         assert rpc(b,"PlayMusicNote").status==1
+        assert not student_music()[-1].HasField("playing_music_note")
+        assert rpc(b,"PlayMusicNote").status==1
+        assert not student_music()
         clip=10043;cfg=json.loads((legacy/"resources/data/Expression.json").read_bytes())
         cond={g['achieve_condition_i_d'] for m in cfg['expression']['datas'] for g in m['expression_group_info'] if g.get('is_study') and g['action_i_d']==clip}
         manuals=[r['param'][0] for r in json.loads((legacy/'resources/data/Achieve.json').read_bytes())['achieve']['datas'] if r.get('i_d') in cond]

@@ -4,7 +4,7 @@ use crate::auth::{self, Player};
 use crate::proto::{PlayerLoginReq, VerifyLoginTokenReq};
 use crate::wire::{self, Packet};
 mod budget;
-use budget::{Charge,OutputBudget};
+use budget::{Charge, OutputBudget};
 use prost::{bytes::Bytes, Message};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -32,7 +32,11 @@ pub trait GameRuntime: Send + Sync + 'static {
         token: &str,
         claimed_slot: Option<&str>,
     ) -> impl Future<Output = io::Result<Option<Player>>> + Send;
-    fn local_launcher(&self,_socket:crate::accounts::seats::Endpoints,_req:&VerifyLoginTokenReq)->impl Future<Output=io::Result<Option<Player>>>+Send{
+    fn local_launcher(
+        &self,
+        _socket: crate::accounts::seats::Endpoints,
+        _req: &VerifyLoginTokenReq,
+    ) -> impl Future<Output = io::Result<Option<Player>>> + Send {
         std::future::ready(Ok(None))
     }
     /// Promote the reserved SQL epoch only after the prior owner has finished
@@ -41,7 +45,9 @@ pub trait GameRuntime: Send + Sync + 'static {
         std::future::ready(Ok(true))
     }
     fn dispatch(&self, peer: &Peer, packet: Packet) -> impl Future<Output = io::Result<()>> + Send;
-    fn flush_committed(&self,_peer:&Peer)->impl Future<Output=io::Result<()>>+Send{std::future::ready(Ok(()))}
+    fn flush_committed(&self, _peer: &Peer) -> impl Future<Output = io::Result<()>> + Send {
+        std::future::ready(Ok(()))
+    }
     fn login_location(
         &self,
         peer: &Peer,
@@ -59,14 +65,21 @@ pub(crate) struct Broadcast {
     body: Bytes,
 }
 impl Broadcast {
-    /// Federated peer snapshots already contain native IDs assigned by the remote home node.
-    pub(crate) fn from_wire_ids(msg_id:u32,body:Bytes)->Self {Self{msg_id,body}}
-    pub(crate) fn new(msg_id:u32,body:Bytes)->io::Result<Self>{
-        let body=crate::identities::packet(msg_id,body,crate::identities::Direction::Output)?;
-        Ok(Self{msg_id,body})
+    /// The producer has already resolved the IDs in this message to native IDs.
+    pub(crate) fn from_wire_ids(msg_id: u32, body: Bytes) -> Self {
+        Self { msg_id, body }
     }
-    pub(crate) fn offer(&self,peer:&Peer){
-        if peer.enqueue(self.msg_id,0,self.body.clone()).is_err(){peer.disconnect();}
+    pub(crate) fn new(msg_id: u32, body: Bytes) -> io::Result<Self> {
+        let body = crate::identities::packet(msg_id, body, crate::identities::Direction::Output)?;
+        Ok(Self { msg_id, body })
+    }
+    pub(crate) fn offer(&self, peer: &Peer) {
+        // enqueue closes a pressured stream itself. A publisher-side encoding
+        // error is independent of the health of this recipient's socket.
+        let _ = peer.enqueue(self.msg_id, 0, self.body.clone());
+    }
+    pub(crate) fn fits_wire(&self) -> bool {
+        self.body.len() <= wire::MAX_BODY
     }
 }
 
@@ -83,13 +96,13 @@ const VERSION_LABEL_BYTES: usize = 512;
 const PEER_FRAMES: usize = 512;
 static PRESSURE_CLOSES: AtomicU64 = AtomicU64::new(0);
 static FULL_ADMISSIONS: AtomicU64 = AtomicU64::new(0);
-static METERS: Mutex<Option<(Weak<Server>,Weak<rebuild_gateway::Admission>)>> = Mutex::new(None);
+static METERS: Mutex<Option<(Weak<Server>, Weak<rebuild_gateway::Admission>)>> = Mutex::new(None);
 
 #[derive(Default)]
 pub struct NetworkMetrics {
     pub used: usize,
-    pub tls_connections:usize,
-    pub tls_admission_rejections:u64,
+    pub tls_connections: usize,
+    pub tls_admission_rejections: u64,
     pub queued_output_bytes: usize,
     pub charged_input_bytes: usize,
     pub pressure_closes: u64,
@@ -106,10 +119,11 @@ pub fn metrics() -> NetworkMetrics {
     let (Some(server), Some(permits)) = (server.upgrade(), permits.upgrade()) else {
         return NetworkMetrics::default();
     };
-    let (tls_connections,tls_admission_rejections)=permits.transport_usage();
+    let (tls_connections, tls_admission_rejections) = permits.transport_usage();
     NetworkMetrics {
         used: permits.usage().1,
-        tls_connections,tls_admission_rejections,
+        tls_connections,
+        tls_admission_rejections,
         queued_output_bytes: OUTPUT_BYTES - server.output.available_permits(),
         charged_input_bytes: INPUT_BYTES - server.input.available_permits(),
         pressure_closes: PRESSURE_CLOSES.load(Ordering::Relaxed),
@@ -136,10 +150,26 @@ pub(crate) fn current_peer(uid: u32) -> Option<Peer> {
 pub fn online(uid: u32) -> bool {
     current_peer(uid).is_some_and(|p| !*p.closed.borrow())
 }
-pub(crate) async fn acquire_owner(uid:u32)->Result<Option<tokio::sync::OwnedMutexGuard<()>>,tokio::time::error::Elapsed>{
-    let server=METERS.lock().expect("network meters").as_ref().and_then(|m|m.0.upgrade());
-    let gate=server.and_then(|s|s.active.lock().expect("owner registry").by_uid.get(&uid).map(|o|o.gate.clone()));
-    match gate{Some(g)=>timeout(HANDOFF,g.lock_owned()).await.map(Some),None=>Ok(None)}
+pub(crate) async fn acquire_owner(
+    uid: u32,
+) -> Result<Option<tokio::sync::OwnedMutexGuard<()>>, tokio::time::error::Elapsed> {
+    let server = METERS
+        .lock()
+        .expect("network meters")
+        .as_ref()
+        .and_then(|m| m.0.upgrade());
+    let gate = server.and_then(|s| {
+        s.active
+            .lock()
+            .expect("owner registry")
+            .by_uid
+            .get(&uid)
+            .map(|o| o.gate.clone())
+    });
+    match gate {
+        Some(g) => timeout(HANDOFF, g.lock_owned()).await.map(Some),
+        None => Ok(None),
+    }
 }
 pub fn kick_through(uid: u32, epoch: i64) -> bool {
     current_peer(uid).is_some_and(|p| p.player.epoch <= epoch && !p.closed.send_replace(true))
@@ -147,6 +177,7 @@ pub fn kick_through(uid: u32, epoch: i64) -> bool {
 
 struct Outbound {
     packet: Packet,
+    pong_queued_at: Option<Instant>,
     // Capacity is charged until the entire frame is written.
     _peer_bytes: OwnedSemaphorePermit,
     _capacity: Charge,
@@ -166,11 +197,18 @@ pub struct Peer {
     pub(crate) secondary_receipts: Arc<crate::accounts::secondary::Receipts>,
     pub(crate) gesture_receipts: Arc<crate::scene::actions::Memory>,
     pub(crate) update_warning: Arc<std::sync::atomic::AtomicI64>,
-    pub(crate) field_challenge: Arc<Mutex<Option<(u32,u32,u32)>>>,
-    pub(crate) active_flag: Arc<Mutex<Option<(u32,u32,u32)>>>,
+    pub(crate) field_challenge: Arc<Mutex<Option<(u32, u32, u32)>>>,
+    pub(crate) active_flag: Arc<Mutex<Option<(u32, u32, u32)>>>,
     pub(crate) field_data: Arc<Mutex<crate::economy::life::field::Field>>,
     pub(crate) field_view: Arc<Mutex<crate::dungeon::field::Views>>,
-    pub(crate) field_bests: Arc<Mutex<std::collections::HashMap<u32,std::collections::BTreeMap<u32,crate::proto::ChallengeData>>>>,
+    pub(crate) field_bests: Arc<
+        Mutex<
+            std::collections::HashMap<
+                u32,
+                std::collections::BTreeMap<u32, crate::proto::ChallengeData>,
+            >,
+        >,
+    >,
     pub(crate) plaza_on_login: Arc<AtomicBool>,
     pub(crate) mp_room: Arc<std::sync::atomic::AtomicU32>,
     pub(crate) fireworks_show: Arc<std::sync::atomic::AtomicU64>,
@@ -179,11 +217,12 @@ pub struct Peer {
     pub(crate) life_study_due: Arc<std::sync::atomic::AtomicI64>,
     pub(crate) fishing_cast: Arc<Mutex<Option<crate::economy::life::fishing::Cast>>>,
     pub(crate) consumable_deadline: Arc<std::sync::atomic::AtomicI64>,
-    profile_token: Option<(usize,[u8;32])>,
+    profile_token: Option<(usize, [u8; 32])>,
     pub(crate) prayer_active: Arc<AtomicBool>,
     pub(crate) prayer_notices: Arc<AtomicBool>,
-    pub(crate) skipped_stories:Arc<Mutex<std::collections::BTreeSet<u32>>>,
-    pub(crate) region_devices:Arc<Mutex<std::collections::BTreeMap<(u32,u32),crate::proto::AreaData>>>,
+    pub(crate) skipped_stories: Arc<Mutex<std::collections::BTreeSet<u32>>>,
+    pub(crate) region_devices:
+        Arc<Mutex<std::collections::BTreeMap<(u32, u32), crate::proto::AreaData>>>,
     pub(crate) activity_refresh_at: Arc<std::sync::atomic::AtomicI64>,
     pub(crate) activity_policy_version: Arc<std::sync::atomic::AtomicU64>,
     pub(crate) sign_activity_ids: Arc<Mutex<Vec<u32>>>,
@@ -200,17 +239,27 @@ pub struct Peer {
     control: Arc<Semaphore>,
 }
 
-fn fingerprint(text:&str)->Option<(usize,[u8;32])>{
-    use sha2::{Sha256,Digest};
-    (!text.is_empty()&&text.chars().count()<=180).then(||(text.len(),Sha256::digest(text.as_bytes()).into()))
+fn fingerprint(text: &str) -> Option<(usize, [u8; 32])> {
+    use sha2::{Digest, Sha256};
+    (!text.is_empty() && text.chars().count() <= 180)
+        .then(|| (text.len(), Sha256::digest(text.as_bytes()).into()))
 }
 impl Peer {
-    pub(crate) fn permits_profile_text(&self,value:&str)->bool{
-        use sha2::{Sha256,Digest};
-        if !self.player.slot.is_empty()&&value.contains(&self.player.slot){return false}
-        self.profile_token.is_none_or(|(length,digest)|!value.as_bytes().windows(length).any(|part|Sha256::digest(part)[..]==digest))
+    pub(crate) fn permits_profile_text(&self, value: &str) -> bool {
+        use sha2::{Digest, Sha256};
+        if !self.player.slot.is_empty() && value.contains(&self.player.slot) {
+            return false;
+        }
+        self.profile_token.is_none_or(|(length, digest)| {
+            !value
+                .as_bytes()
+                .windows(length)
+                .any(|part| Sha256::digest(part)[..] == digest)
+        })
     }
-    pub fn room_team(&self)->u32{self.mp_room.load(std::sync::atomic::Ordering::Acquire)}
+    pub fn room_team(&self) -> u32 {
+        self.mp_room.load(std::sync::atomic::Ordering::Acquire)
+    }
     fn new(
         player: Player,
         generation: u64,
@@ -247,7 +296,8 @@ impl Peer {
                 consumable_deadline: Arc::default(),
                 profile_token: None,
                 prayer_active: Arc::default(),
-                skipped_stories:Arc::default(),region_devices:Arc::default(),
+                skipped_stories: Arc::default(),
+                region_devices: Arc::default(),
                 prayer_notices: Arc::default(),
                 activity_refresh_at: Arc::default(),
                 activity_policy_version: Arc::default(),
@@ -271,10 +321,10 @@ impl Peer {
     /// Never wait on a recipient's socket from a scene or another player's task.
     /// Overflow disconnects the lagging stream, preserving order until close.
     pub fn send(&self, msg_id: u32, packet_id: u32, body: Bytes) -> io::Result<()> {
-        let body=crate::identities::packet(msg_id,body,crate::identities::Direction::Output)?;
-        self.enqueue(msg_id,packet_id,body)
+        let body = crate::identities::packet(msg_id, body, crate::identities::Direction::Output)?;
+        self.enqueue(msg_id, packet_id, body)
     }
-    fn enqueue(&self,msg_id:u32,packet_id:u32,body:Bytes)->io::Result<()> {
+    fn enqueue(&self, msg_id: u32, packet_id: u32, body: Bytes) -> io::Result<()> {
         if msg_id == 0 || body.len() > wire::MAX_BODY {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -294,18 +344,22 @@ impl Peer {
             let local = self.bytes.clone().try_acquire_many_owned(weight).ok()?;
             // Bulk data cannot consume another socket's small control reserve.
             // Both paths still enter the same FIFO and obey the peer byte cap.
-            let capacity = self.total.charge(self.player.uid,weight)
-                .or_else(|| {
-                    if weight <= CONTROL_FRAME
-                        && matches!(msg_id, 1002 | 1004 | 1008 | 1010 | 1212 | 1214)
-                    {
-                        self.control.clone().try_acquire_many_owned(weight).ok().map(Charge::one)
-                    } else {
-                        None
-                    }
-                })?;
+            let capacity = self.total.charge(self.player.uid, weight).or_else(|| {
+                if weight <= CONTROL_FRAME
+                    && matches!(msg_id, 1002 | 1004 | 1008 | 1010 | 1212 | 1214)
+                {
+                    self.control
+                        .clone()
+                        .try_acquire_many_owned(weight)
+                        .ok()
+                        .map(Charge::one)
+                } else {
+                    None
+                }
+            })?;
             self.queue
                 .try_send(Outbound {
+                    pong_queued_at: (msg_id == 1008).then(Instant::now),
                     packet: Packet {
                         msg_id,
                         packet_id,
@@ -338,7 +392,11 @@ impl Peer {
 
     #[cfg(test)]
     pub fn for_test(player: Player, generation: u64) -> (Self, TestOutbox) {
-        let (peer, out) = Self::new(player, generation, Arc::new(OutputBudget::new(OUTPUT_BYTES)));
+        let (peer, out) = Self::new(
+            player,
+            generation,
+            Arc::new(OutputBudget::new(OUTPUT_BYTES)),
+        );
         (peer, TestOutbox(out))
     }
 }
@@ -371,12 +429,22 @@ async fn stopped(rx: &mut watch::Receiver<bool>) {
 }
 
 pub(crate) fn pong(peer: &Peer, packet: &Packet) -> io::Result<()> {
-    use crate::proto::{PlayerPingReq,PlayerPingRsp};
-    let request=PlayerPingReq::decode(packet.body.clone()).map_err(io::Error::other)?;
-    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-    peer.send(1008,packet.packet_id,PlayerPingRsp{
-        status:1,client_time_ms:request.client_time_ms,server_time_ms:now.as_millis() as i64,
-    }.encode_to_vec().into())
+    use crate::proto::{PlayerPingReq, PlayerPingRsp};
+    let request = PlayerPingReq::decode(packet.body.clone()).map_err(io::Error::other)?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    peer.send(
+        1008,
+        packet.packet_id,
+        PlayerPingRsp {
+            status: 1,
+            client_time_ms: request.client_time_ms,
+            server_time_ms: now.as_millis() as i64,
+        }
+        .encode_to_vec()
+        .into(),
+    )
 }
 
 fn next_sequence(msg_id: u32, seq: &mut u32) -> u32 {
@@ -392,19 +460,19 @@ async fn write_batch<W: AsyncWrite + Unpin>(
     writer: &mut W,
     frames: &[Outbound],
     seq: &mut u32,
-    small:&mut Vec<u8>,
+    small: &mut Vec<u8>,
 ) -> io::Result<()> {
     // A game header contains four u32 varints. Coalesce short updates in a
     // reusable socket-local buffer; inventory snapshots keep their shared bodies.
-    let footprint:usize=frames.iter().map(|f|26+f.packet.body.len()).sum();
-    if footprint<=2048 {
+    let footprint: usize = frames.iter().map(|f| 26 + f.packet.body.len()).sum();
+    if footprint <= 2048 {
         small.clear();
         small.reserve(footprint);
         for out in frames {
-            wire::append_header(small,&out.packet,next_sequence(out.packet.msg_id,seq));
+            wire::append_header(small, &out.packet, next_sequence(out.packet.msg_id, seq));
             small.extend_from_slice(&out.packet.body);
         }
-        return writer.write_all(small).await
+        return writer.write_all(small).await;
     }
     let heads: Vec<_> = frames
         .iter()
@@ -436,7 +504,7 @@ async fn writer<W: AsyncWrite + Unpin>(
 ) -> io::Result<()> {
     let mut sequence = 1;
     let mut batch = Vec::with_capacity(32);
-    let mut small=Vec::new();
+    let mut small = Vec::new();
     loop {
         let received = tokio::select! {
             biased;
@@ -456,10 +524,14 @@ async fn writer<W: AsyncWrite + Unpin>(
         // Finish a batch already handed to the transport at a frame boundary.
         // A blocked writer still releases its permits within the write timeout.
         let started = Instant::now();
+        for queued_at in batch.iter().filter_map(|frame| frame.pong_queued_at) {
+            delay::PONG_QUEUE.record(1008, started.duration_since(queued_at));
+        }
         let result = timeout(write_timeout, async {
-            write_batch(&mut socket, &batch, &mut sequence,&mut small).await?;
+            write_batch(&mut socket, &batch, &mut sequence, &mut small).await?;
             socket.flush().await
-        }).await;
+        })
+        .await;
         delay::WRITE.record(batch[0].packet.msg_id, started.elapsed());
         result??;
         batch.clear();
@@ -547,8 +619,9 @@ pub(crate) struct Server {
 impl Server {
     pub(crate) fn shared(admissions: &Arc<rebuild_gateway::Admission>) -> Arc<Self> {
         delay::start();
-        let server=Arc::new(Self::new());
-        *METERS.lock().expect("network meters")=Some((Arc::downgrade(&server),Arc::downgrade(admissions)));
+        let server = Arc::new(Self::new());
+        *METERS.lock().expect("network meters") =
+            Some((Arc::downgrade(&server), Arc::downgrade(admissions)));
         server
     }
     fn new() -> Self {
@@ -589,22 +662,31 @@ async fn gameplay<R: GameRuntime, S: AsyncRead + Unpin>(
         // An idle old socket can still acknowledge its own clock while PG is
         // resolving ownership. Pending HUD publication stays on its next normal
         // tick if it remains the owner. No gameplay state crosses this gate.
-        let _dispatch = if logged_in && packet.msg_id==1007 {
+        let _dispatch = if logged_in && packet.msg_id == 1007 {
             match lane.try_lock() {
-                Ok(guard)=>guard,
-                Err(_)=>{pong(peer,&packet)?;continue}
+                Ok(guard) => guard,
+                Err(_) => {
+                    pong(peer, &packet)?;
+                    continue;
+                }
             }
-        }else{tokio::select! {
-            biased;
-            _=stopped(&mut close)=>return Ok(()),
-            _=stopped(&mut shutdown)=>return Ok(()),
-            permit=lane.lock()=>permit,
-        }};
+        } else {
+            tokio::select! {
+                biased;
+                _=stopped(&mut close)=>return Ok(()),
+                _=stopped(&mut shutdown)=>return Ok(()),
+                permit=lane.lock()=>permit,
+            }
+        };
         if *close.borrow() {
             return Ok(());
         }
         delay::SESSION_GATE.record(packet.msg_id, ready.elapsed());
-        packet.body=crate::identities::packet(packet.msg_id,packet.body,crate::identities::Direction::Input)?;
+        packet.body = crate::identities::packet(
+            packet.msg_id,
+            packet.body,
+            crate::identities::Direction::Input,
+        )?;
         if logged_in {
             // Finish an already running authority transaction before a new
             // session for this UID is allowed to enter the room.
@@ -617,7 +699,8 @@ async fn gameplay<R: GameRuntime, S: AsyncRead + Unpin>(
                     runtime.flush_committed(peer).await?;
                 }
                 Ok::<_, io::Error>(())
-            }.await;
+            }
+            .await;
             delay::DISPATCH.record(message, started.elapsed());
             result?;
             if logout {
@@ -652,10 +735,14 @@ async fn gameplay<R: GameRuntime, S: AsyncRead + Unpin>(
     }
 }
 
-async fn connection<R: GameRuntime, S: AsyncRead + Unpin, W: AsyncWrite + Unpin + Send + 'static>(
+async fn connection<
+    R: GameRuntime,
+    S: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+>(
     mut reader: S,
     mut w: W,
-    public_ticket: Option<(u32,String)>,
+    public_ticket: Option<(u32, String)>,
     endpoints: Option<crate::accounts::seats::Endpoints>,
     server: Arc<Server>,
     runtime: Arc<R>,
@@ -695,7 +782,11 @@ async fn connection<R: GameRuntime, S: AsyncRead + Unpin, W: AsyncWrite + Unpin 
         };
         let mut frame = wire::header(&denied, 0);
         frame.extend_from_slice(&denied.body);
-        timeout(HELLO, async {w.write_all(&frame).await?;w.flush().await}).await??;
+        timeout(HELLO, async {
+            w.write_all(&frame).await?;
+            w.flush().await
+        })
+        .await??;
         Ok(())
     }
     let Some(player) = player else {
@@ -704,7 +795,7 @@ async fn connection<R: GameRuntime, S: AsyncRead + Unpin, W: AsyncWrite + Unpin 
     let uid = player.uid;
     let generation = server.generation.fetch_add(1, Ordering::Relaxed);
     let (mut peer, outgoing) = Peer::new(player, generation, server.output.clone());
-    peer.profile_token=profile_token;
+    peer.profile_token = profile_token;
     let lane = server.active.lock().expect("owner registry").reserve(&peer);
     let handoff = if let Some(lane) = &lane {
         tokio::select! {
@@ -767,7 +858,7 @@ async fn connection<R: GameRuntime, S: AsyncRead + Unpin, W: AsyncWrite + Unpin 
     let verified = peer.send(
         auth::VERIFY_RSP,
         packet_id,
-        auth::verified_channel(&peer.player,channel),
+        auth::verified_channel(&peer.player, channel),
     );
     // The successful replacement owns cleanup of the previous session. The
     // retired reader sees a different owner and cannot clean it a second time.
@@ -830,28 +921,61 @@ pub async fn serve<R: GameRuntime>(
     if max_connections == 0 || max_connections > Semaphore::MAX_PERMITS {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    serve_with_admission(listener,runtime,rebuild_gateway::Admission::new(max_connections,0),shutdown).await
+    serve_with_admission(
+        listener,
+        runtime,
+        rebuild_gateway::Admission::new(max_connections, 0),
+        shutdown,
+    )
+    .await
 }
 #[cfg(test)]
-pub async fn serve_with_admission<R: GameRuntime>(listener:TcpListener,runtime:Arc<R>,admissions:Arc<rebuild_gateway::Admission>,shutdown:watch::Receiver<bool>)->io::Result<()>{
-    let server=Server::shared(&admissions);
-    serve_tcp(listener,runtime,server,admissions,shutdown).await
+pub async fn serve_with_admission<R: GameRuntime>(
+    listener: TcpListener,
+    runtime: Arc<R>,
+    admissions: Arc<rebuild_gateway::Admission>,
+    shutdown: watch::Receiver<bool>,
+) -> io::Result<()> {
+    let server = Server::shared(&admissions);
+    serve_tcp(listener, runtime, server, admissions, shutdown).await
 }
 
-pub(crate) async fn serve_tls<R:GameRuntime>(mut reader:rebuild_gateway::GameRead,writer:rebuild_gateway::GameWrite,runtime:Arc<R>,server:Arc<Server>,admissions:Arc<rebuild_gateway::Admission>,mut shutdown:watch::Receiver<bool>)->io::Result<()>{
-    let ticket=tokio::select!{
+pub(crate) async fn serve_tls<R: GameRuntime>(
+    mut reader: rebuild_gateway::GameRead,
+    writer: rebuild_gateway::GameWrite,
+    runtime: Arc<R>,
+    server: Arc<Server>,
+    admissions: Arc<rebuild_gateway::Admission>,
+    mut shutdown: watch::Receiver<bool>,
+) -> io::Result<()> {
+    let ticket = tokio::select! {
         biased;
         _=stopped(&mut shutdown)=>return Ok(()),
         result=rebuild_gateway::native_ticket(&mut reader)=>result?,
     };
-    let Some(_slot)=admissions.game() else{
-        FULL_ADMISSIONS.fetch_add(1,Ordering::Relaxed);
+    let Some(_slot) = admissions.game() else {
+        FULL_ADMISSIONS.fetch_add(1, Ordering::Relaxed);
         return Ok(());
     };
-    connection(reader,writer,Some(ticket),None,server,runtime,shutdown).await
+    connection(
+        reader,
+        writer,
+        Some(ticket),
+        None,
+        server,
+        runtime,
+        shutdown,
+    )
+    .await
 }
 
-pub(crate) async fn serve_tcp<R:GameRuntime>(listener:TcpListener,runtime:Arc<R>,server:Arc<Server>,admissions:Arc<rebuild_gateway::Admission>,mut shutdown:watch::Receiver<bool>)->io::Result<()>{
+pub(crate) async fn serve_tcp<R: GameRuntime>(
+    listener: TcpListener,
+    runtime: Arc<R>,
+    server: Arc<Server>,
+    admissions: Arc<rebuild_gateway::Admission>,
+    mut shutdown: watch::Receiver<bool>,
+) -> io::Result<()> {
     let mut tasks = JoinSet::new();
     loop {
         tokio::select! {

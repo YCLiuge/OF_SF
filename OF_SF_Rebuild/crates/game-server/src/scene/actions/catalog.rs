@@ -9,6 +9,7 @@ use std::{
 #[derive(Clone, Copy)]
 pub(super) struct Pair {
     pub lead: u32,
+    pub guest: u32,
     pub need: u32,
     pub intimacy: i64,
 }
@@ -116,6 +117,7 @@ pub(crate) fn load(root: &Path) -> Result<()> {
                     clip,
                     Pair {
                         lead: n(&m["starter_play_action_i_d"]),
+                        guest: n(&m["requester_play_action_i_d"]),
                         need: n(&m["player_number"]).saturating_sub(1),
                         intimacy: m["intimacy_limit"].as_i64().unwrap_or(-1),
                     },

@@ -1,4 +1,4 @@
-import { api, state, h, svgIcon, fmtNum, fmtBytes, fmtDuration, fmtPlayerActivity, copyText, notify, LIFECYCLE_LABELS } from './api.js';
+import { api, state, h, svgIcon, fmtNum, fmtBytes, fmtDuration, fmtPlayerActivity, copyText, notify, LIFECYCLE_LABELS, capacityEditorRange } from './api.js';
 
 const POLL_KEY = 'of_sf_overview_poll';
 const POLL_STEPS = [0, 15, 30];
@@ -24,6 +24,7 @@ export async function renderOverview(host, ctx) {
     }
   }
 
+  ctx.onDispose(clearPoll);
   host.replaceChildren(
     h('div', 'wb-header',
       h('div', null,
@@ -36,22 +37,7 @@ export async function renderOverview(host, ctx) {
 
   let tel;
   try {
-    if (state.operations['realm.telemetry']) {
-      tel = await api('realm.telemetry');
-    } else {
-      const [st, cap] = await Promise.all([
-        api('realm.status'),
-        state.operations['capacity.get'] ? api('capacity.get') : Promise.resolve({ limit: 96, used: null }),
-      ]);
-      tel = {
-        status: st, capacity: cap,
-        runtime: { registration: 'open', bind: '127.0.0.1', http_port: 18881, game_port: 11033, read_workers: 0, send_mode: 'shared' },
-        storage: { game_bytes: 0, wal_bytes: 0, identity_bytes: 0, total_bytes: 0 },
-        counts: { pending_reports: 0, photos: 0, active_notices: 0, mail_batches: 0, active_codes: 0, gm_grants: 0, gacha_draws: 0, online_characters: 0 },
-        world: { enabled_pools: [], configured_pools: 0, events: { total: 0, enabled: 0 }, blessings: { total: 0, enabled: 0 }, plaza: null, release: null, recent_notices: [] },
-        recent_players: [],
-      };
-    }
+    tel = await api('realm.telemetry');
   } catch (err) {
     host.replaceChildren(h('div', 'alert-banner danger', '读取总览失败：' + err.message));
     return;
@@ -73,18 +59,19 @@ export async function renderOverview(host, ctx) {
   /* Inline Capacity Editor with Synchronized Slider + Number Input */
   const capEditor = h('form', 'cap-editor');
   capEditor.hidden = true;
-  const initCap = String(cap.limit ?? 96);
+  const limits = capacityEditorRange();
+  const initCap = String(cap.limit ?? limits.min);
   const capInput = h('input', {
-    type: 'number', min: '1', max: '4096', step: '1', required: true,
+    type: 'number', min: limits.min, max: limits.max, step: '1', required: true,
     value: initCap, 'aria-label': '最大同时连接数',
   });
   const capRange = h('input', {
-    type: 'range', min: '1', max: '4096', step: '1',
+    type: 'range', min: limits.min, max: limits.max, step: '1',
     value: initCap, 'aria-label': '拖动调节最大同时连接数',
   });
   capInput.addEventListener('input', () => {
     const v = Number(capInput.value);
-    if (v >= 1 && v <= 4096) capRange.value = String(v);
+    if (v >= limits.min && v <= limits.max) capRange.value = String(v);
   });
   capRange.addEventListener('input', () => {
     capInput.value = capRange.value;
@@ -93,7 +80,7 @@ export async function renderOverview(host, ctx) {
   const capSaveBtn = h('button', { type: 'submit', class: 'solid-btn sm' }, '应用上限');
   const capCancelBtn = h('button', { type: 'button', class: 'ghost-btn sm', onClick: () => { capEditor.hidden = true; } }, '收起');
   const presetWrap = h('div', 'qty-presets',
-    ...[96, 512, 1024, 2048, 4096].map(n =>
+    ...[96, 512, 2048, 4096, 16384].filter(n => n >= limits.min && n <= limits.max).map(n =>
       h('button', {
         type: 'button', class: 'ghost-btn xs mono',
         onClick: () => { capInput.value = String(n); capRange.value = String(n); },
@@ -101,7 +88,7 @@ export async function renderOverview(host, ctx) {
     )
   );
   capEditor.append(
-    h('strong', null, '并发连接容量调节（1–4096，在线热更新）：'),
+    h('strong', null, `并发连接容量调节（${limits.min}–${limits.max}，在线热更新）`),
     capRange,
     capInput,
     presetWrap,
@@ -111,8 +98,8 @@ export async function renderOverview(host, ctx) {
   capEditor.onsubmit = async e => {
     e.preventDefault();
     const limit = Number(capInput.value);
-    if (!Number.isInteger(limit) || limit < 1 || limit > 4096) {
-      notify('请输入 1 至 4096 之间的整数');
+    if (!Number.isInteger(limit) || limit < limits.min || limit > limits.max) {
+      notify(`请输入 ${limits.min} 至 ${limits.max} 之间的整数`);
       return;
     }
     capSaveBtn.disabled = true;
@@ -120,7 +107,7 @@ export async function renderOverview(host, ctx) {
     try {
       await api('capacity.set', { limit });
       notify(`连接上限已更新为 ${limit}`);
-      await renderOverview(host, ctx);
+      await ctx.go('overview');
     } catch (err) {
       notify(err.message);
       capSaveBtn.disabled = false;
@@ -137,7 +124,7 @@ export async function renderOverview(host, ctx) {
         schedulePoll();
         return;
       }
-      renderOverview(host, ctx);
+      ctx.go('overview');
     }, pollSec * 1000);
   }
 
@@ -158,7 +145,7 @@ export async function renderOverview(host, ctx) {
   const header = h('div', 'wb-header',
     h('div', null,
       h('h1', 'wb-title', '运行总览'),
-      h('p', 'wb-sub', `实例目录：${st.state || '—'} · 采样于 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`)
+        h('p', 'wb-sub', `实例存储：${tel.database?.name || st.state || '—'} · 采样于 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`)
     ),
     h('div', 'wb-actions',
       pollBtn,
@@ -166,7 +153,7 @@ export async function renderOverview(host, ctx) {
         type: 'button', class: 'ghost-btn sm',
         onClick: () => { capEditor.hidden = !capEditor.hidden; if (!capEditor.hidden) capInput.focus(); },
       }, '调整连接上限'),
-      h('button', { type: 'button', class: 'solid-btn sm', onClick: () => { clearPoll(); renderOverview(host, ctx); } }, '立即刷新')
+      h('button', { type: 'button', class: 'solid-btn sm', onClick: () => { clearPoll(); ctx.go('overview'); } }, '立即刷新')
     )
   );
 
@@ -181,12 +168,10 @@ export async function renderOverview(host, ctx) {
       rt.pid && h('span', 'rt-item mono', h('span', null, 'PID'), String(rt.pid)),
       rt.uptime_seconds !== undefined && h('span', 'rt-item mono', h('span', null, '运行时长'), fmtDuration(rt.uptime_seconds)),
       h('span', 'rt-sep'),
-      h('span', 'rt-item', h('span', null, '账号注册'), h('span', rt.registration === 'open' ? 'tag ok' : 'tag', rt.registration === 'open' ? '开放' : '关闭')),
-      h('span', 'rt-item mono', h('span', null, '端口'), `HTTP :${rt.http_port || 18881} · TCP :${rt.game_port || 11033}`),
-      h('span', 'rt-item mono', h('span', null, '并发管线'),
-        `读W=${rt.read_workers ?? 0}/R=${rt.wal_readers ?? 4} · 发送 ${rt.send_mode || 'shared'}${rt.send_shards ? '×' + rt.send_shards : ''}`),
-      rt.db_cache_mib && h('span', 'rt-item mono', h('span', null, '缓存/同步'), `${rt.db_cache_mib}MiB · ${rt.db_sync || 'FULL'}`),
-      rt.python && h('span', 'rt-item mono', h('span', null, '引擎'), `Py ${rt.python} · SQLite ${rt.sqlite}`)
+      rt.registration && h('span', 'rt-item', h('span', null, '账号注册'), h('span', rt.registration === 'open' ? 'tag ok' : 'tag', rt.registration === 'open' ? '开放' : '关闭')),
+      rt.http_port && rt.game_port && h('span', 'rt-item mono', h('span', null, '端口'), `HTTP :${rt.http_port} · TCP :${rt.game_port}`),
+      h('span', 'rt-item mono', h('span', null, '主服'), `Rust · ${rt.worker_threads ?? '—'} 工作线程`),
+      h('span', 'rt-item mono', h('span', null, '数据库'), `PostgreSQL ${tel.database?.version ?? '—'} · 连接池上限 ${tel.persistence?.game_pool_limit ?? '—'}`)
     ),
     h('div', 'cap-bar-wrap',
       meter,
@@ -194,58 +179,67 @@ export async function renderOverview(host, ctx) {
     )
   );
 
+  function cardLink(tone, enabled, action) {
+    return enabled ? { class: 'kpi-cell ' + tone + ' interactive', onClick: action } : { class: 'kpi-cell ' + tone };
+  }
+  function navButton(route, className, opts, ...children) {
+    return ctx.canVisit(route) && h('button', {
+      type: 'button', class: className, onClick: () => { clearPoll(); ctx.go(route, opts); },
+    }, ...children);
+  }
+
   /* 6 Multi-Color Frosted KPI Cards */
   const ratio = st.accounts ? Math.round(((st.characters || 0) / st.accounts) * 100) + '%' : '—';
   const kpiStrip = h('section', 'kpi-strip',
-    h('div', { class: 'kpi-cell tone-pink interactive', onClick: () => { clearPoll(); ctx.go('players'); } },
+    h('div', cardLink('tone-pink', ctx.canVisit('players'), () => { clearPoll(); ctx.go('players'); }),
       h('div', 'kpi-top',
         h('span', 'kpi-ico', svgIcon(KPI_ICONS.users, 15)),
-        h('span', 'kpi-arrow', '名录 →')
+        ctx.canVisit('players') && h('span', 'kpi-arrow', '名录 →')
       ),
       h('span', 'kpi-label', '注册账号 / 角色'),
       h('b', 'kpi-val', `${fmtNum(st.accounts)} / ${fmtNum(st.characters)}`),
       h('span', 'kpi-sub', `建角转化率 ${ratio}`)
     ),
-    h('div', { class: 'kpi-cell tone-blue interactive', onClick: () => { capEditor.hidden = !capEditor.hidden; if (!capEditor.hidden) capInput.focus(); } },
+    h('div', cardLink('tone-blue', state.operations['capacity.set'], () => { capEditor.hidden = !capEditor.hidden; if (!capEditor.hidden) capInput.focus(); }),
       h('div', 'kpi-top',
         h('span', 'kpi-ico', svgIcon(KPI_ICONS.net, 15)),
-        h('span', 'kpi-arrow', '调节 ▾')
+        state.operations['capacity.set'] && h('span', 'kpi-arrow', '调节 ▾')
       ),
       h('span', 'kpi-label', '实时连接水位'),
       h('b', 'kpi-val', `${cap.used ?? 0} / ${cap.limit ?? '—'}`),
-      h('span', 'kpi-sub', `当前在线角色 ${fmtNum(cnt.online_characters)} 人`)
+      h('span', 'kpi-sub', `当前在线角色 ${fmtNum(cnt.online ?? cnt.online_characters)} 人`)
     ),
-    h('div', { class: 'kpi-cell tone-mint interactive', onClick: () => { clearPoll(); ctx.go('settings'); } },
+    h('div', cardLink('tone-mint', ctx.canVisit('settings'), () => { clearPoll(); ctx.go('settings'); }),
       h('div', 'kpi-top',
         h('span', 'kpi-ico', svgIcon(KPI_ICONS.db, 15)),
-        h('span', 'kpi-arrow', '维护 →')
+        ctx.canVisit('settings') && h('span', 'kpi-arrow', '维护 →')
       ),
       h('span', 'kpi-label', '存储引擎体积'),
-      h('b', 'kpi-val', fmtBytes(store.total_bytes)),
-      h('span', 'kpi-sub mono', `主库 ${fmtBytes(store.game_bytes)} · WAL ${fmtBytes(store.wal_bytes)}`)
+      h('b', 'kpi-val', fmtBytes(tel.database?.total_bytes ?? store.total_bytes)),
+      h('span', 'kpi-sub mono', `游戏库 · 当前锁等待 ${tel.database?.lock_waiters ?? '—'}`)
     ),
-    h('div', { class: 'kpi-cell tone-amber interactive', onClick: () => { clearPoll(); ctx.go('rewards'); } },
+    h('div', cardLink('tone-amber', ctx.canVisit('rewards'), () => { clearPoll(); ctx.go('rewards'); }),
       h('div', 'kpi-top',
         h('span', 'kpi-ico', svgIcon(KPI_ICONS.mail, 15)),
-        h('span', 'kpi-arrow', '发奖 →')
+        ctx.canVisit('rewards') && h('span', 'kpi-arrow', '发奖 →')
       ),
       h('span', 'kpi-label', '邮件批次 / 有效码'),
       h('b', 'kpi-val', `${fmtNum(cnt.mail_batches)} / ${fmtNum(cnt.active_codes)}`),
       h('span', 'kpi-sub', `累计招募记录 ${fmtNum(cnt.gacha_draws)} 次`)
     ),
-    h('div', { class: 'kpi-cell tone-rose interactive', onClick: () => { clearPoll(); ctx.go('moderation'); } },
+    h('div', cardLink('tone-rose', ctx.canVisit('moderation'), () => { clearPoll(); ctx.go('moderation'); }),
       h('div', 'kpi-top',
         h('span', 'kpi-ico', svgIcon(KPI_ICONS.shield, 15)),
-        cnt.pending_reports > 0 ? h('span', 'tag warn', '待审') : h('span', 'kpi-arrow', '巡检 →')
+        cnt.pending_reports > 0 ? h('span', 'tag warn', '待审') : ctx.canVisit('moderation') && h('span', 'kpi-arrow', '巡检 →')
       ),
       h('span', 'kpi-label', '社区待审举报'),
       h('b', 'kpi-val', fmtNum(cnt.pending_reports)),
       h('span', 'kpi-sub', `已结案 ${fmtNum(cnt.resolved_reports)} · 照片 ${fmtNum(cnt.photos)} 张`)
     ),
-    h('div', { class: 'kpi-cell tone-violet interactive', onClick: () => { clearPoll(); ctx.go('notices'); } },
+    h('div', cardLink('tone-violet', ctx.canVisit('notices'), () => { clearPoll(); ctx.go('notices'); }),
       h('div', 'kpi-top',
         h('span', 'kpi-ico', svgIcon(KPI_ICONS.megaphone, 15)),
-        h('span', 'kpi-arrow', '发布 →')
+        ctx.canVisit('notices') && h('span', 'kpi-arrow', '发布 →')
       ),
       h('span', 'kpi-label', '在线公告 / GM'),
       h('b', 'kpi-val', `${fmtNum(cnt.active_notices)} / ${fmtNum(cnt.gm_grants)}`),
@@ -256,17 +250,17 @@ export async function renderOverview(host, ctx) {
   /* Quick Operational Shortcuts Strip */
   const quickBar = h('div', 'quick-actions-bar',
     h('span', 'quick-actions-label', '快捷工作流：'),
-    h('button', { type: 'button', class: 'quick-chip', onClick: () => { clearPoll(); ctx.go('rewards', { tab: 'mail' }); } },
+    navButton('rewards', 'quick-chip', { tab: 'mail' },
       h('span', 'quick-chip-dot dot-pink'), '撰写全服邮件'),
-    h('button', { type: 'button', class: 'quick-chip', onClick: () => { clearPoll(); ctx.go('rewards', { tab: 'codes' }); } },
+    navButton('rewards', 'quick-chip', { tab: 'codes' },
       h('span', 'quick-chip-dot dot-amber'), '签发兑换码'),
-    h('button', { type: 'button', class: 'quick-chip', onClick: () => { clearPoll(); ctx.go('gacha'); } },
+    navButton('gacha', 'quick-chip', {},
       h('span', 'quick-chip-dot dot-violet'), '招募卡池排期'),
-    h('button', { type: 'button', class: 'quick-chip', onClick: () => { clearPoll(); ctx.go('world', { tab: 'plaza' }); } },
+    navButton('world', 'quick-chip', { tab: 'plaza' },
       h('span', 'quick-chip-dot dot-blue'), '切换海上舞台'),
-    h('button', { type: 'button', class: 'quick-chip', onClick: () => { clearPoll(); ctx.go('notices'); } },
+    navButton('notices', 'quick-chip', {},
       h('span', 'quick-chip-dot dot-mint'), '发布系统公告'),
-    h('button', { type: 'button', class: 'quick-chip', onClick: () => { clearPoll(); ctx.go('players', { tab: 'gm' }); } },
+    state.operations['gm.list'] && navButton('players', 'quick-chip', { tab: 'gm' },
       h('span', 'quick-chip-dot dot-rose'), 'GM 权限与审计')
   );
 
@@ -288,7 +282,7 @@ export async function renderOverview(host, ctx) {
             ? `${plaza.theme_name} · 街机：${plaza.arcade_name} · 开放入口 ${plaza.activities_count} 项（${plaza.opens_at} 至 ${plaza.closes_at}）`
             : '当前未设置舞台覆盖，按客户端内置时间表自动轮换。')
         ),
-        h('button', { type: 'button', class: 'ghost-btn xs', onClick: () => { clearPoll(); ctx.go('world', { tab: 'plaza' }); } }, '配置舞台')
+        navButton('world', 'ghost-btn xs', { tab: 'plaza' }, '配置舞台')
       ),
       h('div', 'world-row',
         h('div', 'world-row-main',
@@ -299,7 +293,7 @@ export async function renderOverview(host, ctx) {
             pools.length > 8 && h('span', 'tag mono', `+${pools.length - 8} 期`)
           )
         ),
-        h('button', { type: 'button', class: 'ghost-btn xs', onClick: () => { clearPoll(); ctx.go('gacha'); } }, '卡池工作台')
+        navButton('gacha', 'ghost-btn xs', {}, '卡池工作台')
       ),
       h('div', 'world-row',
         h('div', 'world-row-main',
@@ -313,8 +307,8 @@ export async function renderOverview(host, ctx) {
           )
         ),
         h('div', 'row-actions',
-          h('button', { type: 'button', class: 'ghost-btn xs', onClick: () => { clearPoll(); ctx.go('events'); } }, '活动排期'),
-          h('button', { type: 'button', class: 'ghost-btn xs', onClick: () => { clearPoll(); ctx.go('world', { tab: 'blessings' }); } }, '祈愿树')
+          navButton('events', 'ghost-btn xs', {}, '活动排期'),
+          navButton('world', 'ghost-btn xs', { tab: 'blessings' }, '祈愿树')
         )
       ),
       h('div', 'world-row',
@@ -328,7 +322,7 @@ export async function renderOverview(host, ctx) {
               : '当前尚无在线公告，可随时发布图文通知。'
           )
         ),
-        h('button', { type: 'button', class: 'ghost-btn xs', onClick: () => { clearPoll(); ctx.go('notices'); } }, '公告与版本')
+        navButton('notices', 'ghost-btn xs', {}, '公告与版本')
       )
     )
   );
@@ -338,7 +332,7 @@ export async function renderOverview(host, ctx) {
   const playersPanel = h('section', 'panel',
     h('div', 'panel-head',
       h('h2', null, '近期活跃角色'),
-      h('button', { type: 'button', class: 'ghost-btn xs', onClick: () => { clearPoll(); ctx.go('players'); } }, '全部玩家名录 →')
+      navButton('players', 'ghost-btn xs', {}, '全部玩家名录 →')
     ),
     players.length === 0
       ? h('div', 'panel-body', h('p', 'muted-note', '暂无注册玩家记录。'))
@@ -375,14 +369,8 @@ export async function renderOverview(host, ctx) {
                   h('td', 'mono muted-note', fmtPlayerActivity(p)),
                   h('td', null,
                     h('div', 'row-actions',
-                      h('button', {
-                        type: 'button', class: 'ghost-btn xs',
-                        onClick: () => { clearPoll(); ctx.go('rewards', { tab: 'mail', recipient: p.username }); },
-                      }, '发信'),
-                      h('button', {
-                        type: 'button', class: 'ghost-btn xs',
-                        onClick: () => { clearPoll(); ctx.go('players', { query: p.username }); },
-                      }, '管理')
+                      navButton('rewards', 'ghost-btn xs', { tab: 'mail', recipient: p.username }, '发信'),
+                      navButton('players', 'ghost-btn xs', { query: p.username }, '管理')
                     )
                   )
                 )
@@ -392,6 +380,9 @@ export async function renderOverview(host, ctx) {
         )
   );
 
-  host.replaceChildren(header, capEditor, runtimeStrip, kpiStrip, quickBar, h('div', 'grid-2', worldPanel, playersPanel));
+  host.replaceChildren(header, runtimeStrip, kpiStrip);
+  if (state.operations['capacity.set']) header.after(capEditor);
+  if (quickBar.querySelector('button')) host.append(quickBar);
+  host.append(h('div', 'grid-2', worldPanel, state.operations['accounts.list'] && playersPanel));
   schedulePoll();
 }

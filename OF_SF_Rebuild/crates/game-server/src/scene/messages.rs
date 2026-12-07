@@ -49,6 +49,6 @@ pub(super) struct MovementActor {
 pub(super) struct MovementNotice {
     #[prost(uint32, tag = "1")]
     pub status: u32,
-    #[prost(bytes = "bytes", tag = "2")]
-    pub data: Bytes,
+    #[prost(message, optional, tag = "2")]
+    pub data: Option<MovementActor>,
 }

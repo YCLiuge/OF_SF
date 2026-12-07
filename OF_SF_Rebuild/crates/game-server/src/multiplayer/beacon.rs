@@ -24,7 +24,7 @@ impl Effects {
                     continue;
                 }
                 Dispatch::RoundSeat(uid,id) => {
-                    if let Some(p)=s.online_peer(uid){p.mp_room.store(id,std::sync::atomic::Ordering::Release);if id!=0{s.depart_vehicle(&p)}}
+                    if let Some(p) = s.online_peer(uid) { s.set_round_room(&p, id); }
                     continue;
                 }
                 Dispatch::Beacon(t, old, b) => (t, old, b),

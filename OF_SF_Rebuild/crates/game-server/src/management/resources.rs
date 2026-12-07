@@ -158,7 +158,7 @@ pub(super) async fn change(
         if expected
             .is_some_and(|s| s != revision(&json!({"release":stored.as_deref().unwrap_or("auto")})))
         {
-            return Err(Fault(409, "config_changed"));
+            return Err(Fault(412, "config_changed"));
         }
         if key != "auto" {
             if !known(key) {

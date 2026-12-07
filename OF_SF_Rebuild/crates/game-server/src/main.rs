@@ -98,7 +98,8 @@ async fn run(settings:settings::Settings,workers:settings::Workers) -> Result<()
     let (stop, watch) = watch::channel(false);
     let world_tasks=scene::federation::start(runtime.clone(),watch.clone()).await?;
     let admin_stop=Arc::new(tokio::sync::Notify::new());
-    let admin_listener=management::prepare(runtime.clone(),admissions.clone(),admin_stop.clone()).await?;
+    let admin_listener=management::prepare(runtime.clone(),admissions.clone(),admin_stop.clone(),
+        (http_socket.local_addr()?,game_socket.local_addr()?)).await?;
     realm_lease::publish_ready(&mut lease).await?;
     let rounds_task=tokio::spawn(multiplayer::service()?.maintain(runtime.clone(),watch.clone()));
     let snapshot_task=tokio::spawn(runtime.clone().maintain(watch.clone()));

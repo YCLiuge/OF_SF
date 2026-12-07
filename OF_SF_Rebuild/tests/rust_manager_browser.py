@@ -1,0 +1,364 @@
+"""Drive the shipped operator workbenches in Edge against a disposable Rust/PostgreSQL realm."""
+import argparse
+from contextlib import ExitStack, closing
+from http.client import HTTPConnection
+import json
+import os
+from pathlib import Path
+import secrets
+from shutil import copyfile
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from time import monotonic, sleep
+from urllib.request import urlopen
+from zipfile import ZipFile
+
+import websocket
+from rust_scene_federation import ROOT, database, native_process, test_ports
+
+
+def wait(check, seconds=35):
+    deadline = monotonic() + seconds
+    while monotonic() < deadline:
+        try:
+            if result := check():
+                return result
+        except (FileNotFoundError, ConnectionRefusedError):
+            pass
+        sleep(.10)
+    raise AssertionError("Browser step timed out: " + str(check.__code__.co_consts))
+
+
+def request(port, method, path, token=None, data=None):
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = "Bearer " + token
+    with closing(HTTPConnection("127.0.0.1", port, timeout=55)) as conn:
+        conn.request(method, path, json.dumps(data) if data is not None else None, headers)
+        response = conn.getresponse()
+        return response.status, json.loads(response.read())
+
+
+def verify_app_lifecycle(js):
+    from admin_console_browser_checks import _nav
+
+    assert js("document.querySelector('script[type=module]').pathname || "
+              "new URL(document.querySelector('script[type=module]').src).pathname") == "/admin/app/main.js"
+    assert js("performance.getEntriesByType('resource').every(e=>!e.name.includes('/features/') && !e.name.endsWith('/gacha.js'))")
+    js("""window.originalFetch = window.fetch;
+        window.fetch = async (input, options) => {
+          if (String(input).endsWith('/operations/gacha.catalog')) {
+            window.slowReadSignal = options.signal;
+            await new Promise(resolve => {window.releaseRead = resolve});
+            if (options.signal.aborted) throw options.signal.reason;
+          }
+          return window.originalFetch(input, options);
+        };""")
+    _nav(js, wait, "gacha")
+    wait(lambda: js("typeof window.releaseRead==='function'"))
+    _nav(js, wait, "players")
+    wait(lambda: js("window.slowReadSignal.aborted && document.querySelector('[data-workbench=players]')?.getAttribute('aria-busy')==='false'"))
+    js("window.fetch=window.originalFetch; window.releaseRead()")
+    assert js("document.querySelector('#workbench .wb-view')?.dataset.workbench") == "players"
+    assert js("document.getElementById('dirty-banner').hidden && location.hash==='#players'")
+    js("history.back()")
+    wait(lambda: js("!!document.querySelector('.gacha-card') && location.hash==='#gacha'"))
+    js("history.forward()")
+    wait(lambda: js("!!document.querySelector('[aria-label=\"搜索玩家\"]') && location.hash==='#players'"))
+    old_time = js("performance.timeOrigin")
+    js("setTimeout(()=>location.reload(),0);true")
+    wait(lambda: js("performance.timeOrigin") != old_time and js("!!document.querySelector('[aria-label=\"搜索玩家\"]')"))
+    resources = js("performance.getEntriesByType('resource').map(e=>new URL(e.name).pathname)")
+    assert "/admin/v1/auth/session" in resources and "/admin/v1/workbenches" in resources and "/admin/v1/schema" in resources
+    print("PASS native manifest, lazy workbenches, cancel stale route reads, back/forward and restored bookmark")
+
+
+def verify_moderation(js, get, post, query):
+    from admin_console_browser_checks import _nav, _change, _click_btn
+
+    def contains(value):
+        return js("document.querySelector('#workbench').textContent.includes(" + json.dumps(value) + ")")
+
+    post("notice.publish", {"title": "browser-notice", "body": "draft"})
+    query("""INSERT INTO of_native_notices(title,content,published)
+        SELECT 'follow-up-' || n,'content',1700000000000 FROM generate_series(1,35) n""")
+    _nav(js, wait, "notices")
+    wait(lambda: contains("follow-up-35"))
+    _click_btn(js, wait, "加载更早公告")
+    wait(lambda: contains("browser-notice"))
+    row = "Array.from(document.querySelectorAll('#workbench .world-row')).find(r=>r.textContent.includes('browser-notice'))"
+    js(row + ".querySelector('button').click()")
+    wait(lambda: js("document.getElementById('field-body')?.value==='draft'"))
+    _change(js, "#field-body", "edited")
+    _click_btn(js, wait, "保存公告修改")
+    wait(lambda: js("!document.getElementById('field-body')"))
+    js(row + ".querySelectorAll('button')[1].click()")
+    wait(lambda: not contains("browser-notice"))
+    assert query("SELECT content FROM of_native_notices WHERE title='browser-notice' AND NOT active") == ["edited"]
+
+    low = 2**53 + 101
+    query("""INSERT INTO of_native_players(uid,slot,username,name,name_key,salt,verifier)
+        VALUES (600000001,'r1','r1','Reporter','reporter','',''),(600000002,'r2','r2','Target','target','','')""")
+    query(f"""INSERT INTO of_native_photos(code,owner,activity,posted,name,title,tag1,tag2,tag3,snapshot,fingerprint)
+        SELECT {low}+i,600000002,1,1700000000000,'Target','photo-'||i,'','','','',convert_to(i::text,'UTF8')
+        FROM generate_series(0,44) i""")
+    query(f"""INSERT INTO of_native_reports(reporter,target,category,channel,content,reason,photo)
+        VALUES (600000001,600000002,8,0,'','photo report',{low})""")
+    _nav(js, wait, "moderation")
+    wait(lambda: contains("600000001"))
+    assert all(contains(label) for label in ("Reporter", "Target", str(low)))
+    _click_btn(js, wait, "下架照片并结单")
+    wait(lambda: contains("没有待处理的玩家举报"))
+    assert get("reports.list?resolved=true")["reports"][0]["photo_text"] == str(low)
+    assert [r["code"] for r in get(f"photos.list?before={low+2}&limit=2")["photos"]] == [low + 1]
+    _click_btn(js, wait, "公开照片墙巡检")
+    wait(lambda: contains("photo-44"))
+    _click_btn(js, wait, "查看更早照片")
+    wait(lambda: contains("photo-1"))
+    _click_btn(js, wait, "返回最新")
+    wait(lambda: contains("photo-44"))
+
+
+def verify_subpages(js, get):
+    from admin_console_browser_checks import _nav, _change, _click_btn
+
+    _nav(js, wait, "world")
+    _click_btn(js, wait, "广场烟花")
+    wait(lambda: js("!!document.querySelector('#workbench input[type=time]')"))
+    _change(js, "#workbench .field-grid select", "daily", "change")
+    _change(js, "#workbench input[type=time]", "21:17")
+    _change(js, "#workbench input[type=number]", "7")
+    js("window.confirm=()=>false;document.querySelector('[data-nav=rewards]').click()")
+    assert js("location.hash==='#world' && !document.getElementById('dirty-banner').hidden")
+    js("window.confirm=()=>true")
+    _click_btn(js, wait, "保存烟花设置")
+    wait(lambda: get("fireworks.get")["start"] == "21:17")
+    assert get("fireworks.get")["minutes"] == 7
+    _nav(js, wait, "rewards")
+    _click_btn(js, wait, "全物品图鉴")
+    wait(lambda: js("!!document.querySelector('#workbench tbody tr') && !!document.querySelector('[aria-label=\"物品分类\"]')"))
+    js("document.querySelector('#workbench tbody tr button').click()")
+    wait(lambda: js("document.querySelector('#workbench [aria-selected=true]').textContent==='投递游戏邮件'"))
+
+
+def verify_exact_gm(js, post, query):
+    from admin_console_browser_checks import _nav, _change, _click_btn
+
+    query("""INSERT INTO of_native_players(uid,slot,username,name,name_key,salt,verifier,level,world_selected,last_join)
+        VALUES (600000003,'r3','browser-gm','BrowserGM','browsergm','','',37,4,1700000000)""")
+    query("INSERT INTO of_native_homes(uid,likes) VALUES (600000003,812)")
+    post("gm.grant", {"username": "browser-gm"})
+    js("""window.directoryFetch = window.fetch;
+        window.fetch = async (input, options) => {
+          const response = await window.directoryFetch(input, options);
+          if (!String(input).includes('/operations/accounts.list')) return response;
+          const body = await response.text();
+          await new Promise(resolve=>window.releaseDirectoryList=resolve);
+          if (options.signal?.aborted) throw options.signal.reason;
+          return new Response(body,{status:response.status,headers:response.headers});
+        }""")
+    _nav(js, wait, "players")
+    wait(lambda: js("typeof window.releaseDirectoryList==='function'"))
+    _change(js, 'select[aria-label="精确查找方式"]', "uid", "change")
+    _change(js, 'input[aria-label="搜索玩家"]', "600000003")
+    _click_btn(js, wait, "查询")
+    rows = "document.querySelectorAll('#workbench .data-table tbody tr')"
+    wait(lambda: js(f"{rows}.length===1 && {rows}[0].textContent.includes('browser-gm')"))
+    js("window.fetch=window.directoryFetch;window.releaseDirectoryList();"
+       "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))")
+    assert js(f"{rows}.length===1 && {rows}[0].textContent.includes('browser-gm')")
+    cells = js(f"Array.from({rows}[0].cells,c=>c.innerText)")
+    assert cells[2] == "Lv.37 · W4" and cells[3] == "812" and "撤 GM" in cells[-1], cells
+
+
+def verify_filtered_paging(js, query):
+    from admin_console_browser_checks import _nav, _change, _click_btn
+
+    query("""INSERT INTO of_native_players(slot,username,name,name_key,salt,verifier,last_join)
+        SELECT n,n,n,n,'','',CASE WHEN i=32 THEN 0 ELSE 1700000000 END
+        FROM generate_series(1,32) i, LATERAL (SELECT 'test-page-'||lpad(i::text,2,'0') n) names""")
+    _nav(js, wait, "players")
+    wait(lambda: js("!!document.querySelector('input[aria-label=\"搜索玩家\"]')"))
+    _change(js, 'select[aria-label="精确查找方式"]', "auto", "change")
+    _change(js, 'input[aria-label="搜索玩家"]', "test-page-")
+    _click_btn(js, wait, "查询")
+    wait(lambda: js("document.querySelectorAll('#workbench tbody tr').length===30"))
+    _click_btn(js, wait, "未建角")
+    wait(lambda: js("document.querySelector('#workbench').textContent.includes('本页没有符合筛选条件的账号')"))
+    _click_btn(js, wait, "下一页")
+    wait(lambda: js("document.querySelectorAll('#workbench tbody tr').length===1 && "
+                    "document.querySelector('#workbench tbody').textContent.includes('test-page-32')"))
+
+
+def legacy_locations():
+    return (ROOT.parent / "OverField-Server", ROOT.parent / "OF_SF" / "OverField-Server")
+
+
+def exercise(args):
+    locations = legacy_locations()
+    legacy = args.legacy or next((path for path in locations if (path / "resources").is_dir()), locations[0])
+    legacy = legacy.resolve()
+    sources = next((path for path in (*locations, legacy)
+                    if (path / "tests/admin_console_browser_checks.py").is_file()), None)
+    if sources is None:
+        raise SystemExit("Missing the original browser contract tests. Keep the sibling OverField-Server source checkout.")
+    if not (legacy / "resources").is_dir() or (not args.accounts_only and
+            not (legacy / "resources/operator/gacha-cards.zip").is_file()):
+        raise SystemExit(f"Missing original game resources under {legacy}. Pass --legacy PATH to a complete original server directory.")
+    sys.path.insert(0, str(sources / "tests"))
+    from admin_console_browser_checks import verify_directory, verify, verify_password_reset, _nav, _change, _click_btn
+    http, game, manager = test_ports(3)
+    origin = f"http://127.0.0.1:{manager}/admin/"
+    token, password = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
+    browser = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft/Edge/Application/msedge.exe"
+    with ExitStack() as stack:
+        realm, query = stack.enter_context(database())
+        operators, _ = stack.enter_context(database())
+        env = dict(os.environ, OFSF_DATABASE_URL=realm, OFSF_OPERATOR_DATABASE_URL=operators,
+                   OF_ADMIN_TOKEN=token, OF_ADMIN_PORT=str(manager), OFSF_ADMIN_INITIAL_PASSWORD=password,
+                   OF_ACCOUNT_REGISTRATION="open", OFSF_REQUIRE_ACCOUNT_CHALLENGE="0")
+        stack.enter_context(native_process(args.binary.resolve(), legacy / "resources", env, http, game))
+        if args.desktop:
+            standalone_dir = Path(stack.enter_context(TemporaryDirectory(prefix="standalone-manager-")))
+            desktop = standalone_dir / "OF_SF_Manager.exe"
+            copyfile(args.desktop.resolve(), desktop)
+            probe = subprocess.run([desktop, "--probe", origin], cwd=standalone_dir, capture_output=True, timeout=15)
+            assert probe.returncode == 0, probe.stderr.decode("utf8", "replace")
+            if args.desktop_window:
+                from windows_manager_client import native_dialogs
+                native_dialogs(desktop, origin)
+        profile = Path(stack.enter_context(TemporaryDirectory(prefix="rust-manager-edge-", ignore_cleanup_errors=True)))
+        edge = subprocess.Popen([browser, "--headless=new", "--disable-gpu", "--no-first-run",
+            "--no-default-browser-check", "--disable-background-networking", "--remote-debugging-port=0",
+            "--remote-debugging-address=127.0.0.1", "--user-data-dir=" + str(profile),
+            "--window-size=1360,900", origin], creationflags=subprocess.CREATE_NO_WINDOW,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        stack.callback(lambda: edge.poll() is None and (edge.terminate(), edge.wait(10)))
+        def debugging_port():
+            try:
+                lines = (profile / "DevToolsActivePort").read_text(encoding="ascii").splitlines()
+            except PermissionError:
+                # On Windows Edge can briefly hold the file exclusively while publishing its port.
+                return None
+            return lines[0] if lines and lines[0].isdecimal() else None
+        port = wait(debugging_port)
+        def target():
+            with urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as response:
+                return next((p["webSocketDebuggerUrl"] for p in json.load(response) if p["url"] == origin), None)
+        ws = stack.enter_context(closing(websocket.create_connection(wait(target), suppress_origin=True, timeout=10)))
+        seq = 0
+        def js(expr):
+            nonlocal seq
+            seq += 1
+            ws.send(json.dumps(dict(id=seq, method="Runtime.evaluate",
+                params=dict(expression=expr, returnByValue=True, awaitPromise=True))))
+            while True:
+                data = json.loads(ws.recv())
+                if data.get("id") == seq:
+                    assert "error" not in data, data.get("error")
+                    out = data["result"]
+                    assert "exceptionDetails" not in out, out.get("exceptionDetails", {}).get("text")
+                    return out["result"].get("value")
+        def op(method, name, data=None):
+            status, reply = request(manager, method, "/admin/v1/operations/" + name, token, data)
+            assert status == 200, (name, reply)
+            return reply["result"]
+        def get(name):
+            return op("GET", name)
+        def post(name, data):
+            return op("POST", name, data)
+        def player(name, data):
+            return request(http, "POST", "/local/v1/accounts/" + name, data=data)
+        def login(username, secret):
+            js("document.getElementById('admin-username').value=" + json.dumps(username)
+               + ";document.getElementById('admin-password').value=" + json.dumps(secret)
+               + ";document.getElementById('login').requestSubmit()")
+        wait(lambda: js("document.body?.dataset.ready==='1'"))
+        login("root", password)
+        wait(lambda: js("document.getElementById('live-pill-text').textContent.includes('运行中')"))
+        try:
+            if args.accounts_only:
+                verify_password_reset(js, wait, player)
+                print("PASS browser account reset, GM grant, profile update and deletion")
+                return
+            verify_app_lifecycle(js)
+            verify_directory(js, wait)
+            verify(js, wait, get, post)
+            verify_subpages(js, get)
+            referenced = {b["image"] for b in get("gacha.catalog")["banners"] if b["image"]}
+            with ZipFile(legacy / "resources/operator/gacha-cards.zip") as gallery:
+                for image in referenced:
+                    with urlopen(f"http://127.0.0.1:{manager}{image}", timeout=3) as response:
+                        assert response.getheader("Content-Type") == "image/webp"
+                        assert response.read() == gallery.read(image.rsplit("/", 1)[1])
+            verify_password_reset(js, wait, player)
+            verify_moderation(js, get, post, query)
+            verify_exact_gm(js, post, query)
+            verify_filtered_paging(js, query)
+            _nav(js, wait, "overview")
+            wait(lambda: js("document.querySelector('.runtime-strip')?.textContent.includes('PostgreSQL')"))
+            for view, selector, button in (("overview", 'input[aria-label="最大同时连接数"]', "应用上限"),
+                                           ("settings", "#field-limit", "更新连接上限")):
+                _nav(js, wait, view)
+                if view == "overview":
+                    _click_btn(js, wait, "调整连接上限")
+                wait(lambda: js(f"!!document.querySelector({json.dumps(selector)})"))
+                _change(js, selector, "16384")
+                _click_btn(js, wait, button)
+                wait(lambda: get("capacity.get")["limit"] == 16384)
+                post("capacity.set", {"limit": 4096})
+            viewer_password = secrets.token_urlsafe(24)
+            code, created = request(manager, "POST", "/admin/v1/operators", token, {
+                "username": "observatory", "password": viewer_password, "operations": ["realm.telemetry"]})
+            assert code == 200
+            js("document.getElementById('logout').click()")
+            wait(lambda: js("document.getElementById('workspace').hidden"))
+            login("observatory", viewer_password)
+            wait(lambda: js("!!document.querySelector('[data-nav=overview]')"))
+            _nav(js, wait, "overview")
+            wait(lambda: js("!!document.querySelector('.runtime-strip')"))
+            assert js("!document.querySelector('.cap-editor,.quick-chip,.kpi-cell.interactive') && "
+                      "!document.querySelector('#workbench').textContent.includes('近期活跃角色')")
+            js("document.getElementById('cmd-trigger').click()")
+            assert js("!document.getElementById('cmd-modal').hidden && !document.getElementById('cmd-list').textContent.includes('投递全服')")
+            js("document.getElementById('cmd-close').click()")
+            code, changed = request(manager, "POST", "/admin/v1/operators/permissions", token, {
+                "username": "observatory", "operations": ["realm.status"], "revision": created["result"]["revision"]})
+            assert code == 200
+            js("document.getElementById('global-refresh').click()")
+            wait(lambda: js("document.getElementById('workspace').hidden"))
+            login("observatory", viewer_password)
+            wait(lambda: js("document.querySelector('[data-workbench=granted]')?.getAttribute('aria-busy')==='false'"))
+            assert js("Array.from(document.querySelectorAll('[data-nav]'),n=>n.dataset.nav)") == ["granted"]
+            assert js("Array.from(document.querySelector('[aria-label=\"选择管理操作\"]').options,n=>n.value)") == ["realm.status"]
+            code, _ = request(manager, "POST", "/admin/v1/operators/permissions", token, {
+                "username": "observatory", "operations": ["accounts.find"], "revision": changed["result"]["revision"]})
+            assert code == 200
+            js("document.getElementById('logout').click()")
+            wait(lambda: js("document.getElementById('workspace').hidden"))
+            login("observatory", viewer_password)
+            wait(lambda: js("!!document.querySelector('[data-nav=players]')"))
+            _nav(js, wait, "players")
+            wait(lambda: js("!!document.querySelector('input[aria-label=\"搜索玩家\"]')"))
+            _change(js, 'select[aria-label="精确查找方式"]', "uid", "change")
+            _change(js, 'input[aria-label="搜索玩家"]', "600000003")
+            _click_btn(js, wait, "查询")
+            wait(lambda: js("document.querySelector('#workbench tbody')?.textContent.includes('browser-gm')"))
+            buttons = js("Array.from(document.querySelectorAll('#workbench tbody button'),b=>b.textContent)")
+            assert all(label not in buttons for label in ("授 GM", "撤 GM", "重置密码", "管理账号", "发邮件")), buttons
+            print("PASS Rust console browser login, ten workbenches, events, plaza, blessings, recruitment artwork and settings, mail, codes, account management, notice edit/withdraw, moderation with 64-bit photo IDs, two 16,384-capacity editors and read-only overview permissions")
+        except BaseException:
+            print("Browser state:", js("({view:document.querySelector('[aria-current=true]')?.dataset.nav,"
+                  "status:document.getElementById('status')?.innerText,body:document.querySelector('#workbench')?.innerText?.slice(-400)})"), file=sys.stderr)
+            raise
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--binary", type=Path, required=True)
+    parser.add_argument("--legacy", type=Path, help="Complete original server directory containing resources/ (auto-detects sibling source or OF_SF/OverField-Server)")
+    parser.add_argument("--desktop", type=Path, help="Also probe the real Rust manager with the Windows EXE")
+    parser.add_argument("--desktop-window", action="store_true", help="Click the desktop Connect button and verify the real Edge login form")
+    parser.add_argument("--accounts-only", action="store_true")
+    exercise(parser.parse_args())

@@ -123,6 +123,10 @@ pub(super) async fn handle(db: &PgPool, p: &Peer, q: &Packet, h: &Here) -> Resul
     }
     let uid = p.player.uid;
     let a = pb::SendActionReq::decode(q.body.clone())?.action_id;
+    let digest = gestures::digest(q);
+    if p.gesture_receipts.replay(p, q, digest)? {
+        return Ok(());
+    }
     let cfg = rules();
     if a != 0 && !cfg.menus.contains(&a) && !cfg.clips.contains(&a) {
         return reply(p, q, status(12));
@@ -135,6 +139,10 @@ pub(super) async fn handle(db: &PgPool, p: &Peer, q: &Packet, h: &Here) -> Resul
     let mut learned = false;
     let mut teach = None;
     if let Some(k) = clip {
+        if pairs::repeats(&h.room.lock().unwrap(), uid, a) {
+            crate::telemetry::action_repeat(uid, q.msg_id);
+            return p.gesture_receipts.ack(p, q, digest);
+        }
         let mut tx = db.begin().await?;
         let owned = owns(&mut tx, i64::from(uid), &cfg.study[&k]).await?;
         if owned.is_empty() {
@@ -148,15 +156,29 @@ pub(super) async fn handle(db: &PgPool, p: &Peer, q: &Packet, h: &Here) -> Resul
         }
     }
     let mut r = h.room.lock().unwrap();
-    let Some(m) = r.members.get(&uid) else {
+    let Some(m) = r
+        .members
+        .get(&uid)
+        .filter(|m| m.peer.generation == p.generation)
+    else {
         return reply(p, q, status(3));
     };
+    if pairs::repeats(&r, uid, a) {
+        crate::telemetry::action_repeat(uid, q.msg_id);
+        return p.gesture_receipts.ack(p, q, digest);
+    }
     let name = m.view.player_name.clone();
     let position = lead(m);
     let team = p.room_team();
     r.actions.teachers.remove(&uid);
-    r.actions.invites.remove(&uid);
-    if let Some((k, t)) = teach {
+    pairs::cancel(&mut r, uid);
+    if a == 0 {
+        r.actions.stopped.insert(uid);
+    } else {
+        r.actions.stopped.remove(&uid);
+        r.actions.last_removal.remove(&uid);
+    }
+    if let Some((k, t)) = teach.filter(|_| team == 0) {
         r.actions.teachers.insert(uid, (k, t));
         let body = wire(pb::SendActionStudyNotice {
             status: 1,
@@ -184,23 +206,28 @@ pub(super) async fn handle(db: &PgPool, p: &Peer, q: &Packet, h: &Here) -> Resul
         is_study: learned,
         ..Default::default()
     };
-    let invite = cfg.pairs.get(&a).filter(|_| h.regular).map(|pair| {
-        let t = stamp() / 1000 + cfg.pair_seconds;
-        r.actions.invites.insert(uid, (a, t));
-        action.end_time = t;
-        action.multiple_need_count = pair.need;
-        pb::SendMultipleActionNotice {
-            status: 1,
-            action_id: a,
-            from_player_id: uid,
-            end_time: t,
-        }
-    });
+    let invite = cfg
+        .pairs
+        .get(&a)
+        .filter(|_| h.regular && team == 0)
+        .map(|pair| {
+            let t = stamp() / 1000 + cfg.pair_seconds;
+            let invite = Arc::new(pairs::Invitation {
+                action: a,
+                expires: t,
+                learned,
+            });
+            let event = invite.notice(uid);
+            r.actions.invites.insert(uid, invite);
+            action.end_time = t;
+            action.multiple_need_count = pair.need;
+            event
+        });
     emit(&r, team, 1970, action);
     if let Some(event) = invite {
         emit(&r, team, 1976, event);
     }
-    reply(p, q, status(1))
+    p.gesture_receipts.ack(p, q, digest)
 }
 async fn learn(db: &PgPool, p: &Peer, q: &Packet, h: &Here) -> Result<()> {
     let v = pb::ActionStudyReq::decode(q.body.clone())?;

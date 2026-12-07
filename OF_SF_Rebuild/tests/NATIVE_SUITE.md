@@ -7,6 +7,8 @@
 | 要复查的行为 | 入口 |
 | --- | --- |
 | 注册、TLS 接管、原服 HTTP 和原始客户端资源 | [六组 HTTP 验收](../tools/verify_native_http.py)、[动态资源逐字节对照](rust_retail_overlays.py) |
+| 双人动作的邀请、开始、双方停止、换搭档、晚加入、慢接收者与跨房广播 | [原协议多人动作与心跳回归](rust_paired_actions.py) |
+| 网页管理台的工作台、GM 精确查找、重置密码、照片巡检和容量保存 | [Edge 操作回归](rust_manager_browser.py)、[原生管理接口与权限](rust_native_management.py) |
 | 队伍、课程、竞技场、Boss Rush、野外与个人存档继承 | [多人和迁移场景](rust_native_teams.py) |
 | 经济、礼包、抽卡、发奖和副本结算 | [经济](rust_native_economy.py)、[副本](rust_native_dungeon.py)、[永久兑换](rust_native_fullsave.py) |
 | 剧情、家园、社交与真实 Mod 回包 | [剧情](rust_native_story.py)、[家园](rust_native_home.py)、[社交与 Mod](rust_native_social.py) |

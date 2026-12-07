@@ -6,82 +6,9 @@ use sqlx::PgPool;
 use std::{fmt::Write, sync::LazyLock};
 use tokio::sync::Mutex;
 
-pub(super) const READS: &[(&str, &str)] = &[
-    (
-        "resources.catalog",
-        "List stock national client releases and whether their required deltas are installed.",
-    ),
-    (
-        "resources.get",
-        "Read the configured client resource version.",
-    ),
-    (
-        "plaza.get",
-        "Read the plaza stage, entrances and arcade schedule.",
-    ),
-    ("blessings.get", "Read blessing-tree overrides."),
-    ("fireworks.get", "Read the public plaza fireworks schedule."),
-    (
-        "gacha.catalog",
-        "Native recruitment banners, rewards and presets.",
-    ),
-    ("gacha.get", "Read the configured recruitment rules."),
-    ("events.catalog", "Native activity calendars and rewards."),
-    ("events.get", "Read this realm's activity overrides."),
-    (
-        "rules.catalog",
-        "Available native dungeon star reward templates.",
-    ),
-    (
-        "blessings.catalog",
-        "Available native blessing trees, currencies and rewards.",
-    ),
-    (
-        "plaza.catalog",
-        "Available native plaza themes, stages and entrances.",
-    ),
-];
-pub(super) const WRITES: &[(&str, &str)] = &[
-    (
-        "resources.set",
-        "Select an available verified client resource version.",
-    ),
-    (
-        "resources.import",
-        "Verify the contents of a local resource archive against the original files and import it.",
-    ),
-    (
-        "plaza.set",
-        "Publish a validated plaza schedule and associated native activity selection.",
-    ),
-    (
-        "blessings.set",
-        "Publish blessing-tree availability and redemption windows.",
-    ),
-    (
-        "fireworks.set",
-        "Schedule or disable the live public plaza fireworks show.",
-    ),
-    (
-        "gacha.enable",
-        "Enable one native banner and retain its existing odds.",
-    ),
-    (
-        "gacha.set",
-        "Apply native banner rules to subsequent recruitment requests.",
-    ),
-    (
-        "events.set",
-        "Apply event availability and reward schedules.",
-    ),
-];
 pub(super) static STATS: LazyLock<Value> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../content/manager-catalog.json"))
         .expect("bundled management catalog")
-});
-pub(super) static SCHEMAS: LazyLock<Value> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("../../content/manager-schemas.json"))
-        .expect("bundled management schemas")
 });
 static WRITER: Mutex<()> = Mutex::const_new(());
 pub(super) fn revision(v: &Value) -> String {
@@ -254,7 +181,7 @@ pub(super) async fn write(
         let (raw, permanent) = row.unwrap_or_default();
         let mut current = stored(raw, STATS["gacha.get"].clone())?;
         if expected.is_some_and(|s| s != revision(&current)) {
-            return Err(Fault(409, "config_changed"));
+            return Err(Fault(412, "config_changed"));
         }
         if op == "gacha.enable" {
             actions::only(v, &["id"])?;
@@ -304,7 +231,7 @@ pub(super) async fn write(
             super::calendar::view(op, &combined)
         };
         if expected.is_some_and(|s| s != revision(&current)) {
-            return Err(Fault(409, "config_changed"));
+            return Err(Fault(412, "config_changed"));
         }
         let answer = if op == "events.set" {
             validate_events(v)?;

@@ -12,17 +12,34 @@ use tokio::sync::Mutex;
 
 static WARNING_DEADLINE: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 
-pub(crate) fn update_notice(peer:&network::Peer)->std::io::Result<()> {
+pub(crate) fn update_notice(peer: &network::Peer) -> std::io::Result<()> {
     use prost::Message;
     use std::sync::atomic::Ordering;
-    let deadline=WARNING_DEADLINE.load(Ordering::Acquire);
-    if deadline==0 || peer.update_warning.load(Ordering::Relaxed)>=deadline {return Ok(())}
-    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as i64;
-    let remaining=(deadline-now+999)/1000;
-    if remaining<=0 || peer.update_warning.fetch_max(deadline,Ordering::AcqRel)>=deadline{return Ok(())}
-    let time=if remaining>=120{"2 分钟".to_owned()}else{format!("{remaining} 秒")};
-    let notice=crate::proto::GmNotice{status:1,notice:vec![format!("服务器将在约 {time}后更新并短暂重启，请提前结束当前操作。")],..Default::default()};
-    peer.send(1722,0,notice.encode_to_vec().into())
+    let deadline = WARNING_DEADLINE.load(Ordering::Acquire);
+    if deadline == 0 || peer.update_warning.load(Ordering::Relaxed) >= deadline {
+        return Ok(());
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64;
+    let remaining = (deadline - now + 999) / 1000;
+    if remaining <= 0 || peer.update_warning.fetch_max(deadline, Ordering::AcqRel) >= deadline {
+        return Ok(());
+    }
+    let time = if remaining >= 120 {
+        "2 分钟".to_owned()
+    } else {
+        format!("{remaining} 秒")
+    };
+    let notice = crate::proto::GmNotice {
+        status: 1,
+        notice: vec![format!(
+            "服务器将在约 {time}后更新并短暂重启，请提前结束当前操作。"
+        )],
+        ..Default::default()
+    };
+    peer.send(1722, 0, notice.encode_to_vec().into())
 }
 
 struct Online {
@@ -37,7 +54,9 @@ struct Snapshot {
     online_uids: Vec<i64>,
     pages: Mutex<BTreeMap<(String, i64, i64), Value>>,
     role_count: i64,
+    played_count: i64,
     database: Value,
+    overview: tokio::sync::OnceCell<super::overview::Overview>,
 }
 
 pub(super) struct Manager {
@@ -45,6 +64,8 @@ pub(super) struct Manager {
     pub(super) db: PgPool,
     pub(super) admission: Arc<rebuild_gateway::Admission>,
     boot: Instant,
+    game_threads: usize,
+    listeners: (std::net::SocketAddr, std::net::SocketAddr),
     snapshot: Mutex<Option<Arc<Snapshot>>>,
 }
 
@@ -86,7 +107,7 @@ impl Manager {
             .bind(id).bind(count).fetch_one(&mut *tx).await?;
         super::actions::audit(&mut tx, actor, "update-warning", None, "issued", id).await?;
         tx.commit().await?;
-        WARNING_DEADLINE.store(deadline,std::sync::atomic::Ordering::Release);
+        WARNING_DEADLINE.store(deadline, std::sync::atomic::Ordering::Release);
         // Include peers who completed entry while the audit transaction committed.
         for peer in self.rt.scene.active_peers() {
             let _ = update_notice(&peer);
@@ -126,14 +147,21 @@ impl Manager {
         rt: Arc<Runtime>,
         db: PgPool,
         admission: Arc<rebuild_gateway::Admission>,
+        listeners: (std::net::SocketAddr, std::net::SocketAddr),
+        game_threads: usize,
     ) -> Self {
         Self {
             rt,
             db,
             admission,
             boot: Instant::now(),
+            game_threads,
+            listeners,
             snapshot: Mutex::new(None),
         }
+    }
+    pub(super) async fn invalidate(&self) {
+        self.snapshot.lock().await.take();
     }
     async fn sample(&self) -> Result<Arc<Snapshot>> {
         let mut cache = self.snapshot.lock().await;
@@ -167,6 +195,7 @@ impl Manager {
         let row=sqlx::query("SELECT current_database() AS db, current_setting('server_version') AS version,
             pg_database_size(current_database()) AS bytes,
             (SELECT count(*) FROM of_native_players) AS roles,
+            (SELECT count(*) FROM of_native_players WHERE last_join > 0) AS played,
             (SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock') AS lock_waiters,
             (SELECT greatest(0,reltuples::bigint) FROM pg_class WHERE oid='of_native_archive'::regclass) AS archive_estimate,
             (SELECT xact_commit FROM pg_stat_database WHERE datname=current_database()) AS commits,
@@ -179,7 +208,9 @@ impl Manager {
             online,
             online_uids,
             pages: Mutex::new(BTreeMap::new()),
+            overview: tokio::sync::OnceCell::new(),
             role_count: row.get("roles"),
+            played_count: row.get("played"),
             database: json!({"backend":"postgresql","name":row.get::<String,_>("db"),"version":row.get::<String,_>("version"),
                 "total_bytes":row.get::<i64,_>("bytes"),"archive_estimated_rows":row.get::<i64,_>("archive_estimate"),
                 "lock_waiters":row.get::<i64,_>("lock_waiters"),"committed_transactions":row.get::<i64,_>("commits"),
@@ -188,7 +219,7 @@ impl Manager {
         *cache = Some(next.clone());
         Ok(next)
     }
-    pub(super) async fn run(&self, name: &str, page: Page) -> Result<Value> {
+    pub(super) async fn run(&self, name: &str, page: Page, show_players: bool) -> Result<Value> {
         let network = network::metrics();
         let (limit, used) = self.admission.usage();
         let capacity = json!({"limit":limit,"used":used});
@@ -198,21 +229,35 @@ impl Manager {
         let snapshot = self.sample().await?;
         let s = &snapshot;
         let age = s.at.elapsed().as_millis() as u64;
-        let status = json!({"state":"postgresql","lifecycle":"running","initialized":true,"accounts":s.role_count,"characters":s.role_count});
+        let status = json!({"state":"postgresql","lifecycle":"running","initialized":true,"accounts":s.role_count,"characters":s.played_count});
         match name {
             "realm.status" => Ok(status),
             "realm.telemetry" => {
                 let pool = &self.rt.accounts.pool;
                 let (queued, slots) = self.rt.chat.queue_usage();
+                let overview = s.overview.get_or_try_init(|| super::overview::read(&self.db)).await?;
+                let mut counts = overview.counts.clone();
+                counts["accounts"] = json!(s.role_count);
+                counts["online"] = json!(s.online.len());
+                counts["online_characters"] = json!(s.online.len());
+                let recent = if show_players {
+                    let mut page = self.directory(s, Page { query: String::new(), offset: 0, limit: 8 }).await?;
+                    page["accounts"].take()
+                } else { Value::Null };
                 Ok(
                     json!({"status":status,"capacity":capacity,"database":s.database,
                     "runtime":{"engine":"rust","backend":"tokio-postgresql","pid":std::process::id(),
-                        "worker_threads":tokio::runtime::Handle::current().metrics().num_workers(),
+                        "registration":if self.rt.accounts.registration_open() {"open"} else {"closed"},
+                        "bind":self.listeners.0.ip().to_string(),"http_port":self.listeners.0.port(),"game_port":self.listeners.1.port(),
+                        "worker_threads":self.game_threads,
+                        "admin_worker_threads":tokio::runtime::Handle::current().metrics().num_workers(),
                         "logical_cpus":std::thread::available_parallelism().map(|n|n.get()).ok(),
                         "password_workers":self.rt.accounts.password_workers(),
                         "uptime_seconds":self.boot.elapsed().as_secs(),"snapshot_age_ms":age,
                         "requests":self.rt.requests(),"unimplemented_requests":self.rt.unimplemented(),"frequent_missing_requests":self.rt.telemetry.busiest_missing()},
-                    "counts":{"accounts":s.role_count,"online":s.online.len()},"plaza_requests":self.rt.telemetry.plaza_activity(),
+                    "storage":{"total_bytes":s.database["total_bytes"],"game_bytes":s.database["total_bytes"]},
+                    "counts":counts,"world":overview.world,"recent_players":recent,"plaza_requests":self.rt.telemetry.plaza_activity(),
+                    "scene_fanout":crate::telemetry::room_activity(),
                     "persistence":{"preference_ack":"after_commit","game_pool_size":pool.size(),
                         "game_pool_idle":pool.num_idle(),"game_pool_limit":pool.options().get_max_connections(),
                         "admin_pool_limit":2,"moderation_write_pool_limit":2,"chat_queued_commands_and_publications":queued,
@@ -231,7 +276,9 @@ impl Manager {
                     .filter(|o| {
                         filter.is_empty()
                             || o.nickname.to_lowercase().contains(&filter)
-                            || crate::identities::public(o.uid).to_string().contains(&filter)
+                            || crate::identities::public(o.uid)
+                                .to_string()
+                                .contains(&filter)
                     })
                     .collect();
                 let rows:Vec<_>=found.iter().skip(page.offset as usize).take(page.limit as usize)
@@ -264,18 +311,17 @@ impl Manager {
         .bind(&query)
         .fetch_one(&mut *tx)
         .await?;
-        let rows=sqlx::query("SELECT coalesce(p.public_label,p.uid) AS uid,p.username,p.slot,p.name,p.level,p.registered_at,p.last_join,(online.uid IS NOT NULL) AS present
-            FROM of_native_players p LEFT JOIN unnest($1::bigint[]) AS online(uid) ON p.uid=online.uid
-            WHERE p.username ILIKE $2 OR p.name ILIKE $2 OR coalesce(p.public_label,p.uid)::text LIKE $2
-            ORDER BY present DESC,p.last_join DESC,lower(p.username),p.uid LIMIT $3 OFFSET $4")
-            .bind(&s.online_uids).bind(query).bind(page.limit).bind(page.offset).fetch_all(&mut *tx).await?;
+        let mut select = super::directory::summary_query(", online.uid IS NOT NULL AS present");
+        select.push(" LEFT JOIN unnest(").push_bind(&s.online_uids)
+            .push("::bigint[]) AS online(uid) ON p.uid=online.uid WHERE p.username ILIKE ")
+            .push_bind(query)
+            .push(" OR p.name ILIKE $2 OR coalesce(p.public_label,p.uid)::text LIKE $2
+            ORDER BY present DESC,last_active DESC,lower(p.username),p.uid LIMIT ")
+            .push_bind(page.limit).push(" OFFSET ").push_bind(page.offset);
+        let rows = select.build().fetch_all(&mut *tx).await?;
         tx.commit().await?;
-        let accounts:Vec<_>=rows.into_iter().map(|row|{
-            let last=row.get::<i64,_>("last_join");
-            json!({"uid":row.get::<i64,_>("uid"),"username":row.get::<String,_>("username"),"account_ref":row.get::<String,_>("slot"),
-                "nickname":row.get::<String,_>("name"),"level":row.get::<i32,_>("level"),"is_online":row.get::<bool,_>("present"),
-                "create_time":row.get::<i64,_>("registered_at"),"last_login_time":last,"last_active_time":last})
-        }).collect();
+        let accounts: Vec<_> = rows.iter()
+            .map(|row| super::directory::summary(row, row.get("present"))).collect();
         let result = json!({"total":total,"accounts":accounts,"snapshot_age_ms":s.at.elapsed().as_millis() as u64});
         if pages.len() < 32 {
             pages.insert(key, result.clone());

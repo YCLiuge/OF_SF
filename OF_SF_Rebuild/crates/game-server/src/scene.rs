@@ -1,20 +1,20 @@
 //! Room membership and ordered native fanout. Registry locks only locate room/session
 //! objects. Each room serializes membership snapshots and nonblocking output offers.
+pub(crate) mod actions;
+mod chairs;
 mod chat;
 mod emotes;
+pub(crate) mod federation;
+pub(crate) mod gomoku;
+mod instance;
 mod messages;
 mod movement;
-mod instance;
+mod passengers;
 mod starter;
 mod store;
-mod chairs;
-mod passengers;
-pub(crate) mod actions;
-pub(crate) mod gomoku;
 mod weather;
-pub(crate) mod federation;
-pub use store::ChatStore;
 pub(crate) use store::pet_name;
+pub use store::ChatStore;
 #[cfg(test)]
 mod tests;
 
@@ -28,18 +28,28 @@ use std::{
 };
 
 type Key = (u32, u32);
-pub(crate) fn public_channel(channel:u32)->bool{let r=crate::management::rules::active();(r.public_min..=r.public_max).contains(&channel)}
-fn world_channel(channel:u32)->bool{let r=crate::management::rules::active();(r.world_min..=r.world_max).contains(&channel)}
-pub struct IntroSource(Option<i32>, Option<Vec<u8>>,Vec<Vec<u8>>);
-impl From<(Option<i32>,Option<Vec<u8>>,Vec<Vec<u8>>)> for IntroSource{fn from(v:(Option<i32>,Option<Vec<u8>>,Vec<Vec<u8>>))->Self{Self(v.0,v.1,v.2)}}
+pub(crate) fn public_channel(channel: u32) -> bool {
+    let r = crate::management::rules::active();
+    (r.public_min..=r.public_max).contains(&channel)
+}
+fn world_channel(channel: u32) -> bool {
+    let r = crate::management::rules::active();
+    (r.world_min..=r.world_max).contains(&channel)
+}
+pub struct IntroSource(Option<i32>, Option<Vec<u8>>, Vec<Vec<u8>>);
+impl From<(Option<i32>, Option<Vec<u8>>, Vec<Vec<u8>>)> for IntroSource {
+    fn from(v: (Option<i32>, Option<Vec<u8>>, Vec<Vec<u8>>)) -> Self {
+        Self(v.0, v.1, v.2)
+    }
+}
 impl From<(Option<i32>, Option<Vec<u8>>)> for IntroSource {
     fn from(value: (Option<i32>, Option<Vec<u8>>)) -> Self {
-        Self(value.0, value.1,vec![])
+        Self(value.0, value.1, vec![])
     }
 }
 impl From<Option<i32>> for IntroSource {
     fn from(value: Option<i32>) -> Self {
-        Self(value, None,vec![])
+        Self(value, None, vec![])
     }
 }
 type RoomRef = Arc<Mutex<Room>>;
@@ -48,26 +58,26 @@ type Shards<K, V> = [Mutex<HashMap<K, V>>; 64];
 struct Member {
     peer: Peer,
     restored: bool,
-    seat:Option<(i64,i32)>,
-    mount:Option<passengers::Mount>,
+    seat: Option<(i64, i32)>,
+    mount: Option<passengers::Mount>,
     view: pb::ScenePlayer,
 }
 #[derive(Default)]
 struct Room {
     remote: Option<Arc<federation::RemoteView>>,
-    actions:actions::RoomActions,
-    passengers:usize,
-    boards:HashMap<i64,gomoku::Board>,
+    actions: actions::RoomActions,
+    passengers: usize,
+    boards: HashMap<i64, gomoku::Board>,
     members: BTreeMap<u32, Member>,
     garden: Option<Box<pb::SceneData>>,
-    beacons:BTreeMap<u32,pb::MpBeacon>,
+    beacons: BTreeMap<u32, pb::MpBeacon>,
     like_budget: HashMap<u32, u32>,
 }
 struct Cursor {
-    deposit_after_transfer:bool,
+    deposit_after_transfer: bool,
     hud: Hud,
-    instance:Option<instance::Visit>,
-    dungeons:BTreeMap<u32,pb::DungeonData>,
+    instance: Option<instance::Visit>,
+    dungeons: BTreeMap<u32, pb::DungeonData>,
     location: Option<(Key, RoomRef)>,
     world: u32,
     intro_device: Option<i32>,
@@ -93,7 +103,7 @@ struct ChatChannel {
 }
 
 pub struct Scene {
-    federation_range: std::sync::OnceLock<(u32,u32)>,
+    federation_range: std::sync::OnceLock<(u32, u32)>,
     players: Shards<u32, Arc<Connection>>,
     rooms: Shards<Key, RoomRef>,
     world: Shards<u32, Arc<Mutex<ChatChannel>>>,
@@ -128,9 +138,9 @@ fn shard(key: Key) -> usize {
     (key.0.wrapping_mul(31) ^ key.1) as usize % 64
 }
 fn offer(peer: &Peer, msg: u32, body: &Bytes) {
-    if peer.send(msg, 0, body.clone()).is_err() {
-        peer.disconnect();
-    }
+    // The peer's queue handles its own pressure. One invalid scene publication
+    // must not end the sessions of the players who were meant to receive it.
+    let _ = peer.send(msg, 0, body.clone());
 }
 fn presence(uid: u32, kind: i32, actor: Option<pb::ScenePlayer>) -> Bytes {
     wire(pb::ServerSceneSyncDataNotice {
@@ -185,14 +195,24 @@ fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> Bytes {
         .filter(|member| member.peer.player.uid != peer.player.uid);
     let time = game_time();
     let mut base = starter::scenery(key.0);
-    if cursor.instance.is_none()&&peer.mp_room.load(std::sync::atomic::Ordering::Acquire)==0{base.moon_spots=crate::management::moonspots::snapshot(key);base.camp_fires=actions::snapshot(key);}
-    base.dungeons=cursor.dungeons.values().cloned().collect();
-    if cursor.instance.is_none(){crate::dungeon::field::fill(peer,key,&mut base);}
-    if let Some(scores)=peer.field_bests.lock().unwrap().get(&key.0){
-        let mut merged: BTreeMap<u32,pb::ChallengeData>=base.challenges.drain(..).map(|v|(v.challenge_id,v)).collect();
-        merged.extend(scores.iter().map(|(&id,v)|(id,*v)));base.challenges=merged.into_values().collect();
+    if cursor.instance.is_none() && peer.mp_room.load(std::sync::atomic::Ordering::Acquire) == 0 {
+        base.moon_spots = crate::management::moonspots::snapshot(key);
+        base.camp_fires = actions::snapshot(key);
     }
-    base.m_p_beacons=room.beacons.values().cloned().collect();
+    base.dungeons = cursor.dungeons.values().cloned().collect();
+    if cursor.instance.is_none() {
+        crate::dungeon::field::fill(peer, key, &mut base);
+    }
+    if let Some(scores) = peer.field_bests.lock().unwrap().get(&key.0) {
+        let mut merged: BTreeMap<u32, pb::ChallengeData> = base
+            .challenges
+            .drain(..)
+            .map(|v| (v.challenge_id, v))
+            .collect();
+        merged.extend(scores.iter().map(|(&id, v)| (id, *v)));
+        base.challenges = merged.into_values().collect();
+    }
+    base.m_p_beacons = room.beacons.values().cloned().collect();
     if let Some(g) = &room.garden {
         base.scene_garden_data.clone_from(&g.scene_garden_data);
         if let Some(g) = &mut base.scene_garden_data {
@@ -205,8 +225,15 @@ fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> Bytes {
         base.room_decor_list.clone_from(&g.room_decor_list);
         base.placed_characters.clone_from(&g.placed_characters);
     }
-    base.chair_info_list.extend(room.members.values().filter_map(|m|m.seat.map(|(chair_id,seat_id)|pb::ChairInfo{chair_id,seat_id,player_id:m.peer.player.uid})));
-    let mounted=passengers::snapshot(room,&mut base);
+    base.chair_info_list
+        .extend(room.members.values().filter_map(|m| {
+            m.seat.map(|(chair_id, seat_id)| pb::ChairInfo {
+                chair_id,
+                seat_id,
+                player_id: m.peer.player.uid,
+            })
+        }));
+    let mounted = passengers::snapshot(room, &mut base);
     let restored = crate::profile::roster::restored(&peer.resource_version);
     if !restored {
         crate::profile::roster::residents(&mut base.placed_characters);
@@ -224,8 +251,18 @@ fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> Bytes {
             }
         }
     }
-    crate::economy::life::field::snapshot(peer,key,cursor.instance.as_ref().map(|i|i.did),&mut base);
-    let (fireworks_info,scene_time)=crate::management::fireworks::snapshot(peer,key,cursor.instance.is_some(),(time%86400) as u32);
+    crate::economy::life::field::snapshot(
+        peer,
+        key,
+        cursor.instance.as_ref().map(|i| i.did),
+        &mut base,
+    );
+    let (fireworks_info, scene_time) = crate::management::fireworks::snapshot(
+        peer,
+        key,
+        cursor.instance.is_some(),
+        (time % 86400) as u32,
+    );
     wire(pb::SceneDataNotice {
         status: 1,
         data: Some(pb::SceneData {
@@ -245,13 +282,21 @@ fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> Bytes {
                     area_state: state,
                     ..Default::default()
                 })
-                .chain(peer.region_devices.lock().unwrap().range((key.0,0)..=(key.0,u32::MAX)).map(|(_,a)|a.clone()))
+                .chain(
+                    peer.region_devices
+                        .lock()
+                        .unwrap()
+                        .range((key.0, 0)..=(key.0, u32::MAX))
+                        .map(|(_, a)| a.clone()),
+                )
                 .collect(),
             players: own
                 .chain(others)
                 .map(|m| {
                     let mut v = m.view.clone();
-                    if let Some(template)=mounted.get(&m.peer.player.uid){v.vehicle_item_id=*template}
+                    if let Some(template) = mounted.get(&m.peer.player.uid) {
+                        v.vehicle_item_id = *template
+                    }
                     if !restored {
                         crate::profile::roster::scene_player(&mut v);
                     }
@@ -262,9 +307,11 @@ fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> Bytes {
         }),
     })
 }
-fn send_snapshot(room:&Room,key:Key,peer:&Peer,cursor:&Cursor)->io::Result<()> {
-    peer.send(1016,0,snapshot(room,key,peer,cursor))?;
-    if let Some(view)=&room.remote {view.enter(peer);}
+fn send_snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> io::Result<()> {
+    peer.send(1016, 0, snapshot(room, key, peer, cursor))?;
+    if let Some(view) = &room.remote {
+        view.enter(peer);
+    }
     Ok(())
 }
 fn place(
@@ -326,9 +373,9 @@ impl Scene {
         if own.peer.generation != peer.generation {
             return None;
         }
-        gomoku::depart(&mut members,peer.player.uid);
-        members.actions.leave(peer.player.uid);
-        passengers::depart(&mut members,peer.player.uid);
+        gomoku::depart(&mut members, peer.player.uid);
+        actions::depart(&mut members, peer.player.uid);
+        passengers::depart(&mut members, peer.player.uid);
         let old = members.members.remove(&peer.player.uid).unwrap();
         members.like_budget.remove(&peer.player.uid);
         let departure = presence(peer.player.uid, 2, None);
@@ -370,14 +417,15 @@ impl Scene {
                 peer: peer.clone(),
                 restored: crate::profile::roster::restored(&peer.resource_version),
                 view,
-                seat:None,
-                mount:None,
+                seat: None,
+                mount: None,
             },
         );
         if let Some((packet, body)) = reply {
             peer.send(1202, packet, body)?;
         }
         send_snapshot(&members, key, peer, cursor)?;
+        actions::enter_pairs(&members, peer)?;
         for member in members.members.values() {
             if member.peer.player.uid != peer.player.uid {
                 offer(
@@ -403,8 +451,11 @@ impl Scene {
         saved: impl Into<IntroSource>,
     ) -> io::Result<()> {
         let saved = saved.into();
-        let mut dungeons=BTreeMap::new();
-        for raw in saved.2{let d=pb::DungeonData::decode(raw.as_slice()).map_err(bad)?;dungeons.insert(d.dungeon_id,d);}
+        let mut dungeons = BTreeMap::new();
+        for raw in saved.2 {
+            let d = pb::DungeonData::decode(raw.as_slice()).map_err(bad)?;
+            dungeons.insert(d.dungeon_id, d);
+        }
         let overlay = pb::SceneData::decode(saved.1.as_deref().unwrap_or_default()).map_err(bad)?;
         let key = (peer.player.scene, peer.player.channel);
         let view = place(peer, actor, key.0, pose)?;
@@ -417,7 +468,10 @@ impl Scene {
                     generation: peer.generation,
                     peer: peer.clone(),
                     cursor: Mutex::new(Cursor {
-                        hud: Hud::default(),instance:None,dungeons,deposit_after_transfer:false,
+                        hud: Hud::default(),
+                        instance: None,
+                        dungeons,
+                        deposit_after_transfer: false,
                         location: None,
                         intro_device: saved.0,
                         intro_overlay: overlay,
@@ -459,43 +513,145 @@ impl Scene {
         let cursor = e.cursor.lock().unwrap();
         cursor.location.as_ref().map(|(key, _)| *key)
     }
-    pub fn remember_challenge(&self,p:&Peer,scene:u32,v:pb::ChallengeData){p.field_bests.lock().unwrap().entry(scene).or_default().insert(v.challenge_id,v);}
-    pub fn actor_snapshot(&self,p:&Peer)->Option<pb::ScenePlayer>{
-        let e=self.entry(p).ok()?;let c=e.cursor.lock().unwrap();let (_,room)=c.location.as_ref()?;
-        let r=room.lock().unwrap();Some(r.members.get(&p.player.uid)?.view.clone())
+    pub fn remember_challenge(&self, p: &Peer, scene: u32, v: pb::ChallengeData) {
+        p.field_bests
+            .lock()
+            .unwrap()
+            .entry(scene)
+            .or_default()
+            .insert(v.challenge_id, v);
     }
-    pub fn depart_vehicle(&self,p:&Peer){
-        if let Ok(e)=self.entry(p){let c=e.cursor.lock().unwrap();if let Some((_,room))=&c.location{passengers::depart(&mut room.lock().unwrap(),p.player.uid);}}
+    pub fn actor_snapshot(&self, p: &Peer) -> Option<pb::ScenePlayer> {
+        let e = self.entry(p).ok()?;
+        let c = e.cursor.lock().unwrap();
+        let (_, room) = c.location.as_ref()?;
+        let r = room.lock().unwrap();
+        Some(r.members.get(&p.player.uid)?.view.clone())
     }
-    pub(crate) fn consumable_change(&self,p:&Peer,kind:i32,ids:&[u32],added:bool)->io::Result<()> {
-        let entry=self.entry(p)?;let mut cursor=entry.cursor.lock().unwrap();
-        if let Some(v)=&mut cursor.instance{
-            let home=if kind==2{&mut v.home.food_buff_ids}else{&mut v.home.global_buff_ids};
-            if added{for id in ids{if !home.contains(id){home.push(*id)}}}else{home.retain(|id|!ids.contains(id))}
+    pub fn set_round_room(&self, p: &Peer, next: u32) {
+        let ordering = std::sync::atomic::Ordering::Release;
+        if let Ok(entry) = self.entry(p) {
+            let cursor = entry.cursor.lock().unwrap();
+            if let Some((_, room)) = &cursor.location {
+                let mut room = room.lock().unwrap();
+                if p.room_team() != next
+                    && room
+                        .members
+                        .get(&p.player.uid)
+                        .is_some_and(|member| member.peer.generation == p.generation)
+                {
+                    let uid = p.player.uid;
+                    actions::depart(&mut room, uid);
+                    chairs::depart(&mut room, uid);
+                    passengers::depart(&mut room, uid);
+                    p.mp_room.store(next, ordering);
+                }
+                return;
+            }
         }
-        let Some((_,room))=&cursor.location else{return Ok(())};
-        let mut room=room.lock().unwrap();let uid=p.player.uid;let own=room.members.get_mut(&uid).ok_or_else(gone)?;
-        let state=if kind==2{&mut own.view.food_buff_ids}else{&mut own.view.global_buff_ids};
-        if added{for id in ids{if !state.contains(id){state.push(*id)}}}else{state.retain(|id|!ids.contains(id))}
-        let mut actor=pb::ScenePlayer::default();
-        if kind==2{actor.food_buff_ids=ids.to_vec()}else{actor.global_buff_ids=ids.to_vec()}
-        let action=match(kind,added){(2,true)=>14,(2,false)=>15,(_,true)=>18,(_,false)=>19};
-        let notice=presence(uid,action,Some(actor));
-        if cursor.instance.is_some(){offer(p,1208,&notice)}else{for other in room.members.values(){if other.peer.room_team()==p.room_team(){offer(&other.peer,1208,&notice);}}}
+        p.mp_room.store(next, ordering);
+    }
+    pub(crate) fn consumable_change(
+        &self,
+        p: &Peer,
+        kind: i32,
+        ids: &[u32],
+        added: bool,
+    ) -> io::Result<()> {
+        let entry = self.entry(p)?;
+        let mut cursor = entry.cursor.lock().unwrap();
+        if let Some(v) = &mut cursor.instance {
+            let home = if kind == 2 {
+                &mut v.home.food_buff_ids
+            } else {
+                &mut v.home.global_buff_ids
+            };
+            if added {
+                for id in ids {
+                    if !home.contains(id) {
+                        home.push(*id)
+                    }
+                }
+            } else {
+                home.retain(|id| !ids.contains(id))
+            }
+        }
+        let Some((_, room)) = &cursor.location else {
+            return Ok(());
+        };
+        let mut room = room.lock().unwrap();
+        let uid = p.player.uid;
+        let own = room.members.get_mut(&uid).ok_or_else(gone)?;
+        let state = if kind == 2 {
+            &mut own.view.food_buff_ids
+        } else {
+            &mut own.view.global_buff_ids
+        };
+        if added {
+            for id in ids {
+                if !state.contains(id) {
+                    state.push(*id)
+                }
+            }
+        } else {
+            state.retain(|id| !ids.contains(id))
+        }
+        let mut actor = pb::ScenePlayer::default();
+        if kind == 2 {
+            actor.food_buff_ids = ids.to_vec()
+        } else {
+            actor.global_buff_ids = ids.to_vec()
+        }
+        let action = match (kind, added) {
+            (2, true) => 14,
+            (2, false) => 15,
+            (_, true) => 18,
+            (_, false) => 19,
+        };
+        let notice = presence(uid, action, Some(actor));
+        if cursor.instance.is_some() {
+            offer(p, 1208, &notice)
+        } else {
+            for other in room.members.values() {
+                if other.peer.room_team() == p.room_team() {
+                    offer(&other.peer, 1208, &notice);
+                }
+            }
+        }
         Ok(())
     }
-    pub fn publish_dyes(&self,p:&Peer,updated:&[(u32,pb::SceneCharacterOutfitPreset)])->io::Result<()>{
-        if updated.is_empty(){return Ok(())}
-        let apply=|view:&mut pb::ScenePlayer|{let Some(t)=view.team.as_mut() else{return false};let mut changed=false;
-            for member in [&mut t.char1,&mut t.char2,&mut t.char3].into_iter().flatten(){
-                if let Some((_,look))=updated.iter().find(|(id,_)|*id==member.char_id){member.outfit_preset=Some(look.clone());changed=true;}
-            }changed};
-        {
-            let connection=self.entry(p)?;
-            let mut cursor=connection.cursor.lock().unwrap();
-            if let Some(visit)=&mut cursor.instance{apply(&mut visit.home);}
+    pub fn publish_dyes(
+        &self,
+        p: &Peer,
+        updated: &[(u32, pb::SceneCharacterOutfitPreset)],
+    ) -> io::Result<()> {
+        if updated.is_empty() {
+            return Ok(());
         }
-        self.update_actor_if(p,4,apply)
+        let apply = |view: &mut pb::ScenePlayer| {
+            let Some(t) = view.team.as_mut() else {
+                return false;
+            };
+            let mut changed = false;
+            for member in [&mut t.char1, &mut t.char2, &mut t.char3]
+                .into_iter()
+                .flatten()
+            {
+                if let Some((_, look)) = updated.iter().find(|(id, _)| *id == member.char_id) {
+                    member.outfit_preset = Some(look.clone());
+                    changed = true;
+                }
+            }
+            changed
+        };
+        {
+            let connection = self.entry(p)?;
+            let mut cursor = connection.cursor.lock().unwrap();
+            if let Some(visit) = &mut cursor.instance {
+                apply(&mut visit.home);
+            }
+        }
+        self.update_actor_if(p, 4, apply)
     }
     pub fn rename(&self, peer: &Peer, name: &str, birthday: bool) {
         if let Ok(e) = self.entry(peer) {
@@ -594,7 +750,15 @@ impl Scene {
         let e = self.entry(peer).ok()?;
         let cursor = e.cursor.lock().unwrap();
         let (key, room) = cursor.location.as_ref()?;
-        if let Some(v)=&cursor.instance{let l=v.home.team.as_ref()?.char1.as_ref()?;return Some((key.0,key.1,wire(l.pos.unwrap_or_default()),wire(l.rot.unwrap_or_default())))}
+        if let Some(v) = &cursor.instance {
+            let l = v.home.team.as_ref()?.char1.as_ref()?;
+            return Some((
+                key.0,
+                key.1,
+                wire(l.pos.unwrap_or_default()),
+                wire(l.rot.unwrap_or_default()),
+            ));
+        }
         let room = room.lock().unwrap();
         let lead = room
             .members
@@ -628,9 +792,15 @@ impl Scene {
         kind: i32,
         update: impl FnOnce(&mut pb::ScenePlayer) -> bool,
     ) -> io::Result<()> {
-        self.update_equipment_view(peer,kind,false,update)
+        self.update_equipment_view(peer, kind, false, update)
     }
-    pub fn update_equipment_view(&self,peer:&Peer,kind:i32,exclude_owner:bool,update:impl FnOnce(&mut pb::ScenePlayer)->bool)->io::Result<()> {
+    pub fn update_equipment_view(
+        &self,
+        peer: &Peer,
+        kind: i32,
+        exclude_owner: bool,
+        update: impl FnOnce(&mut pb::ScenePlayer) -> bool,
+    ) -> io::Result<()> {
         let connection = self.entry(peer)?;
         let cursor = connection.cursor.lock().unwrap();
         let (_, room) = cursor.location.as_ref().ok_or_else(gone)?;
@@ -646,9 +816,13 @@ impl Scene {
         } else {
             notice.clone()
         };
-        passengers::refresh(&mut room,peer.player.uid);
+        passengers::refresh(&mut room, peer.player.uid);
         for member in room.members.values() {
-            if member.peer.room_team()!=peer.room_team() || (exclude_owner && member.peer.player.uid==peer.player.uid) {continue}
+            if member.peer.room_team() != peer.room_team()
+                || (exclude_owner && member.peer.player.uid == peer.player.uid)
+            {
+                continue;
+            }
             offer(
                 &member.peer,
                 1208,
@@ -715,7 +889,10 @@ impl Scene {
         r.garden = Some(Box::new(data));
         r.like_budget.insert(peer.player.uid, left);
     }
-    pub fn take_plaza_deposit(&self,p:&Peer)->bool{self.entry(p).is_ok_and(|e|std::mem::take(&mut e.cursor.lock().unwrap().deposit_after_transfer))}
+    pub fn take_plaza_deposit(&self, p: &Peer) -> bool {
+        self.entry(p)
+            .is_ok_and(|e| std::mem::take(&mut e.cursor.lock().unwrap().deposit_after_transfer))
+    }
     pub fn publish_room(&self, key: Key, id: u32, body: Bytes, except: Option<u32>) {
         let room = self.rooms[shard(key)].lock().unwrap().get(&key).cloned();
         if let Some(room) = room {
@@ -726,15 +903,47 @@ impl Scene {
             }
         }
     }
-    pub(crate) fn publish_wish_beacon(&self,key:Key,notice:pb::PlaceMoonSpotNotice){
-        let Some(room)=self.rooms[shard(key)].lock().unwrap().get(&key).cloned() else{return};
-        let peers:Vec<_>=room.lock().unwrap().members.values().map(|m|m.peer.clone()).collect();let body=wire(notice);
-        for p in peers{if p.mp_room.load(std::sync::atomic::Ordering::Acquire)==0 && self.dungeon(&p).is_none() && self.location(&p)==Some(key){offer(&p,2746,&body);}}
+    pub(crate) fn publish_wish_beacon(&self, key: Key, notice: pb::PlaceMoonSpotNotice) {
+        let Some(room) = self.rooms[shard(key)].lock().unwrap().get(&key).cloned() else {
+            return;
+        };
+        let peers: Vec<_> = room
+            .lock()
+            .unwrap()
+            .members
+            .values()
+            .map(|m| m.peer.clone())
+            .collect();
+        let body = wire(notice);
+        for p in peers {
+            if p.mp_room.load(std::sync::atomic::Ordering::Acquire) == 0
+                && self.dungeon(&p).is_none()
+                && self.location(&p) == Some(key)
+            {
+                offer(&p, 2746, &body);
+            }
+        }
     }
-    pub fn publish_beacon(&self,b:pb::MpBeacon){
-        let key=(b.scene_id,b.channel_label);let handle=self.rooms[shard(key)].lock().unwrap().get(&key).cloned();
-        if let Some(handle)=handle{let mut r=handle.lock().unwrap();let owner=b.owner_id;let item=if b.status==0{r.beacons.remove(&owner);pb::MpBeacon::default()}else{r.beacons.insert(owner,b.clone());b};
-            let raw=wire(pb::SceneMpBeaconNotice{status:1,beacons:[(owner,item)].into()});for m in r.members.values(){offer(&m.peer,2424,&raw)}
+    pub fn publish_beacon(&self, b: pb::MpBeacon) {
+        let key = (b.scene_id, b.channel_label);
+        let handle = self.rooms[shard(key)].lock().unwrap().get(&key).cloned();
+        if let Some(handle) = handle {
+            let mut r = handle.lock().unwrap();
+            let owner = b.owner_id;
+            let item = if b.status == 0 {
+                r.beacons.remove(&owner);
+                pb::MpBeacon::default()
+            } else {
+                r.beacons.insert(owner, b.clone());
+                b
+            };
+            let raw = wire(pb::SceneMpBeaconNotice {
+                status: 1,
+                beacons: [(owner, item)].into(),
+            });
+            for m in r.members.values() {
+                offer(&m.peer, 2424, &raw)
+            }
         }
     }
     pub fn transfer_selected(
@@ -760,8 +969,8 @@ impl Scene {
         if status != 1 {
             return peer.send(1202, packet_id, reply);
         }
-        cursor.deposit_after_transfer=key.0==9999;
-        let old=cursor.location.as_ref().ok_or_else(gone)?.1.clone();
+        cursor.deposit_after_transfer = key.0 == 9999;
+        let old = cursor.location.as_ref().ok_or_else(gone)?.1.clone();
         if key == oldkey {
             let r = old.lock().unwrap();
             peer.send(1202, packet_id, reply)?;
@@ -770,7 +979,7 @@ impl Scene {
             return self.near_history(peer, &cursor);
         }
         let view = self.detach(oldkey, &old, peer).ok_or_else(gone)?;
-        *peer.active_flag.lock().unwrap()=None;
+        *peer.active_flag.lock().unwrap() = None;
         if oldkey.1 != key.1 {
             self.unsubscribe(peer, oldkey.1, false);
         }
@@ -781,7 +990,7 @@ impl Scene {
     pub fn handle(&self, peer: &Peer, packet: &Packet) -> io::Result<bool> {
         match packet.msg_id {
             1007 => {
-                crate::network::pong(peer,packet)?;
+                crate::network::pong(peer, packet)?;
             }
             1201 => self.transfer(peer, packet)?,
             1203 => self.record(peer, &packet.body)?,

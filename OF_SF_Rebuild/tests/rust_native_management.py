@@ -32,7 +32,8 @@ def exercise(args,dsn,operators,restore_dsn,temp):
     from test_native_player_gateway import certificates
     from test_realm_maintenance import Tests as NoticeFixture
     certs=certificates(temp);assert certs
-    ports=test_ports(4);game,http,public,manager=ports
+    game,http,public,manager,manager_https=test_ports(5)
+    ports=(game,http,public,manager)
     tls=PlayerTlsChannels(f"https://localhost:{public}",str(certs/"ca.pem"),account_port=http,game_port=game)
     old=RemotePassword(LocalIdentity(temp/"player.sqlite"),tls,http,game)
     owner,password,worker_pwd=[secrets.token_urlsafe(32) for _ in range(3)]
@@ -73,7 +74,10 @@ def exercise(args,dsn,operators,restore_dsn,temp):
             h,b=receive(player.stream)
             if h.msg_id==MsgId.GmCodeRsp:return pb.GmCodeRsp.FromString(b)
         raise AssertionError("Missing native GM response")
-    with patch.dict(os.environ,{"OFSF_OPERATOR_DATABASE_URL":operators}),serving(args,dsn,certs,ports,False,owner) as server:
+    admin_env={"OFSF_OPERATOR_DATABASE_URL":operators,"OFSF_ADMIN_HTTPS_LISTEN":f"127.0.0.1:{manager_https}",
+               "OFSF_ADMIN_HTTPS_ORIGIN":f"https://localhost:{manager_https}",
+               "OFSF_ADMIN_HTTPS_CERT":str(certs/"server.pem"),"OFSF_ADMIN_HTTPS_KEY":str(certs/"server.key")}
+    with patch.dict(os.environ,admin_env),serving(args,dsn,certs,ports,False,owner) as server:
         if args.offline:
             offline("state.backup",dsn,False)
             assert not archive.exists()
@@ -86,9 +90,58 @@ def exercise(args,dsn,operators,restore_dsn,temp):
             code,data,cookie=api("/admin/v1/auth/login",{"username":"caseworker","password":worker_pwd});assert code==200 and cookie
             return cookie
         worker=sign()
+        from rust_manager_https import exercise as verify_management_transports
+        verify_management_transports(certs,manager,manager_https,worker_pwd)
         assert api("/admin/v1/auth/session",cookie=worker)[1]["result"]["role"]=="operator"
         schema=api("/admin/v1/schema",cookie=worker)[1]["result"]["operations"]
         assert set(schema)=={"accounts.find","accounts.kick"}
+        paths=api("/admin/v1/openapi.json",cookie=worker)[1]["paths"]
+        assert "/admin/v1/operators" not in paths
+        assert "/admin/v1/operations/accounts.kick" in paths and "/admin/v1/operations/accounts.reset" not in paths
+        assert {p["name"] for p in paths["/admin/v1/operations/accounts.find"]["get"]["parameters"] if p["required"]}=={"field","value"}
+        root_paths=api("/admin/v1/openapi.json",token=owner)[1]["paths"]
+        root_schema=api("/admin/v1/schema",token=owner)[1]["result"]["operations"]
+        assert {p.removeprefix("/admin/v1/operations/") for p in root_paths if p.startswith("/admin/v1/operations/")} == set(root_schema)
+        for name,entry in root_schema.items():
+            path="/admin/v1/operations/"+name
+            method="get" if entry["readOnly"] else "post"
+            assert set(root_paths[path])=={method} and root_paths[path][method]["x-realm-availability"]==entry["availability"]
+            assert api(path,{} if entry["readOnly"] else None,token=owner)[0]==405,name
+            if name not in schema:
+                assert path not in paths and api(path,cookie=worker)[0]==403,name
+        assert api("/admin/v1/workbenches")[0]==401
+        assert "get" in paths["/admin/v1/workbenches"]
+        delegated=api("/admin/v1/workbenches",cookie=worker)[1]["result"]["workbenches"]
+        assert {area["id"] for area in delegated}=={"players","granted"}
+        assert op("photos.list?before=9223372036854775807&limit=1",token=owner)[0]==200
+        assert op("mail.list?include_names=true&limit=1",token=owner)[0]==200
+        assert op("reports.list?resolved=1",token=owner)[0]==400
+        assert set(root_paths["/admin/v1/operators"])=={"get","post"}
+        assert root_paths["/admin/v1/auth/login"]["post"]["security"]==[]
+        assert "ETag" in root_paths["/admin/v1/operations/gacha.get"]["get"]["responses"]["200"]["headers"]
+        change=root_paths["/admin/v1/operations/gacha.set"]["post"]
+        assert change["parameters"][0]["name"]=="If-Match" and "412" in change["responses"]
+        cover="/admin/morning_e86a1c543e13.webp"
+        for conditional in (False,True):
+            with closing(HTTPConnection("127.0.0.1",manager,timeout=8)) as direct:
+                direct.request("GET",cover,headers={"If-None-Match":tag} if conditional else {})
+                response=direct.getresponse()
+                raw=response.read()
+                assert "immutable" in response.getheader("Cache-Control","")
+                if conditional:
+                    assert response.status==304 and not raw and response.getheader("ETag")==tag
+                else:
+                    tag=response.getheader("ETag")
+                    assert response.status==200 and raw[:4]==b"RIFF" and tag
+        for asset in ("/admin/","/admin/api.js","/admin/recruit-art/10040.webp"):
+            with closing(HTTPConnection("127.0.0.1",manager,timeout=8)) as direct:
+                direct.request("GET",asset)
+                response=direct.getresponse(); raw=response.read(); tag=response.getheader("ETag")
+                assert response.status==200 and raw and tag and "must-revalidate" in response.getheader("Cache-Control","")
+            with closing(HTTPConnection("127.0.0.1",manager,timeout=8)) as direct:
+                direct.request("GET",asset,headers={"If-None-Match":f'"previous", W/{tag}'})
+                response=direct.getresponse()
+                assert response.status==304 and not response.read() and response.getheader("ETag")==tag
         assert api("/admin/v1/operators",cookie=worker)[0]==403
         if args.gifts:
             from rust_http_gifts import exercise as gifts
@@ -134,7 +187,7 @@ def exercise(args,dsn,operators,restore_dsn,temp):
             assert op("rules.schedule",{"mp_team_members":100},token=owner)[0]==400
             rev='"'+sha256(json.dumps(base_rules,sort_keys=True,separators=(",",":")).encode()).hexdigest()+'"'
             assert op("rules.schedule",{"mp_team_members":3},token=owner,expected=rev)[1]["result"]["mp_team_members"]==3
-            assert op("rules.schedule",{"mp_team_members":5},token=owner,expected=rev)[0]==409
+            assert op("rules.schedule",{"mp_team_members":5},token=owner,expected=rev)[0]==412
             assert op("rules.set",{"world_max":32767},token=owner)[0]==409
         assert public_get(entry["images"][0]["url"],True)[0]==404
         package=temp/"测试更新 1.zip"
@@ -176,10 +229,15 @@ def exercise(args,dsn,operators,restore_dsn,temp):
             assert op("reports.resolve",{"id":reported["id"]},token=owner)[1]["result"]["resolved"]==reported["id"]
             assert not op("reports.list",token=owner)[1]["result"]["reports"]
             warning=uuid4().hex
-            assert op("update-warning",dict(operation_id=warning),token=owner)[1]["result"]["recipients"]==1
+            with closing(HTTPConnection("127.0.0.1",manager,timeout=8)) as lost:
+                lost.request("POST","/admin/v1/operations/update-warning",json.dumps({"operation_id":warning}),
+                             {"Authorization":"Bearer "+owner,"Content-Type":"application/json"})
+                # Simulate an operator losing the acknowledgement, after sending the full request.
             h,b=receive(player.stream)
             assert h.msg_id==MsgId.GmNotice and "2 分钟" in pb.GmNotice.FromString(b).notice[0]
-            assert op("update-warning",dict(operation_id=warning),token=owner)[0]==200
+            assert op("update-warning",dict(operation_id=warning),token=owner)[1]["result"]["recipients"]==1
+            with connection(dsn) as query:
+                assert query(f"SELECT count(*) FROM of_native_management_audit WHERE operation='update-warning' AND detail='{warning}'")==["1"]
             assert op("update-warning",dict(operation_id=uuid4().hex),token=owner)[0]==409
             with old.connect(old.reserve(other["slot"],other["ticket"])) as late:
                 entered(late)
@@ -191,6 +249,24 @@ def exercise(args,dsn,operators,restore_dsn,temp):
                 assert code==200
             detail=op("accounts.detail?account_ref="+slot,token=owner)[1]["result"]
             assert detail["account"]["uid"]==uid and detail["bag_items"] and detail["characters"],(uid,detail["account"],len(detail["bag_items"]),len(detail["characters"]))
+            directory=op("accounts.list?query=player-route",token=owner)[1]["result"]["accounts"]
+            fields=("uid","account_ref","password_version","has_character","world_level","garden_likes","is_gm")
+            assert len(directory)==1 and all(directory[0][k]==detail["account"][k] for k in fields)
+            snapshot=op("realm.telemetry",token=owner)[1]["result"]
+            assert snapshot["runtime"]["http_port"]==http and snapshot["runtime"]["game_port"]==game
+            assert snapshot["runtime"]["admin_worker_threads"]==int(os.environ.get("OFSF_ADMIN_WORKER_THREADS","1"))
+            if args.isolation:
+                from rust_manager_isolation import exercise as isolation
+                isolation(dsn,op,owner,player,pb,encode,receive,put,manager,manager_https,certs)
+            assert snapshot["runtime"]["registration"]=="open" and snapshot["storage"]["total_bytes"]==snapshot["database"]["total_bytes"]>0
+            assert snapshot["counts"]["resolved_reports"]==1 and snapshot["counts"]["pending_reports"]==0
+            assert any(p["uid"]==uid for p in snapshot["recent_players"])
+            reader=api("/admin/v1/operators",dict(username="observatory",password=worker_pwd,operations=["realm.telemetry"]),token=owner)
+            assert reader[0]==200
+            _,_,read_cookie=api("/admin/v1/auth/login",dict(username="observatory",password=worker_pwd))
+            assert read_cookie and op("realm.telemetry",cookie=read_cookie)[1]["result"]["recent_players"] is None
+            assert op("accounts.list",cookie=read_cookie)[0]==403
+            assert op("capacity.set",dict(limit=333),cookie=read_cookie)[0]==403
             if args.campaigns:
                 from rust_native_campaigns import exercise_campaigns
                 exercise_campaigns(op,owner,worker,old,other,player,entered,pb,encode,receive,player_account,password,tls,http,dsn)
@@ -220,8 +296,10 @@ def exercise(args,dsn,operators,restore_dsn,temp):
             at_start=gacha_ids()
             assert 2000 in at_start
             assert op("gacha.set",{"pools":[]},token=owner,expected=saved_hash)[0]==200
+            world=op("realm.telemetry",token=owner)[1]["result"]["world"]
+            assert world["configured_pools"]==0 and world["enabled_pools"]==[]
             assert 2000 not in gacha_ids()
-            assert op("gacha.set",settings,token=owner,expected=saved_hash)[0]==409
+            assert op("gacha.set",settings,token=owner,expected=saved_hash)[0]==412
             assert op("gacha.enable",{"id":2000},token=owner)[0]==200
             assert 2000 in gacha_ids()
             assert op("gacha.set",settings,token=owner)[0]==200
@@ -229,12 +307,22 @@ def exercise(args,dsn,operators,restore_dsn,temp):
             changes={"events":[{"id":event,"enabled":False,"opens_at":None,"closes_at":None}]}
             assert op("events.set",changes,token=owner)[1]["result"]==changes
             assert op("events.get",token=owner)[1]["result"]==changes
+            assert op("realm.telemetry",token=owner)[1]["result"]["world"]["events"]=={"total":1,"disabled":1,"enabled":0}
+            other_view=op("realm.telemetry",cookie=read_cookie)[1]["result"]
+            assert other_view["world"]["events"]=={"total":1,"disabled":1,"enabled":0} and other_view["recent_players"] is None
             found=op("accounts.find?field=uid&value="+str(uid),cookie=worker)[1]["result"]["accounts"]
             assert len(found)==1 and found[0]["is_online"] and found[0]["account_ref"]==slot
             assert op("accounts.ban",{"account_ref":slot,"reason":"fixture"},cookie=worker)[0]==403
             assert op("accounts.kick",{"account_ref":slot},cookie=worker,origin="https://example.invalid")[0]==403
             assert gm(player,"/gm whoami").status!=pb.StatusCode_OK
             assert op("gm.grant",{"uid":uid},token=owner)[1]["result"]["changed"]
+            gm_row=op("accounts.list?query=player-route",token=owner)[1]["result"]["accounts"][0]
+            assert gm_row["is_gm"]
+            for field,value in [("uid",uid),("username","player-route"),("nickname","ModerationTest")]:
+                exact=op(f"accounts.find?field={field}&value={value}",token=owner)[1]["result"]["accounts"][0]
+                assert exact.keys()==gm_row.keys()
+                assert exact["is_gm"] and exact["has_character"] and exact["is_online"]
+                assert all(exact[k]==gm_row[k] for k in ("uid","account_ref","password_version","world_level"))
             reply=gm(player,"/gm whoami");assert reply.status==pb.StatusCode_OK and str(uid) in reply.result
             first=gm(player,"/gm give 101 7")
             repeat=gm(player,"/gm give 101 7")
@@ -280,7 +368,7 @@ def exercise(args,dsn,operators,restore_dsn,temp):
             assert op("maintenance.set",{"enabled":False,"revision":2},token=owner)[0]==200
         assert player_account("login",{})[0]==200
         saved=grant()
-        version=op("accounts.find?field=uid&value="+str(uid),token=owner)[1]["result"]["accounts"][0]["password_version"]
+        version=op("accounts.list?query=player-route",token=owner)[1]["result"]["accounts"][0]["password_version"]
         rotated=secrets.token_urlsafe(20)
         change={"username":"player-route","account_ref":slot,"password_version":version,"new_password":rotated}
         assert op("accounts.reset",change,token=owner)[0]==200
@@ -301,6 +389,7 @@ def exercise(args,dsn,operators,restore_dsn,temp):
         assert op("accounts.delete",target,token=owner)[1]["result"]["deleted"]
         assert not op("accounts.find?field=uid&value="+str(other_uid),token=owner)[1]["result"]["accounts"]
         logs=op("audit.list",token=owner)[1]["result"]["records"]
+        assert logs and all(row["seq_text"]==str(row["seq"]) and row["uid_text"]==(None if row["uid"] is None else str(row["uid"])) for row in logs)
         assert any(r["command"]=="accounts.ban" and r["source"]=="caseworker" for r in logs)
         assert api("/admin/v1/auth/logout",{},cookie=worker)[0]==200
         assert api("/admin/v1/auth/session",cookie=worker)[0]==401
@@ -347,6 +436,7 @@ if __name__=="__main__":
     p.add_argument("--binary",type=Path,default=ROOT/"target"/"release"/"of-game-server.exe")
     p.add_argument("--offline",action="store_true",help="Also require pg_dump, pg_restore and psql, and verify stopped-state round trips")
     p.add_argument("--drain",action="store_true",help="Require admitted account and operator writes to commit during graceful shutdown")
+    p.add_argument("--isolation",action="store_true",help="Run real game traffic while both operator SQL pools are blocked")
     p.add_argument("--gifts",action="store_true",help="Compare launcher gift catalog and exercise authenticated purchases over TLS")
     p.add_argument("--campaigns",action="store_true",help="Check owner-issued mail and redemption codes against native game clients")
     p.add_argument("--rules",action="store_true",help="Check inventory management, scheduled rules, stopped UID guard and restart activation")

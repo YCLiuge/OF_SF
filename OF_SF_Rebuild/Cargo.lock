@@ -880,6 +880,7 @@ dependencies = [
  "anyhow",
  "base64",
  "crc32fast",
+ "flate2",
  "hex",
  "hmac",
  "icu_properties",

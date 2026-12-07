@@ -1,6 +1,7 @@
-"""Regenerate built-in operator labels, immutable catalogues and original JSON schemas."""
+"""Regenerate stock content and check its API against the native operation registry."""
 from argparse import ArgumentParser
 import json
+import shutil
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -10,9 +11,32 @@ sys.path.insert(0,str(ROOT))
 from of_rebuild import load_legacy
 
 
-def generate(legacy):
+def check_contract(legacy):
+    """The registry is authored in the rebuild. Never overwrite its handlers or access policies."""
     load_legacy(legacy)
-    from realm_admin import OPERATIONS,execute
+    from realm_admin import OPERATIONS
+    registry=json.loads((ROOT/"crates/game-server/content/manager-schemas.json").read_bytes())
+    for name,stock in OPERATIONS.items():
+        entry=registry.get(name)
+        if entry is None:
+            raise ValueError(f"Stock operation missing from native registry: {name}")
+        schema=entry["inputSchema"]
+        if name=="capacity.set":
+            # The native admission controller supports larger realms than the stock maximum.
+            field=schema["properties"]["limit"]
+            stock_max=stock["inputSchema"]["properties"]["limit"]["maximum"]
+            if field["maximum"]<stock_max:
+                raise ValueError("Native capacity is below the stock contract")
+            schema={**schema,"properties":{**schema["properties"],"limit":{**field,"maximum":stock_max}}}
+        if (schema!=stock["inputSchema"] or entry["availability"]!=stock["availability"]
+                or ("read" in entry["handler"])!=stock["readOnly"]):
+            raise ValueError(f"Stock and native contracts differ: {name}")
+    print(f"Verified {len(OPERATIONS)} stock contracts in {len(registry)} native registrations")
+
+
+def generate(legacy):
+    check_contract(legacy)
+    from realm_admin import execute
     from realm_reward_catalog import catalog
     import realm_plaza as plaza
     import realm_blessings as blessing
@@ -30,7 +54,7 @@ def generate(legacy):
         for name in ["gacha.catalog","gacha.get","events.catalog","rules.catalog","blessings.catalog","plaza.catalog"]:
             static[name]=execute(state,name,{},lambda *a,**kwargs:None)
     save("manager-catalog.json",static)
-    save("manager-schemas.json",OPERATIONS)
+    shutil.copyfile(legacy/"resources/operator/gacha-cards.zip",target/"manager/gacha-cards.zip")
     def calendar(c):
         return [[i,r["opening_time"],r["closing_time"]] for i,r in c.rows.items()]
     roots=legacy/"resources/data"
@@ -55,4 +79,9 @@ def generate(legacy):
 if __name__=="__main__":
     parser=ArgumentParser(description=__doc__)
     parser.add_argument("--legacy",type=Path,default=ROOT.parent/"OverField-Server")
-    generate(parser.parse_args().legacy)
+    parser.add_argument("--check-contract",action="store_true",help="verify the registry without regenerating stock content")
+    args=parser.parse_args()
+    if args.check_contract:
+        check_contract(args.legacy)
+    else:
+        generate(args.legacy)

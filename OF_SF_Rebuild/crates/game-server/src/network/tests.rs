@@ -101,42 +101,62 @@ async fn verify(socket: &mut TcpStream, token: &str) -> Vec<u8> {
 #[tokio::test]
 async fn graceful_close_finishes_a_partially_written_batch() {
     timeout(Duration::from_secs(3), async {
-        let (peer,outgoing)=Peer::new(player(),1,Arc::new(OutputBudget::new(OUTPUT_BYTES)));
-        let (socket,mut remote)=tokio::io::duplex(16);
-        let task=tokio::spawn(writer(socket,outgoing,peer.closed.subscribe(),WRITE_TIMEOUT));
-        let payload=Bytes::from(vec![0x43;8192]);
-        peer.send(1212,17,payload.clone()).unwrap();
+        let (peer, outgoing) = Peer::new(player(), 1, Arc::new(OutputBudget::new(OUTPUT_BYTES)));
+        let (socket, mut remote) = tokio::io::duplex(16);
+        let task = tokio::spawn(writer(
+            socket,
+            outgoing,
+            peer.closed.subscribe(),
+            WRITE_TIMEOUT,
+        ));
+        let payload = Bytes::from(vec![0x43; 8192]);
+        peer.send(1212, 17, payload.clone()).unwrap();
         // Reading the header proves the writer owns a batch larger than the pipe.
-        let size=remote.read_u16().await.unwrap();
-        let mut header=vec![0;usize::from(size)];
+        let size = remote.read_u16().await.unwrap();
+        let mut header = vec![0; usize::from(size)];
         remote.read_exact(&mut header).await.unwrap();
-        let packet=Received::decode(header.as_slice()).unwrap();
-        assert_eq!((packet.msg_id,packet.packet_id,packet.length),(1212,17,8192));
+        let packet = Received::decode(header.as_slice()).unwrap();
+        assert_eq!(
+            (packet.msg_id, packet.packet_id, packet.length),
+            (1212, 17, 8192)
+        );
         peer.disconnect();
-        let mut body=vec![];
+        let mut body = vec![];
         remote.read_to_end(&mut body).await.unwrap();
-        assert_eq!(body.as_slice(),payload.as_ref());
+        assert_eq!(body.as_slice(), payload.as_ref());
         task.await.unwrap().unwrap();
-        assert_eq!(peer.bytes.available_permits(),PEER_BYTES);
-    }).await.unwrap();
+        assert_eq!(peer.bytes.available_permits(), PEER_BYTES);
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
 async fn stalled_partial_frame_ends_the_stream_and_releases_budget() {
-    let (peer, queue)=Peer::new(player(),1,Arc::new(OutputBudget::new(OUTPUT_BYTES)));
-    let (socket,mut remote)=tokio::io::duplex(40);
-    peer.send(1212,17,Bytes::from(vec![0x43;8192])).unwrap();
-    peer.send(1214,18,Bytes::from_static(b"second frame")).unwrap();
-    let task=tokio::spawn(writer(socket,queue,peer.closed.subscribe(),Duration::from_millis(50)));
-    let error=timeout(Duration::from_secs(3),task).await.unwrap().unwrap().unwrap_err();
-    assert_eq!(error.kind(),io::ErrorKind::TimedOut);
-    let mut prefix=vec![];
+    let (peer, queue) = Peer::new(player(), 1, Arc::new(OutputBudget::new(OUTPUT_BYTES)));
+    let (socket, mut remote) = tokio::io::duplex(40);
+    peer.send(1212, 17, Bytes::from(vec![0x43; 8192])).unwrap();
+    peer.send(1214, 18, Bytes::from_static(b"second frame"))
+        .unwrap();
+    let task = tokio::spawn(writer(
+        socket,
+        queue,
+        peer.closed.subscribe(),
+        Duration::from_millis(50),
+    ));
+    let error = timeout(Duration::from_secs(3), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    let mut prefix = vec![];
     remote.read_to_end(&mut prefix).await.unwrap();
-    assert_eq!(prefix.len(),40);
-    let header=usize::from(u16::from_be_bytes([prefix[0],prefix[1]]))+2;
-    assert_eq!(Received::decode(&prefix[2..header]).unwrap().packet_id,17);
-    assert!(prefix[header..].iter().all(|&b|b==0x43));
-    assert_eq!(peer.bytes.available_permits(),PEER_BYTES);
+    assert_eq!(prefix.len(), 40);
+    let header = usize::from(u16::from_be_bytes([prefix[0], prefix[1]])) + 2;
+    assert_eq!(Received::decode(&prefix[2..header]).unwrap().packet_id, 17);
+    assert!(prefix[header..].iter().all(|&b| b == 0x43));
+    assert_eq!(peer.bytes.available_permits(), PEER_BYTES);
 }
 
 #[tokio::test]
@@ -233,6 +253,15 @@ async fn promotion_error_preserves_active_socket_and_its_next_game_commands() {
 }
 
 #[test]
+fn invalid_publication_leaves_recipient_available_for_control_frames() {
+    let (peer, mut out) = Peer::for_test(player(), 1);
+    Broadcast::from_wire_ids(0, Bytes::new()).offer(&peer);
+    assert!(out.try_recv().is_err());
+    peer.send(1008, 43, Bytes::new()).unwrap();
+    assert_eq!(out.try_recv().unwrap().packet_id, 43);
+}
+
+#[test]
 fn slow_recipient_is_disconnected_without_blocking_another_peer() {
     let (slow, mut out) = Peer::for_test(player(), 1);
     for id in 0..PEER_FRAMES {
@@ -254,7 +283,9 @@ async fn graceful_logout_flushes_previous_frames_then_1010_and_ignores_new_notic
     p.send(1208, 0, Bytes::from_static(b"broadcast from another actor"))
         .unwrap();
     let (mut read, write) = tokio::io::duplex(2048);
-    writer(write, outgoing, p.closed.subscribe(),WRITE_TIMEOUT).await.unwrap();
+    writer(write, outgoing, p.closed.subscribe(), WRITE_TIMEOUT)
+        .await
+        .unwrap();
     let mut actual = Vec::new();
     read.read_to_end(&mut actual).await.unwrap();
     let mut expected = Vec::new();

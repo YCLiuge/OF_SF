@@ -1,4 +1,4 @@
-use super::{actions, operations, Fault};
+use super::{actions, registry, Fault};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use rand::random;
 use serde_json::{json, Value};
@@ -35,16 +35,10 @@ pub(super) struct Authority {
     attempts: Mutex<VecDeque<Instant>>,
 }
 fn all() -> Vec<String> {
-    let mut v: Vec<_> = operations().map(|(n, _)| n.to_owned()).collect();
-    v.sort();
-    v
+    registry::all().map(|(name, _)| name.to_owned()).collect()
 }
 fn grantable(name: &str) -> bool {
-    !super::offline::contains(name)
-        && !matches!(
-            name,
-            "update-warning" | "release.publish" | "resources.import"
-        )
+    registry::get(name).is_some_and(|op| op.access.grantable())
 }
 fn spelling(name: &str) -> Result<String, Fault> {
     let normalized: String = name.nfkc().collect();
@@ -102,7 +96,7 @@ fn permissions(v: &Value) -> Result<Vec<String>, Fault> {
     for item in entries {
         let s = item
             .as_str()
-            .filter(|s| grantable(s) && operations().any(|(op, _)| op == *s))
+            .filter(|s| grantable(s))
             .ok_or(Fault::bad())?
             .to_owned();
         if allowed.contains(&s) {
@@ -153,8 +147,7 @@ impl Authority {
             .as_ref()
             .ok_or(Fault(503, "operator_store_unconfigured"))
     }
-    pub fn cookie<'a>(&self, header: Option<&'a str>, port: u16) -> Option<&'a str> {
-        let name = format!("of_admin_{port}");
+    pub fn cookie<'a>(&self, header: Option<&'a str>, name:&str) -> Option<&'a str> {
         let mut tokens = header?
             .split(';')
             .filter_map(|p| p.trim().split_once('='))

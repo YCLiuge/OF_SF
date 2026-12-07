@@ -4,3 +4,4 @@
 __pycache__/
 *.pyc
 /dist/
+!/crates/game-server/content/manager/gacha-cards.zip

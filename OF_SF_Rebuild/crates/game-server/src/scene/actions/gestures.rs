@@ -4,6 +4,9 @@ use sha2::{Digest, Sha256};
 
 #[derive(Default)]
 pub(crate) struct Memory(Mutex<VecDeque<(u32, u32, [u8; 32], Bytes)>>);
+pub(super) fn digest(q: &Packet) -> [u8; 32] {
+    Sha256::digest(&q.body).into()
+}
 impl Memory {
     fn prior(&self, q: &Packet, digest: [u8; 32]) -> Option<Bytes> {
         (q.packet_id != 0)
@@ -12,10 +15,28 @@ impl Memory {
                     .lock()
                     .unwrap()
                     .iter()
+                    .rev()
                     .find(|(i, n, d, _)| (*i, *n, *d) == (q.msg_id, q.packet_id, digest))
                     .map(|a| a.3.clone())
             })
             .flatten()
+    }
+    pub(super) fn replay(&self, p: &Peer, q: &Packet, digest: [u8; 32]) -> Result<bool> {
+        if let Some(raw) = self.prior(q, digest) {
+            p.send(q.msg_id + 1, q.packet_id, raw)?;
+            if matches!(q.msg_id, 1919 | 1967 | 1977) {
+                crate::telemetry::action_repeat(p.player.uid, q.msg_id);
+            }
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+    pub(super) fn ack(&self, p: &Peer, q: &Packet, digest: [u8; 32]) -> Result<()> {
+        let bytes = wire(status(1));
+        self.save(q, digest, bytes.clone());
+        p.send(q.msg_id + 1, q.packet_id, bytes)?;
+        Ok(())
     }
     fn save(&self, q: &Packet, digest: [u8; 32], body: Bytes) {
         if q.packet_id != 0 {
@@ -44,9 +65,8 @@ pub(super) async fn handle(db: &PgPool, p: &Peer, q: &Packet, h: &Here) -> Resul
     if q.msg_id == 2003 {
         return dice(db, p, q, h).await;
     }
-    let digest = Sha256::digest(&q.body).into();
-    if let Some(raw) = p.gesture_receipts.prior(q, digest) {
-        p.send(q.msg_id + 1, q.packet_id, raw)?;
+    let digest = digest(q);
+    if p.gesture_receipts.replay(p, q, digest)? {
         return Ok(());
     }
     if q.msg_id == 1999 {
@@ -118,18 +138,39 @@ pub(super) async fn handle(db: &PgPool, p: &Peer, q: &Packet, h: &Here) -> Resul
     }
     let v = pb::MultipleActionAcceptReq::decode(q.body.clone())?;
     let other = v.from_player_id;
-    let invitation = |room: &Room| -> Option<(u32, i64)> {
-        let &(action, until) = room.actions.invites.get(&other)?;
-        let rule = rules().pairs.get(&action)?;
+    let invitation = |room: &Room| -> Option<Arc<pairs::Invitation>> {
+        let invite = room.actions.invites.get(&other)?;
+        let rule = rules().pairs.get(&invite.action)?;
         (h.regular
             && uid != other
             && room.members.get(&other)?.peer.room_team() == 0
-            && (action == v.action_id || rule.lead == v.action_id)
-            && until * 1000 > stamp())
-        .then_some((action, until))
+            && room.members.get(&uid)?.peer.generation == p.generation
+            && p.room_team() == 0
+            && (invite.action == v.action_id || rule.lead == v.action_id)
+            && invite.expires * 1000 > stamp())
+        .then(|| invite.clone())
     };
-    let Some((action, expiry)) = invitation(&h.room.lock().unwrap()) else {
-        return reply(p, q, status(1708));
+    let offer = {
+        let room = h.room.lock().unwrap();
+        if matches!(v.status, 0 | 1)
+            && p.room_team() == 0
+            && room
+                .members
+                .get(&uid)
+                .is_some_and(|m| m.peer.generation == p.generation)
+            && room
+                .actions
+                .active
+                .get(&uid)
+                .is_some_and(|pair| pair.accepted(other, uid, v.action_id))
+        {
+            crate::telemetry::action_repeat(uid, q.msg_id);
+            return p.gesture_receipts.ack(p, q, digest);
+        }
+        let Some(offer) = invitation(&room) else {
+            return reply(p, q, status(1708));
+        };
+        offer
     };
     if !matches!(v.status, 0 | 1) {
         let bytes = wire(status(1));
@@ -137,14 +178,14 @@ pub(super) async fn handle(db: &PgPool, p: &Peer, q: &Packet, h: &Here) -> Resul
         p.send(1978, q.packet_id, bytes)?;
         return Ok(());
     }
-    let limit = rules().pairs[&action].intimacy;
+    let limit = rules().pairs[&offer.action].intimacy;
     let points = if limit > 0 {
         sqlx::query_scalar::<_,i64>("SELECT f.intimacy FROM of_native_friends f JOIN of_native_friends g ON g.owner=f.other_uid AND g.other_uid=f.owner AND g.status=2 WHERE f.owner=$1 AND f.other_uid=$2 AND f.status=2").bind(i64::from(uid)).bind(i64::from(other)).fetch_optional(db).await?.unwrap_or(0)
     } else {
         0
     };
     let mut room = h.room.lock().unwrap();
-    if invitation(&room) != Some((action, expiry))
+    if !invitation(&room).is_some_and(|current| Arc::ptr_eq(&offer, &current))
         || !room
             .members
             .get(&uid)
@@ -157,23 +198,9 @@ pub(super) async fn handle(db: &PgPool, p: &Peer, q: &Packet, h: &Here) -> Resul
     if points < limit {
         return reply(p, q, status(1724));
     }
-    room.actions.invites.remove(&other);
-    let bytes = wire(status(1));
-    p.gesture_receipts.save(q, digest, bytes.clone());
-    let sent = p.send(1978, q.packet_id, bytes);
-    emit(
-        &room,
-        0,
-        1980,
-        pb::SendMultipleActionCompleteNotice {
-            status: 1,
-            action_id: action,
-            from_player_id: other,
-            action_player_ids: vec![other, uid],
-        },
-    );
-    sent?;
-    Ok(())
+    let sent = p.gesture_receipts.ack(p, q, digest);
+    pairs::complete(&mut room, other, uid, offer.action);
+    sent
 }
 async fn dice(db: &PgPool, p: &Peer, q: &Packet, h: &Here) -> Result<()> {
     let v = pb::ThrowDiceReq::decode(q.body.clone())?;

@@ -11,23 +11,6 @@ use std::{
 };
 use url::Url;
 
-pub(super) const OPERATIONS: &[(&str, &str)] = &[
-    (
-        "rules.set",
-        "Change range, identity and gameplay rules while the realm is stopped.",
-    ),
-    (
-        "state.backup",
-        "Back up the stopped realm database to a new custom-format PostgreSQL archive.",
-    ),
-    (
-        "state.restore",
-        "Restore a trusted realm archive into an empty stopped PostgreSQL database.",
-    ),
-];
-pub(super) fn contains(op: &str) -> bool {
-    OPERATIONS.iter().any(|(name, _)| *name == op)
-}
 fn tool(name: &str) -> PathBuf {
     let mut file = PathBuf::from(name);
     if cfg!(windows) {
@@ -337,8 +320,11 @@ pub(crate) async fn offline_command(mut args: impl Iterator<Item = OsString>) ->
     if matches!(op.as_str(), "issue-profile" | "export-player") {
         return super::profile_issue::command(args).await;
     }
-    ensure!(contains(&op), "unknown offline operation");
-    if op == "rules.set" {
+    use super::registry::{self, Handler, Offline};
+    let Some(Handler::Offline(operation)) = registry::get(&op).map(|item| item.handler) else {
+        bail!("unknown offline operation");
+    };
+    if operation == Offline::Rules {
         ensure!(
             args.next().as_deref() == Some(std::ffi::OsStr::new("--settings")),
             "expected --settings JSON_FILE"
@@ -360,13 +346,17 @@ pub(crate) async fn offline_command(mut args: impl Iterator<Item = OsString>) ->
     let database: String = sqlx::query_scalar("SELECT current_database()")
         .fetch_one(&mut lock)
         .await?;
-    if op == "state.backup" {
-        backup(&mut lock, &dsn, &archive).await?;
-        lock.close().await?;
-    } else {
-        lock.close().await?;
-        let target = archive.clone();
-        tokio::task::spawn_blocking(move || restore(&dsn, &target)).await??;
+    match operation {
+        Offline::Backup => {
+            backup(&mut lock, &dsn, &archive).await?;
+            lock.close().await?;
+        }
+        Offline::Restore => {
+            lock.close().await?;
+            let target = archive.clone();
+            tokio::task::spawn_blocking(move || restore(&dsn, &target)).await??;
+        }
+        Offline::Rules => unreachable!("handled before connecting to the archive database"),
     }
     println!(
         "{}",

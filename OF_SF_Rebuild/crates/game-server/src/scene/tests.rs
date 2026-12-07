@@ -101,7 +101,7 @@ fn snapshot_movement_transfer_and_old_disconnect() {
         let p = reader.try_recv().unwrap();
         assert_eq!((p.msg_id, p.packet_id), (1206, 0));
         let notice = messages::MovementNotice::decode(p.body).unwrap();
-        let actor = messages::MovementActor::decode(notice.data).unwrap();
+        let actor = notice.data.unwrap();
         assert_eq!(actor.player_id, a.player.uid);
         assert_eq!(actor.data.as_ref(), raw.as_slice());
     }
@@ -243,10 +243,7 @@ fn legacy_visitors_observe_donors_while_restored_actor_and_mod_fields_stay_intac
         .unwrap();
     for (reader, id) in [(&mut ar, 102003), (&mut br, 102001), (&mut cr, 102001)] {
         let notice = messages::MovementNotice::decode(reader.try_recv().unwrap().body).unwrap();
-        assert_eq!(
-            messages::MovementActor::decode(notice.data).unwrap().data,
-            build(id)
-        );
+        assert_eq!(notice.data.unwrap().data, build(id));
     }
     assert_eq!(
         pb::Vector3::decode(scene.pose(&a).unwrap().2).unwrap().x,

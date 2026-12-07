@@ -6,6 +6,21 @@ export const state = {
   telemetry: null,
 };
 
+export const el = id => document.getElementById(id);
+export const VIEW_CLOSED = '工作台已关闭';
+const SESSION_CLOSED = '会话已结束';
+
+// The router binds workbench reads to a view. Submitted writes run to completion.
+let viewSignal;
+export function bindView(signal) {
+  viewSignal = signal;
+}
+
+export function capacityEditorRange() {
+  const field = state.operations['capacity.set']?.inputSchema?.properties?.limit;
+  return { min: field?.minimum ?? 1, max: field?.maximum ?? 1000000 };
+}
+
 const FRIENDLY_ERRORS = {
   'Incorrect administrator name or password.': '管理员账号或密码不正确。',
   'Too many login attempts. Retry shortly.': '登录尝试过于频繁，请稍后再试。',
@@ -33,6 +48,7 @@ function inferTone(text) {
 
 let toastTimer = null;
 export function notify(text, duration = 4200, tone = '') {
+  if (text === VIEW_CLOSED || text === SESSION_CLOSED) return;
   const box = document.getElementById('toast');
   const span = document.getElementById('status');
   if (!box || !span) return;
@@ -58,6 +74,9 @@ export async function api(name, payload, options = {}) {
   const spec = state.operations[name];
   const readOnly = options.method ? options.method === 'GET' : (spec ? spec.readOnly : payload === undefined);
   const method = readOnly ? 'GET' : 'POST';
+  const workbenchRequest = spec || name.startsWith('/admin/v1/operations/') || name === '/admin/v1/operators';
+  const owner = options.signal ?? (workbenchRequest ? viewSignal : undefined);
+  const signal = readOnly ? owner : undefined;
   let path = name.startsWith('/') ? name : '/admin/v1/operations/' + name;
 
   if (readOnly && payload && typeof payload === 'object') {
@@ -83,19 +102,23 @@ export async function api(name, payload, options = {}) {
   let response, data;
   for (const delay of [0, 150, 400, 750]) {
     if (delay) await new Promise(r => setTimeout(r, delay));
-    if (epoch !== state.session) throw Error('会话已结束');
-    response = await fetch(path, { method, headers, body, credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
+    if (epoch !== state.session) throw Error(SESSION_CLOSED);
+    signal?.throwIfAborted();
+    response = await fetch(path, { method, headers, body, signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
     data = await response.json();
+    signal?.throwIfAborted();
     if (method !== 'GET' || data.error?.code !== 'state_busy') break;
   }
-  if (epoch !== state.session) throw Error('会话已结束');
+  if (epoch !== state.session) throw Error(SESSION_CLOSED);
   if (!response.ok || !data.ok) {
     if (response.status === 401 && state.identity) document.dispatchEvent(new Event('manager-session-ended'));
+    if (response.status === 403 && state.identity) document.dispatchEvent(new Event('manager-permissions-changed'));
+    if (owner?.aborted) throw Error(VIEW_CLOSED);
     const raw = data.error?.message;
     if (response.status === 412 || data.error?.code === 'config_changed') {
       throw Error('配置已被其他操作者修改，请点击「重新读取」后再试。');
     }
-    throw Error(FRIENDLY_ERRORS[raw] || raw || 'HTTP ' + response.status);
+    throw Object.assign(new Error(FRIENDLY_ERRORS[raw] || raw || 'HTTP ' + response.status), { status: response.status });
   }
   return options.snapshot ? { data: data.result, tag: response.headers.get('ETag') } : data.result;
 }

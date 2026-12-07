@@ -271,30 +271,51 @@ pub(super) fn rewards(v: &Value) -> Result<Value, Fault> {
     }
     Ok(json!({"items":items,"groups":groups,"total":total,"page_size":24}))
 }
-pub(super) async fn detail(db: &PgPool, slot: &str) -> Result<Value, Fault> {
-    let row=sqlx::query("SELECT p.uid,coalesce(p.public_label,p.uid) AS public_uid,coalesce(p.source_local_uid,p.uid) AS source_uid,p.username,p.name,p.level,p.exp,p.sex,p.birthday,p.sign,p.registered_at,p.last_join,p.password_version,p.world_selected,
+fn world_level(row: &sqlx::postgres::PgRow) -> u32 {
+    #[derive(Clone, PartialEq, prost::Message)]
+    struct SavedWorld {
+        #[prost(uint32, tag = "12")]
+        level: u32,
+    }
+    row.get::<Option<i32>, _>("world_selected").map(|v| v as u32).unwrap_or_else(|| {
+        let saved = row.get::<Option<&[u8]>, _>("world_source");
+        SavedWorld::decode(saved.unwrap_or(include_bytes!("../../content/starter-main.pb")))
+            .map_or(0, |s| s.level)
+    })
+}
+pub(super) fn summary_query<'a>(extra_columns: &'static str) -> sqlx::QueryBuilder<'a, sqlx::Postgres> {
+    let mut query = sqlx::QueryBuilder::new(
+        "SELECT p.uid AS native_uid, coalesce(p.public_label,p.uid) AS uid,
+        p.username,p.slot,p.name,p.level,p.registered_at,p.last_join,p.password_version,p.world_selected,
         CASE WHEN p.world_selected IS NULL THEN p.main_snapshot END AS world_source,
-        coalesce(h.likes,0) AS likes, EXISTS(SELECT FROM of_native_gm WHERE uid=p.uid) AS gm
-        FROM of_native_players p LEFT JOIN of_native_homes h USING(uid) WHERE slot=$1").bind(slot).fetch_optional(db).await?.ok_or(Fault(404,"not_found"))?;
-    let uid: i64 = row.get("uid");
+        coalesce(h.likes,0) AS likes, gm.uid IS NOT NULL AS gm,greatest(p.last_join,r.last_seen) AS last_active"
+    );
+    query.push(extra_columns).push(" FROM of_native_players p
+        LEFT JOIN of_native_gm gm ON p.uid=gm.uid LEFT JOIN of_native_homes h ON p.uid=h.uid
+        LEFT JOIN of_native_referral_presence r ON p.uid=r.uid");
+    query
+}
+pub(super) fn summary(row: &sqlx::postgres::PgRow, online: bool) -> Value {
+    let last = row.get::<i64, _>("last_join");
+    let uid:i64=row.get("uid");
+    json!({"uid":uid,"uid_text":uid.to_string(),"username":row.get::<&str,_>("username"),"account_ref":row.get::<&str,_>("slot"),
+        "nickname":row.get::<&str,_>("name"),"level":row.get::<i32,_>("level"),"is_online":online,
+        "has_character":last>0,"password_version":row.get::<i64,_>("password_version"),"is_gm":row.get::<bool,_>("gm"),
+        "garden_likes":row.get::<i64,_>("likes"),"world_level":world_level(row),
+        "create_time":row.get::<i64,_>("registered_at"),"last_login_time":last,"last_active_time":row.get::<i64,_>("last_active")})
+}
+pub(super) async fn detail(db: &PgPool, slot: &str) -> Result<Value, Fault> {
+    let mut query = summary_query(", coalesce(p.source_local_uid,p.uid) AS source_uid,p.exp,p.sex,p.birthday,p.sign");
+    query.push(" WHERE p.slot=").push_bind(slot);
+    let row = query.build().fetch_optional(db).await?.ok_or(Fault(404,"not_found"))?;
+    let uid: i64 = row.get("native_uid");
     let joined: i64 = row.get("last_join");
-    let world = row
-        .get::<Option<i32>, _>("world_selected")
-        .map(|v| v as u32)
-        .unwrap_or_else(|| {
-            let snapshot = row.get::<Option<Vec<u8>>, _>("world_source");
-            let bytes = snapshot
-                .as_deref()
-                .unwrap_or(include_bytes!("../../content/starter-main.pb"));
-            pb::PlayerMainDataRsp::decode(bytes)
-                .ok()
-                .map_or(0, |p| p.world_level)
-        });
-    let account = json!({"username":row.get::<String,_>("username"),"account_ref":slot,"password_version":row.get::<i64,_>("password_version"),
-        "uid":row.get::<i64,_>("public_uid"),"player_id":row.get::<i64,_>("source_uid"),"nickname":row.get::<String,_>("name"),"is_online":network::online(uid as u32),"has_character":joined!=0,
-        "level":row.get::<i32,_>("level"),"exp":row.get::<i64,_>("exp"),"world_level":world,"sex":row.get::<i32,_>("sex"),
-        "birthday":row.get::<String,_>("birthday"),"sign":row.get::<String,_>("sign"),"garden_likes":row.get::<i64,_>("likes"),
-        "create_time":row.get::<i64,_>("registered_at"),"last_login_time":joined,"last_active_time":joined,"is_gm":row.get::<bool,_>("gm")});
+    let mut account = summary(&row,network::online(uid as u32));
+    account["player_id"] = json!(row.get::<i64,_>("source_uid"));
+    account["exp"] = json!(row.get::<i64,_>("exp"));
+    account["sex"] = json!(row.get::<i32,_>("sex"));
+    account["birthday"] = json!(row.get::<&str,_>("birthday"));
+    account["sign"] = json!(row.get::<&str,_>("sign"));
     let mut bag = Vec::new();
     let mut counts = BTreeMap::new();
     let mut instances = Vec::new();

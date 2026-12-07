@@ -8,19 +8,23 @@ impl Scene {
         let entry = self.entry(peer)?;
         let cursor = entry.cursor.lock().unwrap();
         let (_, room) = cursor.location.as_ref().ok_or_else(gone)?;
-        let mut room = room.lock().unwrap();
-        let member = room.members.get_mut(&peer.player.uid).ok_or_else(gone)?;
-        let lead = member
-            .view
-            .team
-            .as_mut()
-            .and_then(|t| t.char1.as_mut())
-            .ok_or_else(gone)?;
+        // Holding this sender's cursor pins the room and lead identity. Other
+        // players can update the room while we decode and wrap animation frames.
+        let uid = peer.player.uid;
+        let lead_id = room
+            .lock()
+            .unwrap()
+            .members
+            .get(&uid)
+            .and_then(|m| m.view.team.as_ref()?.char1.as_ref())
+            .ok_or_else(gone)?
+            .char_id;
+        let (mut new_position, mut new_rotation) = (None, None);
         let mut may_need_projection = record.actors.len() > 1;
         for actor in record.actors {
             let actor = ActorRecord::decode(actor).map_err(bad)?;
             may_need_projection |= crate::profile::roster::hidden(actor.char_id);
-            if actor.char_id != lead.char_id {
+            if actor.char_id != lead_id {
                 continue;
             }
             let (mut position, mut rotation) = (actor.pos, actor.rot);
@@ -39,32 +43,52 @@ impl Scene {
                     }
                 }
             }
-            let position = position.map(pb::Vector3::decode).transpose().map_err(bad)?;
-            let rotation = rotation.map(pb::Vector3::decode).transpose().map_err(bad)?;
-            lead.pos = position.or(lead.pos);
-            lead.rot = rotation.or(lead.rot);
+            new_position = position.map(pb::Vector3::decode).transpose().map_err(bad)?;
+            new_rotation = rotation.map(pb::Vector3::decode).transpose().map_err(bad)?;
             break;
         }
         // Keep the entire recorder body, including unfamiliar fields and tag order;
         // the outer actor ID is supplied exclusively by this authenticated socket.
-        let projected = if may_need_projection && room.members.values().any(|m| !m.restored) {
-            crate::profile::roster::movement(&raw).map_err(bad)?
-        } else {
-            None
-        };
+        let wire_uid = crate::identities::wire_id(uid);
         let make_notice = |raw| {
-            wire(MovementNotice {
-                status: 1,
-                data: wire(MovementActor {
-                    player_id: peer.player.uid,
-                    data: raw,
+            crate::network::Broadcast::from_wire_ids(
+                1206,
+                wire(MovementNotice {
+                    status: 1,
+                    data: Some(MovementActor {
+                        player_id: wire_uid,
+                        data: raw,
+                    }),
                 }),
-            })
+            )
         };
-        let notice = crate::network::Broadcast::new(1206, make_notice(raw))?;
-        let legacy = projected
-            .map(|raw| crate::network::Broadcast::new(1206, make_notice(raw)))
-            .transpose()?;
+        let notice = make_notice(raw.clone());
+        if !notice.fits_wire() {
+            crate::telemetry::oversized_recorder(uid);
+            return Ok(());
+        }
+        let projected = if may_need_projection {
+            crate::profile::roster::movement(&raw).map(|data| data.map(make_notice))
+        } else {
+            Ok(None)
+        };
+        let mut room = room.lock().unwrap();
+        // A Mod recorder that is opaque to legacy projection can still be
+        // delivered untouched to a room containing only restored clients.
+        let legacy = match projected {
+            Ok(notice) => notice,
+            Err(error) if room.members.values().any(|member| !member.restored) => {
+                return Err(bad(error))
+            }
+            Err(_) => None,
+        };
+        let lead = room
+            .members
+            .get_mut(&uid)
+            .and_then(|m| m.view.team.as_mut()?.char1.as_mut())
+            .ok_or_else(gone)?;
+        lead.pos = new_position.or(lead.pos);
+        lead.rot = new_rotation.or(lead.rot);
         for other in room.members.values() {
             let view = if other.restored {
                 &notice
@@ -73,6 +97,7 @@ impl Scene {
             };
             view.offer(&other.peer);
         }
+        crate::telemetry::room_fanout(uid, 1206, room.members.len());
         Ok(())
     }
 }

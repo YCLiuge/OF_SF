@@ -121,7 +121,7 @@ pub(super) async fn change(
         .as_object()
         .filter(|m| !m.is_empty())
         .ok_or(Fault::bad())?;
-    let schema = &configuration::SCHEMAS[op]["inputSchema"]["properties"];
+    let schema = &super::registry::get(op).ok_or(Fault::unknown())?.input["properties"];
     if fields.keys().any(|k| schema.get(k).is_none()) {
         return Err(Fault::bad());
     }
@@ -135,7 +135,7 @@ pub(super) async fn change(
     )?;
     let mut combined = json!(old);
     if expected.is_some_and(|token| token != configuration::revision(&combined)) {
-        return Err(Fault(409, "config_changed"));
+        return Err(Fault(412, "config_changed"));
     }
     for (k, v) in fields {
         combined[k] = v.clone()

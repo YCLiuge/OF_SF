@@ -9,7 +9,7 @@
 <link rel="stylesheet" href="/admin/gacha.css">
 <link rel="stylesheet" href="/admin/forms.css">
 <link rel="stylesheet" href="/admin/manager.css">
-<script type="module" src="/admin/console.js"></script>
+<script type="module" src="/admin/app/main.js"></script>
 </head>
 <body>
 <div class="ambient-canvas" aria-hidden="true">
@@ -76,7 +76,7 @@
         <p>使用服主在服务器上配置的管理员账号登录。</p>
         <label for="server-address">服务器地址</label>
         <input id="server-address" type="text" spellcheck="false" required aria-describedby="address-note">
-        <small id="address-note">当前支持本机管理地址。</small>
+        <small id="address-note">支持 HTTPS 管理地址与本机回环地址。</small>
         <label for="admin-username">管理员账号</label>
         <input id="admin-username" name="username" autocomplete="username" maxlength="64" required>
         <label for="admin-password">密码</label>

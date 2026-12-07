@@ -1,0 +1,49 @@
+#pragma code_page(65001)
+#include <windows.h>
+#include "resource.h"
+
+1 RT_MANIFEST "manager.manifest"
+ID_ICON ICON "manager.ico"
+
+ID_MANAGER DIALOGEX 0, 0, 301, 178
+STYLE DS_SETFONT | DS_CENTER | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX
+EXSTYLE WS_EX_APPWINDOW
+CAPTION "OF_SF 区服管理器"
+FONT 9, "Microsoft YaHei UI"
+BEGIN
+    ICON ID_ICON, -1, 14, 13, 20, 20
+    LTEXT "开放空间 · 区服管理", -1, 43, 15, 222, 16
+    LTEXT "连接方式", -1, 14, 42, 57, 12
+    COMBOBOX ID_MODE, 74, 39, 211, 74, CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL
+    LTEXT "管理地址", ID_ADDRESS_LABEL, 14, 68, 58, 13
+    EDITTEXT ID_ADDRESS, 74, 64, 211, 18, ES_AUTOHSCROLL
+    LTEXT "", ID_HINT, 74, 86, 211, 30
+    LTEXT "", ID_STATUS, 14, 118, 271, 28
+    DEFPUSHBUTTON "连接管理台", ID_CONNECT, 160, 150, 71, 19
+    PUSHBUTTON "退出", IDCANCEL, 237, 150, 48, 19
+END
+
+1 VERSIONINFO
+ FILEVERSION 1,0,0,0
+ PRODUCTVERSION 1,0,0,0
+ FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "080404B0"
+    BEGIN
+      VALUE "FileDescription", "OF_SF 区服管理器\0"
+      VALUE "ProductName", "OverField Realm Manager\0"
+      VALUE "FileVersion", "1.0.0\0"
+      VALUE "OriginalFilename", "OF_SF_Manager.exe\0"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0804, 1200
+  END
+END
+
+#include "ssh_dialog.rc"

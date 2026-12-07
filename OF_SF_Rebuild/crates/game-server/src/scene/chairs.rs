@@ -1,4 +1,31 @@
 use super::*;
+
+fn announce(room: &Room, event: pb::SceneSitChairRsp, include_rider: bool) {
+    let notice =
+        crate::network::Broadcast::new(1802, wire(event)).expect("server-encoded chair notice");
+    for (&uid, member) in &room.members {
+        if member.peer.room_team() == 0 && (include_rider || uid != event.player_id) {
+            notice.offer(&member.peer);
+        }
+    }
+}
+
+pub(super) fn depart(room: &mut Room, uid: u32) {
+    if let Some((chair_id, seat_id)) = room.members.get_mut(&uid).and_then(|m| m.seat.take()) {
+        announce(
+            room,
+            pb::SceneSitChairRsp {
+                status: 1,
+                chair_id,
+                seat_id,
+                player_id: uid,
+                is_sit: false,
+            },
+            true,
+        );
+    }
+}
+
 impl Scene {
     pub(super) fn existing_room(&self, key: Key) -> Option<RoomRef> {
         self.rooms[shard(key)].lock().unwrap().get(&key).cloned()
@@ -28,7 +55,7 @@ impl Scene {
         let Some(actor) = r
             .members
             .get(&uid)
-            .filter(|m| m.peer.generation == peer.generation)
+            .filter(|m| m.peer.generation == peer.generation && m.peer.room_team() == 0)
         else {
             event.status = 3;
             return;
@@ -37,17 +64,16 @@ impl Scene {
             event.status = if event.is_sit { 582 } else { 3 };
             return;
         }
+        let next = if event.is_sit { loc } else { None };
+        if actor.seat == next {
+            return;
+        }
         if event.is_sit && r.members.iter().any(|(&id, m)| id != uid && m.seat == loc) {
             event.status = 581;
             return;
         }
-        r.members.get_mut(&uid).unwrap().seat = if event.is_sit { loc } else { None };
-        let bytes = wire(*event);
-        for (&id, m) in &r.members {
-            if id != uid {
-                offer(&m.peer, 1802, &bytes)
-            }
-        }
+        r.members.get_mut(&uid).unwrap().seat = next;
+        announce(&r, *event, false);
     }
     pub fn vacate_chairs(&self, key: Key, handles: &[i64]) {
         if handles.is_empty() {
@@ -61,19 +87,17 @@ impl Scene {
                 .filter_map(|m| {
                     let (chair_id, seat_id) = m.seat.filter(|(id, _)| handles.contains(id))?;
                     m.seat = None;
-                    Some(wire(pb::SceneSitChairRsp {
+                    Some(pb::SceneSitChairRsp {
                         status: 1,
                         chair_id,
                         seat_id,
                         player_id: m.peer.player.uid,
                         is_sit: false,
-                    }))
+                    })
                 })
                 .collect();
             for e in events {
-                for m in r.members.values() {
-                    offer(&m.peer, 1802, &e)
-                }
+                announce(&r, e, true);
             }
         }
     }

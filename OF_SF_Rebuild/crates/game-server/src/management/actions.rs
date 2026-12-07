@@ -4,143 +4,6 @@ use serde_json::{json, Value};
 use sqlx::{PgPool, Postgres, Row, Transaction};
 use unicode_normalization::UnicodeNormalization;
 
-pub(super) const READS: &[(&str, &str)] = &[
-    ("photos.list","List published photo metadata."),
-    (
-        "rules.get",
-        "Read the configured rules for the next realm startup.",
-    ),
-    (
-        "mail.list",
-        "Read issued mail batches and their audience sizes.",
-    ),
-    (
-        "codes.list",
-        "List issued redemption and inheritance codes with validity and quota.",
-    ),
-    (
-        "reports.list",
-        "List player-submitted reports and their review status.",
-    ),
-    (
-        "accounts.detail",
-        "Inspect the selected player, currencies, bag, equipment instances and characters.",
-    ),
-    (
-        "rewards.catalog",
-        "Search the supported mail or redemption reward catalogue.",
-    ),
-    (
-        "maintenance.list",
-        "List active launcher announcements and their verified images.",
-    ),
-    (
-        "accounts.find",
-        "Find an account by exact username, nickname or UID.",
-    ),
-    ("accounts.bans", "List active account bans."),
-    ("maintenance.get", "Read the realm admission mode."),
-    (
-        "gm.list",
-        "List in-game GM grants, recent actions and denials.",
-    ),
-    ("audit.list", "Read the owner operation log."),
-];
-pub(super) const WRITES: &[(&str, &str)] = &[
-    ("photos.withdraw","Remove a published photo, its media and interactions."),
-    (
-        "rules.schedule",
-        "Record validated non-range gameplay rules for the next realm startup.",
-    ),
-    (
-        "accounts.items.mutate",
-        "Grant, set or remove durable inventory, including equipped instances.",
-    ),
-    (
-        "mail.send",
-        "Publish one immutable mail batch to the selected audience.",
-    ),
-    (
-        "codes.issue",
-        "Issue a realm code with per-account and optional global redemption limits.",
-    ),
-    (
-        "codes.withdraw",
-        "Stop subsequent use of an issued realm code.",
-    ),
-    (
-        "release.publish",
-        "Verify and publish the selected client package by its SHA-256.",
-    ),
-    (
-        "release.withdraw",
-        "Withdraw the version from the launcher feed and downloads.",
-    ),
-    (
-        "accounts.profile.update",
-        "Update an account's nickname, role level or world level.",
-    ),
-    (
-        "accounts.delete",
-        "Delete the explicitly confirmed account and its owned game records.",
-    ),
-    (
-        "update-warning",
-        "Warn all currently online players of a realm update in two minutes.",
-    ),
-    (
-        "reports.resolve",
-        "Mark an existing player report as reviewed.",
-    ),
-    (
-        "capacity.set",
-        "Adjust the live admission limit and persist it for subsequent starts.",
-    ),
-    (
-        "realm.stop",
-        "Request graceful shutdown after the manager acknowledges the request.",
-    ),
-    (
-        "notice.publish",
-        "Publish a launcher announcement with optional local images.",
-    ),
-    (
-        "notice.edit",
-        "Edit an active announcement and optionally replace its images.",
-    ),
-    (
-        "notice.withdraw",
-        "Withdraw an announcement and its attached images.",
-    ),
-    (
-        "accounts.reset",
-        "Set a new password for the selected account and revoke login and resume tickets.",
-    ),
-    (
-        "accounts.kick",
-        "Disconnect the selected account's current game session.",
-    ),
-    (
-        "accounts.ban",
-        "Revoke outstanding tickets, prohibit joining and disconnect the selected account.",
-    ),
-    (
-        "accounts.unban",
-        "Restore this account's admission to the realm.",
-    ),
-    (
-        "maintenance.set",
-        "Enable or disable new game admission with an operator reason.",
-    ),
-    (
-        "gm.grant",
-        "Grant in-game GM permission to one existing account.",
-    ),
-    (
-        "gm.revoke",
-        "Revoke in-game GM permission from one existing account.",
-    ),
-];
 
 pub(super) fn text<'a>(v: &'a Value, k: &str, max: usize) -> Result<&'a str, Fault> {
     v[k].as_str()
@@ -178,9 +41,13 @@ fn limit(data: &Value, default: i64) -> Result<i64, Fault> {
 async fn history(db: &PgPool, n: i64, gm_only: bool) -> Result<Vec<Value>, Fault> {
     let rows=sqlx::query("SELECT seq,extract(epoch FROM at)::bigint AS time,actor,operation,uid,outcome,detail FROM of_native_management_audit
         WHERE NOT $2 OR operation LIKE 'gm.%' ORDER BY seq DESC LIMIT $1").bind(n).bind(gm_only).fetch_all(db).await?;
-    Ok(rows.iter().map(|r|json!({"seq":r.get::<i64,_>("seq"),"time":r.get::<i64,_>("time"),
-        "uid":r.get::<Option<i64>,_>("uid"),"source":r.get::<String,_>("actor"),"command":r.get::<String,_>("operation"),
-        "outcome":r.get::<String,_>("outcome"),"detail":r.get::<String,_>("detail")})).collect())
+    Ok(rows.iter().map(|r| {
+        let seq:i64=r.get("seq");
+        let uid:Option<i64>=r.get("uid");
+        json!({"seq":seq,"seq_text":seq.to_string(),"time":r.get::<i64,_>("time"),
+            "uid":uid,"uid_text":uid.map(|id|id.to_string()),"source":r.get::<String,_>("actor"),"command":r.get::<String,_>("operation"),
+            "outcome":r.get::<String,_>("outcome"),"detail":r.get::<String,_>("detail")})
+    }).collect())
 }
 pub(super) async fn read(db: &PgPool, op: &str, data: &Value) -> Result<Value, Fault> {
     match op {
@@ -188,15 +55,10 @@ pub(super) async fn read(db: &PgPool, op: &str, data: &Value) -> Result<Value, F
             only(data, &[])?;
             super::rules::read(db).await
         }
-        "mail.list" => super::mail::list(db, data).await,
-        "codes.list" => super::codes::list(db, data).await,
-        "reports.list" => super::reports::list(db, data).await,
-        "photos.list" => super::photos::list(db, data).await,
         "accounts.detail" => {
             only(data, &["account_ref"])?;
             super::directory::detail(db, text(data, "account_ref", 64)?).await
         }
-        "rewards.catalog" => super::directory::rewards(data),
         "maintenance.list" => {
             only(data, &["before", "limit"])?;
             let before = data
@@ -215,15 +77,21 @@ pub(super) async fn read(db: &PgPool, op: &str, data: &Value) -> Result<Value, F
             let field = text(data, "field", 16)?;
             let input = text(data, "value", 128)?;
             let normalized: String = input.nfkc().collect();
-            let row=match field{
-                "username"=>sqlx::query("SELECT uid,slot,username,name,password_version FROM of_native_players WHERE lower(username)=lower($1)").bind(normalized).fetch_optional(db).await?,
-                "nickname"=>sqlx::query("SELECT uid,slot,username,name,password_version FROM of_native_players WHERE name_key=$1").bind(crate::accounts::folded_name(&normalized)).fetch_optional(db).await?,
-                "uid"=>sqlx::query("SELECT uid,slot,username,name,password_version FROM of_native_players WHERE coalesce(public_label,uid)=$1").bind(normalized.parse::<u32>().ok().filter(|n|*n>0).ok_or(Fault::bad())? as i64).fetch_optional(db).await?,
-                _=>return Err(Fault::bad()),
+            let mut query = super::directory::summary_query("");
+            match field {
+                "username" => query.push(" WHERE lower(p.username)=lower(").push_bind(normalized).push(")"),
+                "nickname" => query.push(" WHERE p.name_key=").push_bind(crate::accounts::folded_name(&normalized)),
+                "uid" => {
+                    let uid = normalized.parse::<u32>().ok().filter(|n| *n > 0).ok_or(Fault::bad())?;
+                    query.push(" WHERE coalesce(p.public_label,p.uid)=").push_bind(i64::from(uid))
+                }
+                _ => return Err(Fault::bad()),
             };
-            let results:Vec<_>=row.into_iter().map(|r|{let uid=r.get::<i64,_>("uid");json!({"username":r.get::<String,_>("username"),
-                "account_ref":r.get::<String,_>("slot"),"uid":crate::identities::public(uid as u32),"nickname":r.get::<String,_>("name"),
-                "password_version":r.get::<i64,_>("password_version"),"is_online":network::online(uid as u32)})}).collect();
+            let row = query.build().fetch_optional(db).await?;
+            let results: Vec<_> = row.iter().map(|row| {
+                let uid = row.get::<i64,_>("native_uid");
+                super::directory::summary(row, network::online(uid as u32))
+            }).collect();
             Ok(json!({"accounts":results}))
         }
         "gm.list" => {
@@ -271,37 +139,12 @@ pub(super) async fn read(db: &PgPool, op: &str, data: &Value) -> Result<Value, F
 }
 
 pub(super) async fn write(db: &PgPool, actor: &str, op: &str, v: &Value) -> Result<Value, Fault> {
-    if op == "accounts.items.mutate" {
-        return super::directory::mutate(db, actor, v).await;
-    }
-    if op == "mail.send" {
-        return super::mail::publish(db, actor, v).await;
-    }
-    if op.starts_with("codes.") {
-        return super::codes::change(db, actor, op, v).await;
-    }
-    if op.starts_with("release.") {
-        return super::releases::change(db, actor, op, v).await;
-    }
-    if matches!(op, "accounts.profile.update" | "accounts.delete") {
-        return super::directory::change(db, actor, op, v).await;
-    }
-    if op == "reports.resolve" {
-        return super::reports::resolve(db, actor, v).await;
-    }
-    if op=="photos.withdraw"{return super::photos::withdraw(db,actor,v).await;}
     if op == "realm.stop" {
         only(v, &[])?;
         let mut tx = db.begin().await?;
         audit(&mut tx, actor, op, None, "requested", "").await?;
         tx.commit().await?;
         return Ok(json!({"requested":true}));
-    }
-    if op.starts_with("notice.") {
-        return super::notices::write(db, actor, op, v).await;
-    }
-    if op == "accounts.reset" {
-        return reset(db, actor, v).await;
     }
     let mut tx = db.begin().await?;
     if op == "maintenance.set" {
@@ -444,7 +287,7 @@ pub(super) async fn write(db: &PgPool, actor: &str, op: &str, v: &Value) -> Resu
     Ok(result)
 }
 
-async fn reset(db: &PgPool, actor: &str, v: &Value) -> Result<Value, Fault> {
+pub(super) async fn reset(db: &PgPool, actor: &str, v: &Value) -> Result<Value, Fault> {
     use std::sync::{Arc, LazyLock};
     use tokio::sync::Semaphore;
     static WORKERS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));

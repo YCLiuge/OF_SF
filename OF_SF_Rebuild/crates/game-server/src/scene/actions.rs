@@ -2,12 +2,13 @@
 mod camp;
 mod catalog;
 mod gestures;
+mod pairs;
 mod study;
 use super::*;
 use crate::economy::payments::{pay, Receipt};
 use anyhow::{Context, Result};
-use catalog::rules;
 pub(crate) use catalog::load as load_role_catalog;
+use catalog::rules;
 use prost::Message;
 use sqlx::{PgPool, Postgres, Transaction};
 use std::{collections::BTreeSet, path::Path, time::Instant};
@@ -15,21 +16,32 @@ type Tx<'a> = Transaction<'a, Postgres>;
 type Roll = (Instant, pb::Vector3, u32, u32);
 #[derive(Default)]
 pub(super) struct RoomActions {
-    invites: HashMap<u32, (u32, i64)>,
+    invites: HashMap<u32, Arc<pairs::Invitation>>,
+    active: HashMap<u32, pairs::ActivePair>,
+    kept_digest: HashMap<u32, [u8; 32]>,
+    last_removal: HashMap<u32, [u8; 32]>,
+    stale_clips: HashMap<u32, BTreeSet<u32>>,
+    stopped: std::collections::HashSet<u32>,
     teachers: HashMap<u32, (u32, i64)>,
     claps: BTreeMap<u32, (pb::Vector3, pb::Vector3)>,
     rolls: BTreeMap<u32, Roll>,
 }
-impl RoomActions {
-    pub(super) fn leave(&mut self, id: u32) {
-        self.invites.remove(&id);
-        self.teachers.remove(&id);
-        self.claps.remove(&id);
-        self.rolls.remove(&id);
+pub(super) fn depart(room: &mut Room, uid: u32) {
+    pairs::cancel(room, uid);
+    room.actions.teachers.remove(&uid);
+    room.actions.claps.remove(&uid);
+    room.actions.rolls.remove(&uid);
+    room.actions.last_removal.remove(&uid);
+    room.actions.kept_digest.remove(&uid);
+    room.actions.stale_clips.remove(&uid);
+    room.actions.stopped.remove(&uid);
+    if let Some(member) = room.members.get_mut(&uid) {
+        member.view.status = None;
     }
 }
 pub(crate) use camp::{run_timers, snapshot};
 pub(crate) use gestures::Memory;
+pub(super) use pairs::enter_pairs;
 pub(crate) use study::{enroll, login_notice};
 pub(crate) async fn load(db: &PgPool, root: &Path) -> Result<()> {
     catalog::load(root)?;
@@ -61,10 +73,24 @@ fn lead(m: &Member) -> Option<pb::Vector3> {
             .unwrap_or_default(),
     )
 }
+// Action notices are shared by a room. Resolve database IDs to wire IDs once,
+// including for the two roster views an instrument change can require.
+fn shared_notice(id: u32, body: Bytes) -> Option<crate::network::Broadcast> {
+    crate::network::Broadcast::new(id, body)
+        .inspect_err(|error| eprintln!("could not encode scene action notice {id}: {error}"))
+        .ok()
+}
 fn emit(room: &Room, team: u32, id: u32, event: impl Message) {
-    let body = wire(event);
+    let Some(notice) = shared_notice(id, wire(event)) else {
+        return;
+    };
+    let mut recipients = 0;
     for m in room.members.values().filter(|m| m.peer.room_team() == team) {
-        offer(&m.peer, id, &body)
+        notice.offer(&m.peer);
+        recipients += 1;
+    }
+    if let Some((&shard, _)) = room.members.first_key_value() {
+        crate::telemetry::room_fanout(shard, id, recipients);
     }
 }
 fn reply(p: &Peer, q: &Packet, body: impl Message) -> Result<()> {
@@ -76,27 +102,30 @@ fn status(code: i32) -> pb::SendActionRsp {
 }
 fn actor_notice(room: &Room, p: &Peer) {
     if let Some(m) = room.members.get(&p.player.uid) {
-        let body = presence(
-            p.player.uid,
-            pb::SceneActionType::UpdateMusicalItem as i32,
-            Some(m.view.clone()),
-        );
-        let mut old = m.view.clone();
-        let older = if crate::profile::roster::scene_player(&mut old) {
-            presence(
-                p.player.uid,
-                pb::SceneActionType::UpdateMusicalItem as i32,
-                Some(old),
-            )
-        } else {
-            body.clone()
+        let team = p.room_team();
+        let kind = pb::SceneActionType::UpdateMusicalItem as i32;
+        let make_notice = |view| shared_notice(1208, presence(p.player.uid, kind, Some(view)));
+        let Some(notice) = make_notice(m.view.clone()) else {
+            return;
         };
-        for dest in room
-            .members
-            .values()
-            .filter(|m| m.peer.room_team() == p.room_team())
-        {
-            offer(&dest.peer, 1208, if dest.restored { &body } else { &older });
+        let mut legacy = None;
+        let recipients = room.members.values().filter(|m| m.peer.room_team() == team);
+        if recipients.clone().any(|dest| !dest.restored) {
+            let mut view = m.view.clone();
+            if crate::profile::roster::scene_player(&mut view) {
+                let Some(projected) = make_notice(view) else {
+                    return;
+                };
+                legacy = Some(projected);
+            }
+        }
+        for dest in recipients {
+            let view = if dest.restored {
+                &notice
+            } else {
+                legacy.as_ref().unwrap_or(&notice)
+            };
+            view.offer(&dest.peer);
         }
     }
 }
@@ -140,33 +169,7 @@ pub(crate) async fn handle(db: &PgPool, s: &Scene, p: &Peer, q: &Packet) -> Resu
             }
             reply(p, q, status(if ok { 1 } else { 12 }))
         }
-        1919 => {
-            let v = pb::SceneInterActionPlayStatusReq::decode(q.body.clone())?;
-            let id = v.action_status.map_or(0, |a| a.id);
-            let mut r = h.room.lock().unwrap();
-            let actor = &mut r.members.get_mut(&uid).context("departed actor")?.view;
-            if !(0..=3).contains(&v.push_type) || (v.push_type == 2 && id == 0) {
-                return reply(p, q, status(3));
-            }
-            if v.push_type == 2 {
-                actor.status = v.action_status;
-            } else if v.push_type == 3 && (id == 0 || actor.status.is_some_and(|a| a.id == id)) {
-                actor.status = None;
-            }
-            reply(p, q, status(1))?;
-            emit(
-                &r,
-                p.room_team(),
-                1922,
-                pb::SceneInterActionPlayStatusNotice {
-                    status: 1,
-                    player_id: uid,
-                    push_type: v.push_type,
-                    action_status: Some(v.action_status.unwrap_or_default()),
-                },
-            );
-            Ok(())
-        }
+        1919 => pairs::playback(p, q, &h),
         2671 => {
             let v = pb::ChangeMusicalItemReq::decode(q.body.clone())?;
             let instance = v.musical_item_instance_id;
@@ -255,12 +258,15 @@ pub(crate) async fn handle(db: &PgPool, s: &Scene, p: &Peer, q: &Packet) -> Resu
             } else {
                 stamp()
             };
-            r.members.get_mut(&uid).unwrap().view.playing_music_note =
-                (note != 0).then_some(pb::PlayingMusicNote {
-                    music_note_id: note,
-                    start_time: when,
-                });
-            actor_notice(&r, p);
+            let next = (note != 0).then_some(pb::PlayingMusicNote {
+                music_note_id: note,
+                start_time: when,
+            });
+            let playing = &mut r.members.get_mut(&uid).unwrap().view.playing_music_note;
+            if *playing != next {
+                *playing = next;
+                actor_notice(&r, p);
+            }
             reply(
                 p,
                 q,

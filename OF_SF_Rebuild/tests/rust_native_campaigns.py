@@ -36,11 +36,14 @@ def exercise_campaigns(op,owner,worker,old,other,player,entered,pb,encode,receiv
     target=letter("account",username="player-route")
     cohort=letter("existing")
     ongoing=letter("ongoing")
+    with connection(dsn) as query:
+        existing_recipients=int(query("SELECT count(*) FROM of_native_players")[0])
+    assert existing_recipients>=2
     assert op("mail.send",target,cookie=worker)[0]==403
     for data in (target,cohort,ongoing):
         sent=op("mail.send",data,token=owner)
         assert sent[0]==200,sent[:2]
-        assert sent[1]["result"]["recipients_at_issue"]==(1 if data is target else 2)
+        assert sent[1]["result"]["recipients_at_issue"]==(1 if data is target else existing_recipients)
         assert op("mail.send",data,token=owner)[1]["result"]==sent[1]["result"]
         assert op("mail.send",dict(data,title="conflicting"),token=owner)[0]==409
     def visible(peer):

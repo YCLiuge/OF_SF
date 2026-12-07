@@ -61,7 +61,8 @@ def files(legacy,build):
     yield "of-game-server.exe", binary
     for name in ("Install-NativeRealmMenus.ps1", "NativeRealm.ps1", "Stage-RealmRelease.ps1", "realm.example.json"):
         yield "windows/" + name, read_under(ROOT, "tools/windows/" + name)
-    for guide in ("RUST_SERVER.md", "MODS.md", "OPERATIONS.md", "ARCHITECTURE.md"):
+    for guide in ("RUST_SERVER.md", "MODS.md", "OPERATIONS.md", "ARCHITECTURE.md",
+                  "crates/game-server/MANAGEMENT.md", "desktop/manager/README.md"):
         yield guide, read_under(ROOT, guide)
     yield "LICENSE", read_under(ROOT,"LICENSE")
     yield "LICENSE-of-ps.txt", read_under(ROOT,"LICENSE-of-ps.txt")
