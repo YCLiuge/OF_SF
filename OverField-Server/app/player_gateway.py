@@ -35,6 +35,18 @@ POST = {"/local/v1/accounts/"+action for action in ("challenge","lookup","check-
 ATTACHMENT = re.compile(r"/private/(?:releases|notice-images)/[0-9a-f]{64}\Z")
 
 
+def resource_headers(method, path, headers):
+    if method == "GET" and path == PLAN and headers.get("x-of-resource-plan") == "plaza":
+        return "X-OF-Resource-Plan: plaza\r\n"
+    if method == "GET" and path == "/private/plaza" and headers.get("x-of-activity-calendar") == "2":
+        return "X-OF-Activity-Calendar: 2\r\n"
+    if method in ("GET", "HEAD") and path.startswith("/private/releases/") and ATTACHMENT.fullmatch(path):
+        condition = headers.get("if-none-match", "")
+        if condition and len(condition) <= 512 and all(" " <= c <= "~" for c in condition):
+            return f"If-None-Match: {condition}\r\n"
+    return ""
+
+
 class Gate:
     def __init__(self, http_port, game_port, limit, peer_key):
         self.peer_key = peer_key
@@ -103,12 +115,12 @@ class Gate:
             self.preview_uploads += 1
         try:
             body = await asyncio.wait_for(reader.readexactly(int(length)), 30 if preview else 8)
-            await self.forward_account(writer,address,method,path,body)
+            await self.forward_account(writer,address,method,path,body,resource_headers(method, path, headers))
         finally:
             if preview:
                 self.preview_uploads -= 1
 
-    async def forward_account(self, writer, address, method, path, body):
+    async def forward_account(self, writer, address, method, path, body, read_headers=""):
         backend, upstream = await loopback(self.http_port)
         try:
             head = (f"{method} {path} HTTP/1.0\r\nHost: 127.0.0.1:{self.http_port}\r\n"
@@ -117,7 +129,7 @@ class Gate:
                 attestation = player_gateway_peer.sign(self.peer_key, address, path, body)
                 head += f"{player_gateway_peer.HEADER}: {attestation}\r\n"
                 head += f"Content-Type: application/json\r\nContent-Length: {len(body)}\r\n"
-            upstream.write((head+"\r\n").encode("ascii"))
+            upstream.write((head+read_headers+"\r\n").encode("ascii"))
             upstream.write(body)
             await upstream.drain()
             await transfer(backend, writer, 45)
