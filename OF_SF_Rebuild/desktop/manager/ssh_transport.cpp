@@ -10,9 +10,10 @@
 #include <string>
 #include <vector>
 #include "ssh_transport.hpp"
+#include "connection_view.hpp"
 
 namespace {
-constexpr int Dialog = 201, Host = 2001, User = 2002, SshPort = 2003, AdminPort = 2004, Status = 2005;
+constexpr int Dialog = 201, Host = 2001, User = 2002, SshPort = 2003, AdminPort = 2004;
 constexpr UINT_PTR PollTimer = 1;
 
 struct Tunnel {
@@ -215,6 +216,7 @@ struct AdminProbe {
 };
 
 struct DialogState {
+    ConnectionView view;
     std::unique_ptr<Tunnel> tunnel;
     std::unique_ptr<AdminProbe> probe;
     std::wstring url, profile;
@@ -230,7 +232,7 @@ void fail(HWND dlg, DialogState& st, const std::wstring& error) {
     st.probe.reset();
     st.tunnel.reset();
     enableInputs(dlg, true);
-    SetDlgItemTextW(dlg, Status, error.c_str());
+    st.view.status(dlg, ConnectionStatus::Failed, error);
     SetFocus(GetDlgItem(dlg, Host));
 }
 
@@ -241,7 +243,7 @@ void connectDialog(HWND dlg, DialogState& st) {
     if (host.empty() || host.front() == L'-' ||
         host.find_first_not_of(L"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.:%-_") != std::wstring::npos ||
         user.empty() || std::any_of(user.begin(), user.end(), [](wchar_t c) { return c < 32; }) || !sshPort || !adminPort) {
-        SetDlgItemTextW(dlg, Status, L"请填写服务器域名或 IP、SSH 用户名，以及 1 至 65535 之间的端口。");
+        st.view.status(dlg, ConnectionStatus::Failed, L"请填写服务器域名或 IP、SSH 用户名，以及 1 至 65535 之间的端口。");
         return;
     }
     std::wstring error;
@@ -252,7 +254,7 @@ void connectDialog(HWND dlg, DialogState& st) {
     st.profile = user + L"@" + host + L":" + std::to_wstring(sshPort) + L"/" + std::to_wstring(adminPort);
     st.started = GetTickCount64();
     enableInputs(dlg, false);
-    SetDlgItemTextW(dlg, Status, L"正在连接。请在 OpenSSH 终端中按提示验证主机或输入 SSH 密码。");
+    st.view.status(dlg, ConnectionStatus::Checking, L"正在连接。请在 OpenSSH 终端中按提示验证主机或输入 SSH 密码。");
     if (!SetTimer(dlg, PollTimer, 125, nullptr)) fail(dlg, st, L"无法启动 SSH 状态检测。");
 }
 
@@ -271,7 +273,7 @@ void pollDialog(HWND dlg, DialogState& st) {
     }
     if (!st.probe) {
         if (!ownsListener(tunnel)) return;
-        SetDlgItemTextW(dlg, Status, L"SSH 已建立，正在读取远端 /admin/ 管理页面。");
+        st.view.status(dlg, ConnectionStatus::Checking, L"SSH 已建立，正在读取远端 /admin/ 管理页面。");
         st.probe = std::make_unique<AdminProbe>(tunnel.port);
     }
     const auto status = st.probe->poll();
@@ -294,10 +296,16 @@ INT_PTR CALLBACK dialogProc(HWND dlg, UINT msg, WPARAM wp, LPARAM lp) {
         SendDlgItemMessageW(dlg, Host, EM_SETLIMITTEXT, 253, 0);
         SendDlgItemMessageW(dlg, User, EM_SETLIMITTEXT, 256, 0);
         for (int id : {SshPort, AdminPort}) SendDlgItemMessageW(dlg, id, EM_SETLIMITTEXT, 5, 0);
+        auto& view = reinterpret_cast<DialogState*>(lp)->view;
+        view.refresh(dlg);
+        view.status(dlg, ConnectionStatus::Ready, L"等待连接");
         return TRUE;
     }
     auto* st = reinterpret_cast<DialogState*>(GetWindowLongPtrW(dlg, DWLP_USER));
     if (!st) return FALSE;
+    INT_PTR result;
+    if (st->view.handle(dlg, msg, wp, lp, result)) return result;
+    if (msg == WM_COMMAND && HIWORD(wp) == EN_CHANGE) st->view.inputChanged(dlg);
     if (msg == WM_COMMAND && LOWORD(wp) == IDOK) {
         if (!st->tunnel) connectDialog(dlg, *st);
         return TRUE;

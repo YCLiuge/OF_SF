@@ -1,4 +1,5 @@
-import { api, state, h, svgIcon, fmtNum, fmtBytes, fmtDuration, fmtPlayerActivity, copyText, notify, LIFECYCLE_LABELS, capacityEditorRange } from './api.js';
+import { api, state, h, svgIcon, notify, LIFECYCLE_LABELS, capacityEditorRange } from './api.js';
+import { metricValues, playersView, runtimeView, worldView } from './overview-panels.js';
 
 const POLL_KEY = 'of_sf_overview_poll';
 const POLL_STEPS = [0, 15, 30];
@@ -16,6 +17,8 @@ export async function renderOverview(host, ctx) {
   let pollSec = 0;
   try { pollSec = Number(sessionStorage.getItem(POLL_KEY)) || 0; } catch {}
   let pollTimer = null;
+  let staleTimer = null;
+  let reading = false;
 
   function clearPoll() {
     if (pollTimer) {
@@ -24,7 +27,7 @@ export async function renderOverview(host, ctx) {
     }
   }
 
-  ctx.onDispose(clearPoll);
+  ctx.onDispose(() => { clearPoll(); clearTimeout(staleTimer); });
   host.replaceChildren(
     h('div', 'wb-header',
       h('div', null,
@@ -39,22 +42,19 @@ export async function renderOverview(host, ctx) {
   try {
     tel = await api('realm.telemetry');
   } catch (err) {
-    host.replaceChildren(h('div', 'alert-banner danger', '读取总览失败：' + err.message));
+    if (!host.isConnected) return;
+    ctx.syncTopTelemetry(null);
+    host.replaceChildren(h('h1','wb-title','运行总览'),
+      h('p',{class:'overview-sample alert-banner danger',dataset:{state:'error'},role:'status'},'读取失败：' + err.message),
+      h('button',{type:'button',class:'ghost-btn',onClick:()=>ctx.go('overview')},'重新读取'));
     return;
   }
 
   if (!host.isConnected) return;
-  state.telemetry = tel;
-  ctx.syncTopTelemetry(tel);
 
-  const st = tel.status || {};
   const cap = tel.capacity || {};
-  const rt = tel.runtime || {};
-  const store = tel.storage || {};
   const cnt = tel.counts || {};
   const world = tel.world || {};
-  const lifeText = LIFECYCLE_LABELS[st.lifecycle] || st.lifecycle || '未知';
-  const lifeTone = st.lifecycle === 'running' ? 'ok' : ['stopping', 'busy'].includes(st.lifecycle) ? 'warn' : 'danger';
 
   /* Inline Capacity Editor with Synchronized Slider + Number Input */
   const capEditor = h('form', 'cap-editor');
@@ -117,16 +117,13 @@ export async function renderOverview(host, ctx) {
   /* Auto-poll scheduler */
   function schedulePoll() {
     clearPoll();
-    if (!pollSec || !host.isConnected) return;
-    pollTimer = setTimeout(() => {
-      if (!host.isConnected) return;
-      if (!capEditor.hidden || document.hidden) {
-        schedulePoll();
-        return;
-      }
-      ctx.go('overview');
-    }, pollSec * 1000);
+    if (pollSec && host.isConnected && !document.hidden && !reading) pollTimer = setTimeout(refresh, pollSec * 1000);
   }
+  document.addEventListener('visibilitychange', () => {
+    clearPoll();
+    armStaleness();
+    if (!document.hidden && pollSec) refresh();
+  }, {signal:ctx.signal});
 
   const pollBtn = h('button', {
     type: 'button',
@@ -137,15 +134,17 @@ export async function renderOverview(host, ctx) {
       try { sessionStorage.setItem(POLL_KEY, String(next)); } catch {}
       pollBtn.className = next ? 'accent-btn sm mono' : 'ghost-btn sm';
       pollBtn.textContent = next ? `自动刷新 ${next}s` : '自动刷新：关';
+      armStaleness();
       schedulePoll();
     },
   }, pollSec ? `自动刷新 ${pollSec}s` : '自动刷新：关');
 
   /* Header */
+  const sample = h('p',{class:'wb-sub overview-sample',dataset:{state:'current'}});
   const header = h('div', 'wb-header',
     h('div', null,
       h('h1', 'wb-title', '运行总览'),
-        h('p', 'wb-sub', `实例存储：${tel.database?.name || st.state || '—'} · 采样于 ${new Date().toLocaleTimeString('zh-CN', { hour12: false })}`)
+      sample
     ),
     h('div', 'wb-actions',
       pollBtn,
@@ -153,34 +152,14 @@ export async function renderOverview(host, ctx) {
         type: 'button', class: 'ghost-btn sm',
         onClick: () => { capEditor.hidden = !capEditor.hidden; if (!capEditor.hidden) capInput.focus(); },
       }, '调整连接上限'),
-      h('button', { type: 'button', class: 'solid-btn sm', onClick: () => { clearPoll(); ctx.go('overview'); } }, '立即刷新')
+      h('button', { type: 'button', class: 'solid-btn sm', onClick: refresh }, '立即刷新')
     )
   );
 
   /* Runtime Strip */
-  const usedNum = typeof cap.used === 'number' ? cap.used : (cnt.online_characters || 0);
-  const limitNum = cap.limit || 1;
-  const meter = h('progress', { class: 'cap-meter', max: String(limitNum), value: String(Math.min(usedNum, limitNum)) });
-
-  const runtimeStrip = h('div', 'runtime-strip',
-    h('div', 'runtime-items',
-      h('span', 'rt-item', h('span', `tag ${lifeTone}`, `● ${lifeText}`)),
-      rt.pid && h('span', 'rt-item mono', h('span', null, 'PID'), String(rt.pid)),
-      rt.uptime_seconds !== undefined && h('span', 'rt-item mono', h('span', null, '运行时长'), fmtDuration(rt.uptime_seconds)),
-      h('span', 'rt-sep'),
-      rt.registration && h('span', 'rt-item', h('span', null, '账号注册'), h('span', rt.registration === 'open' ? 'tag ok' : 'tag', rt.registration === 'open' ? '开放' : '关闭')),
-      rt.http_port && rt.game_port && h('span', 'rt-item mono', h('span', null, '端口'), `HTTP :${rt.http_port} · TCP :${rt.game_port}`),
-      h('span', 'rt-item mono', h('span', null, '主服'), `Rust · ${rt.worker_threads ?? '—'} 工作线程`),
-      h('span', 'rt-item mono', h('span', null, '数据库'), `PostgreSQL ${tel.database?.version ?? '—'} · 连接池上限 ${tel.persistence?.game_pool_limit ?? '—'}`)
-    ),
-    h('div', 'cap-bar-wrap',
-      meter,
-      h('span', 'mono', `${cap.used ?? 0} / ${cap.limit ?? '—'} 连接`)
-    )
-  );
-
-  function cardLink(tone, enabled, action) {
-    return enabled ? { class: 'kpi-cell ' + tone + ' interactive', onClick: action } : { class: 'kpi-cell ' + tone };
+  function metric(tone, enabled, action, ...children) {
+    return enabled ? h('button', {type:'button', class:'kpi-cell '+tone+' interactive', onClick:action}, ...children)
+      : h('div', 'kpi-cell '+tone, ...children);
   }
   function navButton(route, className, opts, ...children) {
     return ctx.canVisit(route) && h('button', {
@@ -189,67 +168,66 @@ export async function renderOverview(host, ctx) {
   }
 
   /* 6 Multi-Color Frosted KPI Cards */
-  const ratio = st.accounts ? Math.round(((st.characters || 0) / st.accounts) * 100) + '%' : '—';
   const kpiStrip = h('section', 'kpi-strip',
-    h('div', cardLink('tone-pink', ctx.canVisit('players'), () => { clearPoll(); ctx.go('players'); }),
+    metric('tone-pink', ctx.canVisit('players'), () => { clearPoll(); ctx.go('players'); },
       h('div', 'kpi-top',
         h('span', 'kpi-ico', svgIcon(KPI_ICONS.users, 15)),
         ctx.canVisit('players') && h('span', 'kpi-arrow', '名录 →')
       ),
       h('span', 'kpi-label', '注册账号 / 角色'),
-      h('b', 'kpi-val', `${fmtNum(st.accounts)} / ${fmtNum(st.characters)}`),
-      h('span', 'kpi-sub', `建角转化率 ${ratio}`)
+      h('b', 'kpi-val'),
+      h('span', 'kpi-sub')
     ),
-    h('div', cardLink('tone-blue', state.operations['capacity.set'], () => { capEditor.hidden = !capEditor.hidden; if (!capEditor.hidden) capInput.focus(); }),
+    metric('tone-blue', state.operations['capacity.set'], () => { capEditor.hidden = !capEditor.hidden; if (!capEditor.hidden) capInput.focus(); },
       h('div', 'kpi-top',
         h('span', 'kpi-ico', svgIcon(KPI_ICONS.net, 15)),
         state.operations['capacity.set'] && h('span', 'kpi-arrow', '调节 ▾')
       ),
       h('span', 'kpi-label', '实时连接水位'),
-      h('b', 'kpi-val', `${cap.used ?? 0} / ${cap.limit ?? '—'}`),
-      h('span', 'kpi-sub', `当前在线角色 ${fmtNum(cnt.online ?? cnt.online_characters)} 人`)
+      h('b', 'kpi-val'),
+      h('span', 'kpi-sub')
     ),
-    h('div', cardLink('tone-mint', ctx.canVisit('settings'), () => { clearPoll(); ctx.go('settings'); }),
+    metric('tone-mint', ctx.canVisit('settings'), () => { clearPoll(); ctx.go('settings'); },
       h('div', 'kpi-top',
         h('span', 'kpi-ico', svgIcon(KPI_ICONS.db, 15)),
         ctx.canVisit('settings') && h('span', 'kpi-arrow', '维护 →')
       ),
       h('span', 'kpi-label', '存储引擎体积'),
-      h('b', 'kpi-val', fmtBytes(tel.database?.total_bytes ?? store.total_bytes)),
-      h('span', 'kpi-sub mono', `游戏库 · 当前锁等待 ${tel.database?.lock_waiters ?? '—'}`)
+      h('b', 'kpi-val'),
+      h('span', 'kpi-sub mono')
     ),
-    h('div', cardLink('tone-amber', ctx.canVisit('rewards'), () => { clearPoll(); ctx.go('rewards'); }),
+    metric('tone-amber', ctx.canVisit('rewards'), () => { clearPoll(); ctx.go('rewards'); },
       h('div', 'kpi-top',
         h('span', 'kpi-ico', svgIcon(KPI_ICONS.mail, 15)),
         ctx.canVisit('rewards') && h('span', 'kpi-arrow', '发奖 →')
       ),
       h('span', 'kpi-label', '邮件批次 / 有效码'),
-      h('b', 'kpi-val', `${fmtNum(cnt.mail_batches)} / ${fmtNum(cnt.active_codes)}`),
-      h('span', 'kpi-sub', `累计招募记录 ${fmtNum(cnt.gacha_draws)} 次`)
+      h('b', 'kpi-val'),
+      h('span', 'kpi-sub')
     ),
-    h('div', cardLink('tone-rose', ctx.canVisit('moderation'), () => { clearPoll(); ctx.go('moderation'); }),
+    metric('tone-rose', ctx.canVisit('moderation'), () => { clearPoll(); ctx.go('moderation'); },
       h('div', 'kpi-top',
         h('span', 'kpi-ico', svgIcon(KPI_ICONS.shield, 15)),
         cnt.pending_reports > 0 ? h('span', 'tag warn', '待审') : ctx.canVisit('moderation') && h('span', 'kpi-arrow', '巡检 →')
       ),
       h('span', 'kpi-label', '社区待审举报'),
-      h('b', 'kpi-val', fmtNum(cnt.pending_reports)),
-      h('span', 'kpi-sub', `已结案 ${fmtNum(cnt.resolved_reports)} · 照片 ${fmtNum(cnt.photos)} 张`)
+      h('b', 'kpi-val'),
+      h('span', 'kpi-sub')
     ),
-    h('div', cardLink('tone-violet', ctx.canVisit('notices'), () => { clearPoll(); ctx.go('notices'); }),
+    metric('tone-violet', ctx.canVisit('notices'), () => { clearPoll(); ctx.go('notices'); },
       h('div', 'kpi-top',
         h('span', 'kpi-ico', svgIcon(KPI_ICONS.megaphone, 15)),
         ctx.canVisit('notices') && h('span', 'kpi-arrow', '发布 →')
       ),
       h('span', 'kpi-label', '在线公告 / GM'),
-      h('b', 'kpi-val', `${fmtNum(cnt.active_notices)} / ${fmtNum(cnt.gm_grants)}`),
-      h('span', 'kpi-sub', world.release ? `托管客户端 v${world.release.version}` : '暂未托管客户端更新包')
+      h('b', 'kpi-val'),
+      h('span', 'kpi-sub')
     )
   );
 
   /* Quick Operational Shortcuts Strip */
   const quickBar = h('div', 'quick-actions-bar',
-    h('span', 'quick-actions-label', '快捷工作流：'),
+    h('span', 'quick-actions-label', '常用操作'),
     navButton('rewards', 'quick-chip', { tab: 'mail' },
       h('span', 'quick-chip-dot dot-pink'), '撰写全服邮件'),
     navButton('rewards', 'quick-chip', { tab: 'codes' },
@@ -264,125 +242,83 @@ export async function renderOverview(host, ctx) {
       h('span', 'quick-chip-dot dot-rose'), 'GM 权限与审计')
   );
 
-  /* Left Panel: World & Schedule Snapshot */
-  const pools = world.enabled_pools || [];
-  const featuredPools = pools.filter(p => p.actor);
-  const plaza = world.plaza;
-
-  const worldPanel = h('section', 'panel',
-    h('div', 'panel-head',
-      h('h2', null, '世界排期与活动态势'),
-      h('span', 'tag blue mono', 'UTC+8 北京时间')
-    ),
-    h('div', 'world-rows',
-      h('div', 'world-row',
-        h('div', 'world-row-main',
-          h('div', 'world-row-title', '罗塔广场海上舞台', plaza ? h('span', 'tag pink', '自定义排期') : h('span', 'tag', '原表默认')),
-          h('p', 'world-row-desc', plaza
-            ? `${plaza.theme_name} · 街机：${plaza.arcade_name} · 开放入口 ${plaza.activities_count} 项（${plaza.opens_at} 至 ${plaza.closes_at}）`
-            : '当前未设置舞台覆盖，按客户端内置时间表自动轮换。')
-        ),
-        navButton('world', 'ghost-btn xs', { tab: 'plaza' }, '配置舞台')
-      ),
-      h('div', 'world-row',
-        h('div', 'world-row-main',
-          h('div', 'world-row-title', '招募卡池开放态势', h('span', 'tag ok mono', `${pools.length} 期开启`)),
-          h('p', 'world-row-desc', `区服配置表共含 ${world.configured_pools || pools.length} 期卡池，其中限定/UP 角色池 ${featuredPools.length} 期。`),
-          pools.length > 0 && h('div', 'pill-cloud',
-            ...pools.slice(0, 8).map(p => h('span', p.actor ? 'tag violet' : 'tag', p.actor ? `${p.name} (${p.actor})` : p.name)),
-            pools.length > 8 && h('span', 'tag mono', `+${pools.length - 8} 期`)
-          )
-        ),
-        navButton('gacha', 'ghost-btn xs', {}, '卡池工作台')
-      ),
-      h('div', 'world-row',
-        h('div', 'world-row-main',
-          h('div', 'world-row-title', '原生活动与祈愿树覆盖',
-            (world.events?.total || 0) + (world.blessings?.total || 0) > 0
-              ? h('span', 'tag amber mono', `${(world.events?.total || 0) + (world.blessings?.total || 0)} 项自定义`)
-              : h('span', 'tag', '全部原表')
-          ),
-          h('p', 'world-row-desc',
-            `原生活动：已自定义 ${world.events?.total || 0} 期（开启 ${world.events?.enabled || 0} / 停用 ${world.events?.disabled || 0}） · 祈愿树：已自定义 ${world.blessings?.total || 0} 期（开启 ${world.blessings?.enabled || 0}）`
-          )
-        ),
-        h('div', 'row-actions',
-          navButton('events', 'ghost-btn xs', {}, '活动排期'),
-          navButton('world', 'ghost-btn xs', { tab: 'blessings' }, '祈愿树')
-        )
-      ),
-      h('div', 'world-row',
-        h('div', 'world-row-main',
-          h('div', 'world-row-title', '公告牌与版本热更',
-            world.release ? h('span', 'tag ok mono', `v${world.release.version}`) : h('span', 'tag', '无托管包')
-          ),
-          h('p', 'world-row-desc',
-            world.recent_notices?.length
-              ? '最新公告：' + world.recent_notices.map(n => `「${n.title}」`).join(' · ')
-              : '当前尚无在线公告，可随时发布图文通知。'
-          )
-        ),
-        navButton('notices', 'ghost-btn xs', {}, '公告与版本')
-      )
-    )
-  );
-
-  /* Right Panel: Recent Active Players with Direct Mail & Copy UID */
-  const players = tel.recent_players || [];
-  const playersPanel = h('section', 'panel',
-    h('div', 'panel-head',
-      h('h2', null, '近期活跃角色'),
-      navButton('players', 'ghost-btn xs', {}, '全部玩家名录 →')
-    ),
-    players.length === 0
-      ? h('div', 'panel-body', h('p', 'muted-note', '暂无注册玩家记录。'))
-      : h('div', 'table-wrap',
-          h('table', 'data-table',
-            h('thead', null,
-              h('tr', null,
-                h('th', null, '角色 / UID'),
-                h('th', null, '登录账号'),
-                h('th', null, '等级'),
-                h('th', null, '最后活跃'),
-                h('th', null, '')
-              )
-            ),
-            h('tbody', null,
-              ...players.map(p =>
-                h('tr', null,
-                  h('td', null,
-                    h('div', ' preset-chips',
-                      h('strong', null, p.nickname || '未建角色'),
-                      p.is_online && h('span', 'tag ok', '在线'),
-                      p.is_gm && h('span', 'tag pink', 'GM')
-                    ),
-                    p.uid
-                      ? h('button', {
-                          type: 'button', class: 'ghost-btn xs mono',
-                          title: '点击复制 UID',
-                          onClick: () => copyText(p.uid, `已复制 UID ${p.uid}`),
-                        }, `UID ${p.uid}`)
-                      : h('small', 'mono muted-note', '待进图')
-                  ),
-                  h('td', 'mono', p.username),
-                  h('td', 'mono', p.level ? `Lv.${p.level} / W${p.world_level ?? 0}` : '—'),
-                  h('td', 'mono muted-note', fmtPlayerActivity(p)),
-                  h('td', null,
-                    h('div', 'row-actions',
-                      navButton('rewards', 'ghost-btn xs', { tab: 'mail', recipient: p.username }, '发信'),
-                      navButton('players', 'ghost-btn xs', { query: p.username }, '管理')
-                    )
-                  )
-                )
-              )
-            )
-          )
-        )
-  );
-
-  host.replaceChildren(header, runtimeStrip, kpiStrip);
+  let runtime = runtimeView(tel), worldPanel = worldView(world, navButton), playersPanel = playersView(tel.recent_players || [], navButton);
+  let worldKey = JSON.stringify(world), playersKey = JSON.stringify(tel.recent_players || []);
+  const runtimeDetails = h('details','runtime-details',h('summary',null,'运行详情 · 进程、连接与数据库'),runtime);
+  const queueLabel = h('strong');
+  const review = navButton('moderation','ghost-btn sm',{},'处理举报');
+  const attention = h('div',{class:'overview-attention',role:'region','aria-label':'待处理事项'},queueLabel,review);
+  const reportBadge = kpiStrip.children[4].querySelector('.kpi-top');
+  let lastSample;
+  function armStaleness() {
+    clearTimeout(staleTimer);
+    if (!lastSample || !pollSec || document.hidden || sample.dataset.state === 'error') return;
+    staleTimer = setTimeout(() => {
+      sample.dataset.state = 'stale';
+      sample.textContent = '数据已过期 · 上次成功采样 '+lastSample.toLocaleTimeString('zh-CN',{hour12:false});
+      ctx.syncTopTelemetry(null);
+    }, Math.max(0, lastSample.getTime()+pollSec*2000-Date.now()));
+  }
+  function updateSignal(next) {
+    const pending = next.counts?.pending_reports;
+    const cap = next.capacity || {};
+    const messages = [];
+    if (next.status?.lifecycle && next.status.lifecycle !== 'running') messages.push('区服'+(LIFECYCLE_LABELS[next.status.lifecycle] || next.status.lifecycle));
+    if (cap.limit > 0 && cap.used >= cap.limit * .9) messages.push(`连接容量已使用 ${Math.round(cap.used / cap.limit * 100)}%`);
+    if (pending > 0) messages.push(`待审核举报 ${pending} 条`);
+    queueLabel.textContent = messages.join(' · ');
+    attention.hidden = !messages.length;
+    if (review) review.hidden = !(pending > 0);
+  }
+  function recordSample(next) {
+    metricValues(next).forEach(([value,note],i) => {
+      const card = kpiStrip.children[i];
+      card.querySelector('.kpi-val').textContent = value;
+      card.querySelector('.kpi-sub').textContent = note;
+    });
+    lastSample = new Date();
+    sample.dataset.state = 'current';
+    sample.textContent = '最近采样 '+lastSample.toLocaleTimeString('zh-CN',{hour12:false});
+    updateSignal(next);
+    ctx.syncTopTelemetry(next);
+    armStaleness();
+  }
+  async function refresh() {
+    if (reading || !host.isConnected || document.hidden) return;
+    reading = true;
+    clearPoll();
+    if (pollSec && Date.now()-lastSample.getTime() > pollSec*2000) {
+      sample.dataset.state = 'stale'; sample.textContent = '数据已过期，正在重新采样';
+    }
+    try {
+      const next = await ctx.api('realm.telemetry');
+      if (!host.isConnected) return;
+      recordSample(next);
+      const {counts:c={},capacity:k={},world:w={}}=next;
+      reportBadge.querySelector('.tag,.kpi-arrow')?.remove();
+      if (c.pending_reports > 0) reportBadge.append(h('span','tag warn','待审'));
+      else if (ctx.canVisit('moderation')) reportBadge.append(h('span','kpi-arrow','巡检 →'));
+      const nextRuntime = runtimeView(next); runtime.replaceWith(nextRuntime); runtime = nextRuntime;
+      if (capEditor.hidden && k.limit != null) capInput.value = capRange.value = String(k.limit);
+      const nextWorld = JSON.stringify(w), players = next.recent_players || [], nextPlayers = JSON.stringify(players);
+      if (nextWorld !== worldKey && !worldPanel.contains(document.activeElement)) {
+        const node=worldView(w, navButton); worldPanel.replaceWith(node); worldPanel=node; worldKey=nextWorld;
+      }
+      if (playersPanel.isConnected && nextPlayers !== playersKey && !playersPanel.contains(document.activeElement)) {
+        const node=playersView(players, navButton); playersPanel.replaceWith(node); playersPanel=node; playersKey=nextPlayers;
+      }
+    } catch (error) {
+      if (!host.isConnected) return;
+      clearTimeout(staleTimer);
+      sample.dataset.state='stale';
+      sample.textContent=`更新失败 · 上次成功采样 ${lastSample.toLocaleTimeString('zh-CN',{hour12:false})} · ${error.message}`;
+      ctx.syncTopTelemetry(null);
+    } finally { reading=false; schedulePoll(); }
+  }
+  recordSample(tel);
+  host.replaceChildren(header, attention, kpiStrip);
   if (state.operations['capacity.set']) header.after(capEditor);
   if (quickBar.querySelector('button')) host.append(quickBar);
-  host.append(h('div', 'grid-2', worldPanel, state.operations['accounts.list'] && playersPanel));
+  host.append(runtimeDetails, h('div', 'grid-2', state.operations['accounts.list'] && playersPanel, worldPanel));
   schedulePoll();
 }

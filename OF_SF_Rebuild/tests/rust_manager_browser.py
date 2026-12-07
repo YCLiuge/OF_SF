@@ -15,6 +15,7 @@ from urllib.request import urlopen
 from zipfile import ZipFile
 
 import websocket
+from rust_manager_layout import EdgePage
 from rust_scene_federation import ROOT, database, native_process, test_ports
 
 
@@ -133,7 +134,7 @@ def verify_subpages(js, get):
     assert js("location.hash==='#world' && !document.getElementById('dirty-banner').hidden")
     js("window.confirm=()=>true")
     _click_btn(js, wait, "保存烟花设置")
-    wait(lambda: get("fireworks.get")["start"] == "21:17")
+    wait(lambda: get("fireworks.get").get("start") == "21:17")
     assert get("fireworks.get")["minutes"] == 7
     _nav(js, wait, "rewards")
     _click_btn(js, wait, "全物品图鉴")
@@ -207,7 +208,7 @@ def exercise(args):
             not (legacy / "resources/operator/gacha-cards.zip").is_file()):
         raise SystemExit(f"Missing original game resources under {legacy}. Pass --legacy PATH to a complete original server directory.")
     sys.path.insert(0, str(sources / "tests"))
-    from admin_console_browser_checks import verify_directory, verify, verify_password_reset, _nav, _change, _click_btn
+    from admin_console_browser_checks import verify, verify_password_reset, _nav, _change, _click_btn
     http, game, manager = test_ports(3)
     origin = f"http://127.0.0.1:{manager}/admin/"
     token, password = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
@@ -248,18 +249,20 @@ def exercise(args):
                 return next((p["webSocketDebuggerUrl"] for p in json.load(response) if p["url"] == origin), None)
         ws = stack.enter_context(closing(websocket.create_connection(wait(target), suppress_origin=True, timeout=10)))
         seq = 0
-        def js(expr):
+        def command(method, params):
             nonlocal seq
             seq += 1
-            ws.send(json.dumps(dict(id=seq, method="Runtime.evaluate",
-                params=dict(expression=expr, returnByValue=True, awaitPromise=True))))
+            ws.send(json.dumps(dict(id=seq, method=method, params=params)))
             while True:
                 data = json.loads(ws.recv())
                 if data.get("id") == seq:
                     assert "error" not in data, data.get("error")
-                    out = data["result"]
-                    assert "exceptionDetails" not in out, out.get("exceptionDetails", {}).get("text")
-                    return out["result"].get("value")
+                    return data["result"]
+        def js(expr):
+            out = command("Runtime.evaluate", dict(expression=expr, returnByValue=True, awaitPromise=True))
+            assert "exceptionDetails" not in out, out.get("exceptionDetails", {}).get("exception", {}).get("description")
+            return out["result"].get("value")
+        page = EdgePage(command, js, wait, args.screenshots)
         def op(method, name, data=None):
             status, reply = request(manager, method, "/admin/v1/operations/" + name, token, data)
             assert status == 200, (name, reply)
@@ -275,16 +278,29 @@ def exercise(args):
                + ";document.getElementById('admin-password').value=" + json.dumps(secret)
                + ";document.getElementById('login').requestSubmit()")
         wait(lambda: js("document.body?.dataset.ready==='1'"))
+        page.login_layout()
+        page.switch_realm(origin, "#open-server")
         login("root", password)
         wait(lambda: js("document.getElementById('live-pill-text').textContent.includes('运行中')"))
+        page.route("overview")
         try:
+            if args.visual_metrics:
+                from manager_visual_metrics import measure
+                measure(page, args.visual_metrics)
+                return
             if args.accounts_only:
                 verify_password_reset(js, wait, player)
                 print("PASS browser account reset, GM grant, profile update and deletion")
                 return
             verify_app_lifecycle(js)
-            verify_directory(js, wait)
+            code, response = request(manager, "GET", "/admin/v1/schema", token)
+            assert code == 200
+            page.verify_shell(response["result"]["operations"])
+            from manager_telemetry_browser import verify_sample
+            verify_sample(page, moderator=True)
             verify(js, wait, get, post)
+            from manager_rewards_browser_checks import verify_reward_workflows
+            verify_reward_workflows(js, wait, get, post, query)
             verify_subpages(js, get)
             referenced = {b["image"] for b in get("gacha.catalog")["banners"] if b["image"]}
             with ZipFile(legacy / "resources/operator/gacha-cards.zip") as gallery:
@@ -309,9 +325,11 @@ def exercise(args):
                 wait(lambda: get("capacity.get")["limit"] == 16384)
                 post("capacity.set", {"limit": 4096})
             viewer_password = secrets.token_urlsafe(24)
-            code, created = request(manager, "POST", "/admin/v1/operators", token, {
-                "username": "observatory", "password": viewer_password, "operations": ["realm.telemetry"]})
-            assert code == 200
+            def operator_accounts():
+                code, result = request(manager, "GET", "/admin/v1/operators", token)
+                assert code == 200
+                return result["result"]["accounts"]
+            created = page.create_viewer("observatory", viewer_password, operator_accounts)
             js("document.getElementById('logout').click()")
             wait(lambda: js("document.getElementById('workspace').hidden"))
             login("observatory", viewer_password)
@@ -320,11 +338,12 @@ def exercise(args):
             wait(lambda: js("!!document.querySelector('.runtime-strip')"))
             assert js("!document.querySelector('.cap-editor,.quick-chip,.kpi-cell.interactive') && "
                       "!document.querySelector('#workbench').textContent.includes('近期活跃角色')")
+            verify_sample(page, moderator=False)
             js("document.getElementById('cmd-trigger').click()")
             assert js("!document.getElementById('cmd-modal').hidden && !document.getElementById('cmd-list').textContent.includes('投递全服')")
             js("document.getElementById('cmd-close').click()")
             code, changed = request(manager, "POST", "/admin/v1/operators/permissions", token, {
-                "username": "observatory", "operations": ["realm.status"], "revision": created["result"]["revision"]})
+                "username": "observatory", "operations": ["realm.status"], "revision": created["revision"]})
             assert code == 200
             js("document.getElementById('global-refresh').click()")
             wait(lambda: js("document.getElementById('workspace').hidden"))
@@ -332,6 +351,7 @@ def exercise(args):
             wait(lambda: js("document.querySelector('[data-workbench=granted]')?.getAttribute('aria-busy')==='false'"))
             assert js("Array.from(document.querySelectorAll('[data-nav]'),n=>n.dataset.nav)") == ["granted"]
             assert js("Array.from(document.querySelector('[aria-label=\"选择管理操作\"]').options,n=>n.value)") == ["realm.status"]
+            page.granted_read()
             code, _ = request(manager, "POST", "/admin/v1/operators/permissions", token, {
                 "username": "observatory", "operations": ["accounts.find"], "revision": changed["result"]["revision"]})
             assert code == 200
@@ -347,7 +367,7 @@ def exercise(args):
             wait(lambda: js("document.querySelector('#workbench tbody')?.textContent.includes('browser-gm')"))
             buttons = js("Array.from(document.querySelectorAll('#workbench tbody button'),b=>b.textContent)")
             assert all(label not in buttons for label in ("授 GM", "撤 GM", "重置密码", "管理账号", "发邮件")), buttons
-            print("PASS Rust console browser login, ten workbenches, events, plaza, blessings, recruitment artwork and settings, mail, codes, account management, notice edit/withdraw, moderation with 64-bit photo IDs, two 16,384-capacity editors and read-only overview permissions")
+            print("PASS Rust console browser login, events, plaza, blessings, recruitment artwork and settings, mail, codes, account management, notice edit/withdraw, moderation with 64-bit photo IDs, two 16,384-capacity editors and read-only overview permissions")
         except BaseException:
             print("Browser state:", js("({view:document.querySelector('[aria-current=true]')?.dataset.nav,"
                   "status:document.getElementById('status')?.innerText,body:document.querySelector('#workbench')?.innerText?.slice(-400)})"), file=sys.stderr)
@@ -361,4 +381,6 @@ if __name__ == "__main__":
     parser.add_argument("--desktop", type=Path, help="Also probe the real Rust manager with the Windows EXE")
     parser.add_argument("--desktop-window", action="store_true", help="Click the desktop Connect button and verify the real Edge login form")
     parser.add_argument("--accounts-only", action="store_true")
+    parser.add_argument("--visual-metrics", type=Path, help="Measure mobile light/dark computed contrast and target sizes into a JSON report")
+    parser.add_argument("--screenshots", type=Path, help="Save desktop and mobile Edge viewport PNGs from the disposable test realm")
     exercise(parser.parse_args())

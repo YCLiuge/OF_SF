@@ -5,7 +5,7 @@ enum Access {
     Operations(&'static [&'static str]),
     Any(&'static [&'static str]),
     Root,
-    Delegated,
+    Authenticated,
 }
 
 struct Workbench {
@@ -35,7 +35,7 @@ const fn view(
 const MONITOR: &str = "监控与治理";
 const WORLD: &str = "世界与排期";
 const OPERATIONS: &str = "运营与系统";
-use Access::{Any, Delegated, Operations, Root};
+use Access::{Any, Authenticated, Operations, Root};
 
 const WORKBENCHES: &[Workbench] = &[
     view(
@@ -132,10 +132,10 @@ const WORKBENCHES: &[Workbench] = &[
     ),
     view(
         "granted",
-        "我的管理权限",
+        "管理操作目录",
         OPERATIONS,
-        "执行单独获授权的操作",
-        Delegated,
+        "查询或执行当前账号获授权的区服操作",
+        Authenticated,
     ),
     view(
         "settings",
@@ -151,7 +151,7 @@ pub(in crate::management) fn workbenches(user: &Principal) -> Value {
         Operations(required) => required.iter().all(|name| user.can(name)),
         Any(required) => required.iter().any(|name| user.can(name)),
         Root => user.root,
-        Delegated => !user.root,
+        Authenticated => true,
     }).map(|view| json!({"id":view.id,"title":view.title,"group":view.group,"description":view.description})).collect();
     json!({"version":1, "workbenches":views})
 }

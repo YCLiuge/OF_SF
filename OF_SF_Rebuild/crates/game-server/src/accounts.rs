@@ -46,10 +46,13 @@ pub(crate) fn token(prefix:&str)->String {
 }
 pub(crate) fn digest(value:&str)->Vec<u8>{Sha256::digest(value.as_bytes()).to_vec()}
 pub(crate) fn folded_name(name:&str)->String{
+    case_fold(name.trim().nfkc())
+}
+pub(crate) fn case_fold(chars: impl Iterator<Item = char>) -> String {
     use std::{collections::HashMap,sync::LazyLock};
     static FOLD:LazyLock<HashMap<char,String>>=LazyLock::new(||serde_json::from_str(include_str!("../content/name-fold.json")).expect("Unicode case-fold table"));
     let mut key=String::new();
-    for c in name.trim().nfkc(){
+    for c in chars {
         if let Some(expansion)=FOLD.get(&c){key.push_str(expansion)}else{key.extend(c.to_lowercase())}
     }
     key

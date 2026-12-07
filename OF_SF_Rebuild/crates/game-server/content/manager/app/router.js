@@ -5,6 +5,7 @@ import { applyPalette } from './appearance.js';
 // Late completions can only affect the detached mount they originally received.
 export function createRouter(onChange, onTelemetry) {
   let directory = new Map();
+  let routeList = [];
   let active = null;
   let dirty = null;
 
@@ -29,6 +30,7 @@ export function createRouter(onChange, onTelemetry) {
     return directory.has(id) && (id !== 'players' || tab !== 'gm' || !!state.operations['gm.list']);
   }
   function fallback() {
+    if (state.identity?.role === 'root' && directory.has('overview')) return 'overview';
     return directory.has('granted') ? 'granted' : directory.has('overview') ? 'overview' : directory.keys().next().value;
   }
   function fromLocation() {
@@ -46,6 +48,7 @@ export function createRouter(onChange, onTelemetry) {
       if (restore && active) writeLocation(active.id, false);
       return;
     }
+    const changed = active?.id !== id;
     dispose();
     const controller = new AbortController();
     const mount = h('div', { class: 'wb-view', dataset: { workbench: id }, 'aria-busy': 'true' });
@@ -56,6 +59,10 @@ export function createRouter(onChange, onTelemetry) {
     el('top-crumb').textContent = target.title;
     writeLocation(id, restore);
     onChange();
+    if (changed) {
+      window.scrollTo(0, 0);
+      el('workbench').focus({preventScroll:true});
+    }
     const current = () => active === view;
     const ctx = {
       signal: controller.signal,
@@ -90,6 +97,7 @@ export function createRouter(onChange, onTelemetry) {
     } finally {
       if (current()) mount.setAttribute('aria-busy', 'false');
     }
+    return current();
   }
 
   el('dirty-save').onclick = () => dirty?.save?.();
@@ -100,15 +108,17 @@ export function createRouter(onChange, onTelemetry) {
   return {
     open, canTab, confirmLeave,
     current: () => active?.id,
-    routes: () => [...directory.values()],
+    routes: () => routeList,
     refresh: () => active && open(active.id, active.opts),
     start(routes) {
+      routeList = routes;
       directory = new Map(routes.map(item => [item.id, item]));
       return open(directory.has(fromLocation()) ? fromLocation() : fallback(), {}, {restore:true, force:true});
     },
     stop() {
       dispose();
       directory.clear();
+      routeList = [];
       onChange();
     },
   };

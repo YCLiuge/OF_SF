@@ -7,6 +7,7 @@ pub(super) struct Request<'a> {
     pub(super) target: &'a str,
     pub(super) headers: BTreeMap<String, &'a str>,
     pub(super) len: usize,
+    pub(super) persistent: bool,
 }
 pub(super) fn parse(raw: &str) -> Result<Request<'_>, Fault> {
     let mut lines = raw
@@ -46,9 +47,16 @@ pub(super) fn parse(raw: &str) -> Result<Request<'_>, Fault> {
     if method == "GET" && len != 0 {
         return Err(Fault::bad());
     }
+    let connection = headers.get("connection").copied().unwrap_or("");
+    let has_token = |name| {
+        connection
+            .split(',')
+            .any(|token| token.trim().eq_ignore_ascii_case(name))
+    };
     Ok(Request {
         method,
         target,
+        persistent: !has_token("close") && (ver == "HTTP/1.1" || has_token("keep-alive")),
         headers,
         len,
     })

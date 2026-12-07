@@ -91,15 +91,46 @@ pub(super) async fn change(db: &PgPool, actor: &str, op: &str, v: &Value) -> Res
     Ok(json!({"code":key,"enabled":issue}))
 }
 pub(super) async fn list(db: &PgPool, v: &Value) -> Result<Value, Fault> {
-    actions::only(v, &["include_names"])?;
+    actions::only(v, &["include_names", "limit", "after", "query"])?;
+    let paged = ["limit", "after", "query"]
+        .iter()
+        .any(|key| v.get(key).is_some());
+    let filter = |key| match v.get(key) {
+        None => Ok(""),
+        Some(value) => value.as_str().filter(|s| s.len() <= 48).ok_or(Fault::bad()),
+    };
+    let after = filter("after")?;
+    let query = filter("query")?.trim().to_ascii_uppercase();
+    let limit = v
+        .get("limit")
+        .map_or(Some(40), Value::as_i64)
+        .filter(|n| (1..=100).contains(n))
+        .ok_or(Fault::bad())?;
+    let mut rows = if paged {
+        sqlx::query(
+            "SELECT code,kind,quota,expires_at,enabled,rewards FROM of_native_codes
+            WHERE code > $1 AND ($2 = '' OR strpos(upper(code), $2) > 0)
+            ORDER BY code LIMIT $3",
+        )
+        .bind(after)
+        .bind(&query)
+        .bind(limit + 1)
+        .fetch_all(db)
+        .await?
+    } else {
+        sqlx::query(
+            "SELECT code,kind,quota,expires_at,enabled,rewards FROM of_native_codes ORDER BY code",
+        )
+        .fetch_all(db)
+        .await?
+    };
+    let has_more = paged && rows.len() > limit as usize;
+    if has_more {
+        rows.pop();
+    }
     let mut out = vec![];
     let mut names = BTreeMap::new();
-    for r in sqlx::query(
-        "SELECT code,kind,quota,expires_at,enabled,rewards FROM of_native_codes ORDER BY code",
-    )
-    .fetch_all(db)
-    .await?
-    {
+    for r in rows {
         let rewards: BTreeMap<u32, i64> =
             serde_json::from_str(r.get("rewards")).map_err(|_| Fault(503, "invalid_rewards"))?;
         if v["include_names"] == true {
@@ -114,6 +145,18 @@ pub(super) async fn list(db: &PgPool, v: &Value) -> Result<Value, Fault> {
             "expires_at":r.get::<Option<String>,_>("expires_at"),"enabled":r.get::<bool,_>("enabled")}));
     }
     let mut result = json!({"codes":out});
+    if paged {
+        result["has_more"] = json!(has_more);
+        if after.is_empty() && query.is_empty() {
+            let (total, enabled): (i64, i64) = sqlx::query_as(
+                "SELECT count(*), count(*) FILTER (WHERE enabled) FROM of_native_codes",
+            )
+            .fetch_one(db)
+            .await?;
+            result["total"] = json!(total);
+            result["enabled"] = json!(enabled);
+        }
+    }
     if v["include_names"] == true {
         result["item_names"] = json!(names)
     }
@@ -158,7 +201,11 @@ pub(crate) async fn redeem(
         .fetch_optional(&mut **tx)
         .await?;
     let Some(quota) = quota else {
-        return if msg==2151 {economy::permanent::redeem(tx,uid,raw,packet).await}else{Ok(None)};
+        return if msg == 2151 {
+            economy::permanent::redeem(tx, uid, raw, packet).await
+        } else {
+            Ok(None)
+        };
     };
     // Concurrent unlimited redemptions share this row; limited redemptions serialize the quota.
     let lock = if quota == 0 {

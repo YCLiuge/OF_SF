@@ -12,10 +12,46 @@ const KIND_LABELS = {
   other: '其他',
 };
 
+function inventoryPager(items, describe, position, draw) {
+  const pageSize = 40;
+  let searchKeys, matches;
+  const status = h('span', 'muted-note mono');
+  const prev = h('button', { type: 'button', class: 'ghost-btn xs',
+    onClick: () => { position.offset -= pageSize; show(); } }, '上一页');
+  const next = h('button', { type: 'button', class: 'ghost-btn xs',
+    onClick: () => { position.offset += pageSize; show(); } }, '下一页');
+  const controls = h('div', 'toolbar', status, prev, next);
+  function show() {
+    const last = Math.max(0, Math.ceil(matches.length / pageSize) - 1) * pageSize;
+    position.offset = Math.min(last, Math.max(0, position.offset));
+    const end = Math.min(position.offset + pageSize, matches.length);
+    status.textContent = `${matches.length ? position.offset + 1 : 0}–${end} / ${fmtNum(matches.length)}`;
+    prev.disabled = !position.offset;
+    next.disabled = end >= matches.length;
+    controls.hidden = matches.length <= pageSize;
+    draw(matches.slice(position.offset, end));
+  }
+  function filter(value) {
+    const query = value.trim().toLowerCase();
+    if (query !== position.query) position.offset = 0;
+    position.query = query;
+    if (query) {
+      searchKeys ??= items.map(item => describe(item).toLowerCase());
+      matches = items.filter((_, index) => searchKeys[index].includes(query));
+    } else {
+      matches = items;
+    }
+    show();
+  }
+  return { controls, filter };
+}
+
 export function createInventoryView() {
   let invView = 'stack';
   let invFilter = '';
   let instFilter = '';
+  const stackPage = { offset: 0, query: '' };
+  const instancePage = { offset: 0, query: '' };
 
   return function renderInventory(content, snapshot, reloadDetail, onRefreshList) {
     const acct = snapshot.account;
@@ -108,11 +144,7 @@ export function createInventoryView() {
           placeholder: '筛选已有物品名称、分类或编号…', 'aria-label': '筛选背包物品',
         });
         const listHost = h('div', 'table-wrap inv-scroll');
-        const drawStackRows = () => {
-          const kw = invFilter.trim().toLowerCase();
-          const matched = kw
-            ? bagItems.filter(it => `${it.name} ${it.group} ${it.item_id}`.toLowerCase().includes(kw))
-            : bagItems;
+        const pager = inventoryPager(bagItems, it => `${it.name} ${it.group} ${it.item_id}`, stackPage, matched => {
           if (!matched.length) {
             listHost.replaceChildren(h('p', 'muted-note', bagItems.length ? '没有匹配的背包物品。' : '当前角色背包暂无叠加物品。'));
             return;
@@ -173,13 +205,13 @@ export function createInventoryView() {
               )
             )
           );
-        };
+        });
         filterInput.oninput = () => {
           invFilter = filterInput.value;
-          drawStackRows();
+          pager.filter(invFilter);
         };
-        leftBody.append(h('div', { class: 'toolbar', style: 'margin-bottom:10px' }, filterInput), listHost);
-        drawStackRows();
+        leftBody.append(h('div', { class: 'toolbar', style: 'margin-bottom:10px' }, filterInput), listHost, pager.controls);
+        pager.filter(invFilter);
       } else if (invView === 'instances') {
         const summaryBar = h('div', { class: 'preset-chips', style: 'margin-bottom:10px' },
           ...Object.entries(instCounts).filter(([, c]) => c > 0).map(([k, c]) =>
@@ -191,11 +223,7 @@ export function createInventoryView() {
           placeholder: '筛选实例名称、实例 ID 或模板编号…', 'aria-label': '筛选实例物品',
         });
         const listHost = h('div', 'table-wrap inv-scroll');
-        const drawInstRows = () => {
-          const kw = instFilter.trim().toLowerCase();
-          const matched = kw
-            ? instItems.filter(it => `${it.name} ${it.instance_id} ${it.item_id} ${KIND_LABELS[it.kind] || it.kind}`.toLowerCase().includes(kw))
-            : instItems;
+        const pager = inventoryPager(instItems, it => `${it.name} ${it.instance_id} ${it.item_id} ${KIND_LABELS[it.kind] || it.kind}`, instancePage, matched => {
           if (!matched.length) {
             listHost.replaceChildren(h('p', 'muted-note', instItems.length ? '没有匹配的实例物品。' : '当前角色暂无武器、护甲、映像或宠物实例。'));
             return;
@@ -239,13 +267,16 @@ export function createInventoryView() {
               )
             )
           );
-        };
+        });
         filterInput.oninput = () => {
           instFilter = filterInput.value;
-          drawInstRows();
+          pager.filter(instFilter);
         };
-        leftBody.append(summaryBar, h('div', { class: 'toolbar', style: 'margin-bottom:10px' }, filterInput), listHost);
-        drawInstRows();
+        if (instItems.length < totalInst) {
+          summaryBar.append(h('span', 'muted-note', `可筛选最近 ${fmtNum(instItems.length)} 件实例，共 ${fmtNum(totalInst)} 件。`));
+        }
+        leftBody.append(summaryBar, h('div', { class: 'toolbar', style: 'margin-bottom:10px' }, filterInput), listHost, pager.controls);
+        pager.filter(instFilter);
       } else {
         if (!chars.length) {
           leftBody.append(h('p', 'muted-note', '暂无已解锁探索员记录。'));

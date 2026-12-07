@@ -14,36 +14,80 @@ function matchingTab(id, search) {
 export function installNavigation(router) {
   const commands = installCommands(router);
   const filter = el('filter');
+  const menu = el('nav-toggle');
+  const narrow = matchMedia('(max-width:820px)');
+  const nav = el('operations');
+  let lastRoutes, lastSearch, activeId;
+  let items = [];
+  function toggleRail(open, focus = false) {
+    el('workspace').classList.toggle('nav-open', open);
+    menu.setAttribute('aria-expanded', String(open));
+    if (focus) (open ? filter : menu).focus();
+  }
+  menu.onclick = () => toggleRail(menu.getAttribute('aria-expanded') !== 'true', true);
+  narrow.addEventListener('change', () => toggleRail(false));
+  document.querySelector('.skip-workbench').onclick = event => { event.preventDefault(); el('workbench').focus(); };
   function draw() {
     const search = filter.value.trim().toLowerCase();
+    const routes = router.routes();
+    if (activeId !== router.current() || !state.identity) toggleRail(false);
+    activeId = router.current();
+    if (lastRoutes === routes && lastSearch === search) { updateItems(); return; }
+    lastSearch = search;
+    lastRoutes = routes;
+    items = [];
     const sections = new Map();
-    for (const route of router.routes()) {
+    for (const route of routes) {
       if (![route.title,route.group,route.description,route.keywords].join(' ').toLowerCase().includes(search)) continue;
       if (!sections.has(route.group)) sections.set(route.group,
         h('div','rail-group',h('div','rail-group-label',route.group)));
-      const warning = route.warnFn?.(state.telemetry);
-      const count = warning || route.countFn?.(state.telemetry);
       const tab = matchingTab(route.id, search);
       const options = tab && router.canTab(route.id,tab) ? {tab} : {};
-      sections.get(route.group).append(h('button',{
+      const badge = h('span','rail-badge');
+      const button = h('button',{
         type:'button',class:'rail-item',dataset:{nav:route.id},
-        'aria-current':String(route.id === router.current()),
-        onClick:()=>router.open(route.id,options),
+        onClick:async () => {
+          if (await router.open(route.id, options) && narrow.matches && menu.getAttribute('aria-expanded') === 'true') {
+            toggleRail(false); el('workbench').focus({preventScroll:true});
+          }
+        },
       }, h('span','rail-item-main',svgIcon(ICONS[route.id] || ICONS.overview,15,'rail-item-ico'),h('span',null,route.title)),
-      count > 0 && h('span',warning ? 'rail-badge warn' : 'rail-badge',String(count))));
+      badge);
+      items.push({route,button,badge});
+      sections.get(route.group).append(button);
     }
-    el('operations').replaceChildren(...sections.values());
-    if (state.identity && !sections.size) el('operations').append(h('p','muted-note','未找到匹配模块'));
+    nav.replaceChildren(...sections.values());
+    if (state.identity && !sections.size) nav.append(h('p','muted-note','未找到匹配模块'));
+    updateItems();
+  }
+  function updateItems() {
+    for (const {route, button, badge} of items) {
+      const selected = String(route.id === router.current());
+      if (button.getAttribute('aria-current') !== selected) button.setAttribute('aria-current', selected);
+      const warning = route.warnFn?.(state.telemetry);
+      const count = warning || route.countFn?.(state.telemetry);
+      const value = count > 0 ? String(count) : '';
+      if (badge.textContent !== value) badge.textContent = value;
+      badge.hidden = !value;
+      badge.classList.toggle('warn', !!warning);
+    }
   }
   function updateTelemetry(tel) {
     state.telemetry = tel;
-    const lifecycle = tel.status?.lifecycle;
     const chip = el('live-pill');
     chip.hidden = false;
+    if (!tel) {
+      chip.dataset.state = 'warn';
+      el('live-pill-text').textContent = '采样失败';
+      chip.title = '未取得最新数据，打开总览重新读取';
+      updateItems(); return;
+    }
+    const lifecycle = tel.status?.lifecycle;
+    chip.title = '最近采样 '+new Date().toLocaleTimeString('zh-CN',{hour12:false})+'，打开运行总览';
     chip.dataset.state = lifecycle === 'running' ? 'ok' : ['stopping','busy'].includes(lifecycle) ? 'warn' : 'bad';
     el('live-pill-text').textContent = (LIFECYCLE_LABELS[lifecycle] || lifecycle || '—')
       + ' · ' + (tel.capacity?.used ?? '—') + '/' + (tel.capacity?.limit ?? '—');
-    draw();
+    updateItems();
   }
   filter.oninput = draw;
   filter.onkeydown = e => { if (e.key === 'Enter') el('operations').querySelector('.rail-item')?.click(); };
@@ -59,7 +103,9 @@ export function installNavigation(router) {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault(); commands.open();
     } else if (e.key === '/' && !editing && !e.ctrlKey && !e.metaKey) {
-      e.preventDefault(); filter.focus(); filter.select();
+      e.preventDefault(); if (narrow.matches) toggleRail(true); filter.focus(); filter.select();
+    } else if (e.key === 'Escape' && menu.getAttribute('aria-expanded') === 'true') {
+      toggleRail(false, true);
     } else if (e.key === 'Escape' && !editing && router.current() !== 'overview') {
       router.open('overview');
     }

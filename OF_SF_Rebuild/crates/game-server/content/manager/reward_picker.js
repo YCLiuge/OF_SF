@@ -17,7 +17,7 @@ export function rewardPicker(channel, onChange = () => {}, opts = {}) {
   const basketList = h('div', 'basket-list');
 
   function notifyChange() {
-    onChange(getValues());
+    onChange([...selected.values()].map(row => ({ ...row })));
   }
 
   function getValues() {

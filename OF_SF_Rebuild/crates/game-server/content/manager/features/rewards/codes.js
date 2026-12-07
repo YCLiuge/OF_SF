@@ -38,7 +38,30 @@ export async function render({ body, draft, navigate, reload }) {
   };
 
   const issueBtn = h('button', { type: 'submit', class: 'solid-btn sm' }, '签发兑换码');
-  const listSlot = h('section', 'panel', h('div', 'panel-body', h('p', 'muted-note', '正在加载已发行兑换码…')));
+  const filterInput = h('input', { type: 'search', maxLength: '48', placeholder: '筛选口令…', 'aria-label': '筛选兑换码' });
+  const tbody = h('tbody');
+  const listTitle = h('h2', null, '已签发兑换码');
+  const pageStatus = h('span', 'muted-note mono');
+  const before = [''];
+  let nextCursor = '', revision = 0, timer;
+  const prev = h('button', { type: 'button', class: 'ghost-btn sm', disabled: true,
+    onClick: () => { if (before.length > 1) { before.pop(); loadCodes(); } } }, '上一页');
+  const next = h('button', { type: 'button', class: 'ghost-btn sm', disabled: true,
+    onClick: () => { if (nextCursor) { before.push(nextCursor); loadCodes(); } } }, '下一页');
+  const listSlot = h('section', 'panel',
+    h('div', 'panel-head', listTitle, h('div', 'toolbar', filterInput)),
+    h('div', 'table-wrap', h('table', 'data-table',
+      h('thead', null, h('tr', null, ...['口令', '类型', '状态', '名额', '有效期至', '奖励内容', ''].map(label => h('th', null, label)))),
+      tbody)),
+    h('div', 'panel-foot', pageStatus, h('div', 'row-actions', prev, next))
+  );
+  filterInput.oninput = () => {
+    before.length = 1;
+    revision++;
+    prev.disabled = next.disabled = true;
+    clearTimeout(timer);
+    timer = setTimeout(() => { if (listSlot.isConnected) loadCodes(); }, 160);
+  };
 
   const createForm = h('form', 'panel',
     h('div', 'panel-head',
@@ -93,17 +116,22 @@ export async function render({ body, draft, navigate, reload }) {
   };
 
   async function loadCodes() {
+    clearTimeout(timer);
+    const serial = ++revision;
+    prev.disabled = next.disabled = true;
+    pageStatus.textContent = '正在加载…';
     try {
-      const res = await api('codes.list', { include_names: true });
-      const codes = res.codes || [];
+      const res = await api('codes.list', {
+        include_names: true, limit: 40, query: filterInput.value.trim() || undefined, after: before.at(-1) || undefined,
+      });
+      if (serial !== revision || !listSlot.isConnected) return;
+      const shown = res.codes || [];
       const names = res.item_names || {};
-      const filterInput = h('input', { type: 'search', placeholder: '筛选口令…', 'aria-label': '筛选兑换码' });
-      const tbody = h('tbody');
-
-      function drawRows() {
-        const q = filterInput.value.trim().toLowerCase();
-        const shown = codes.filter(c => c.code.toLowerCase().includes(q));
-        tbody.replaceChildren(
+      if (res.total !== undefined) listTitle.textContent = `已签发兑换码（共 ${fmtNum(res.total)} 个，启用中 ${fmtNum(res.enabled)} 个）`;
+      nextCursor = res.has_more && shown.length ? shown.at(-1).code : '';
+      next.disabled = !nextCursor;
+      pageStatus.textContent = `第 ${before.length} 页 · 本页 ${shown.length} 个`;
+      tbody.replaceChildren(
           ...(shown.length
             ? shown.map(c => {
                 const rewardStr = Object.entries(c.rewards || {}).map(([id, qty]) => `${names[id] || ('#' + id)} × ${fmtNum(qty)}`).join('、');
@@ -126,7 +154,7 @@ export async function render({ body, draft, navigate, reload }) {
                           try {
                             await api('codes.withdraw', { code: c.code });
                             notify(`已停用兑换码 ${c.code}`);
-                            loadCodes();
+                            if (listSlot.isConnected) await loadCodes();
                           } catch (err) { notify(err.message); }
                         },
                       }, '停用')
@@ -135,27 +163,13 @@ export async function render({ body, draft, navigate, reload }) {
                 );
               })
             : [h('tr', null, h('td', { colSpan: '7', class: 'muted-note' }, '没有匹配的兑换码记录。'))])
-        );
-      }
-      filterInput.oninput = drawRows;
-      drawRows();
-
-      listSlot.replaceChildren(
-        h('div', 'panel-head',
-          h('h2', null, `已签发兑换码（共 ${codes.length} 个，启用中 ${codes.filter(c => c.enabled).length} 个）`),
-          h('div', 'toolbar', filterInput)
-        ),
-        h('div', 'table-wrap',
-          h('table', 'data-table',
-            h('thead', null,
-              h('tr', null, h('th', null, '口令'), h('th', null, '类型'), h('th', null, '状态'), h('th', null, '名额'), h('th', null, '有效期至'), h('th', null, '奖励内容'), h('th', null, ''))
-            ),
-            tbody
-          )
-        )
       );
     } catch (err) {
-      listSlot.replaceChildren(h('div', 'panel-body', h('p', 'alert-banner danger', err.message)));
+      if (serial !== revision || !listSlot.isConnected) return;
+      tbody.replaceChildren(h('tr', null, h('td', { colSpan: '7', class: 'alert-banner danger' }, err.message)));
+      pageStatus.replaceChildren(h('button', { type: 'button', class: 'ghost-btn xs', onClick: loadCodes }, '重新加载'));
+    } finally {
+      if (serial === revision) prev.disabled = before.length < 2;
     }
   }
 

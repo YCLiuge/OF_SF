@@ -129,7 +129,14 @@ impl Authority {
                 let verifier = hash(pwd, salt.clone(), &workers)
                     .await
                     .map_err(|_| anyhow::anyhow!("invalid initial administrator password"))?;
-                sqlx::query("INSERT INTO of_manager_operators(username,is_root,salt,verifier) VALUES('root',true,$1,$2) ON CONFLICT DO NOTHING").bind(salt).bind(verifier).execute(&db).await?;
+                let mut tx = db.begin().await?;
+                sqlx::query("INSERT INTO of_manager_operators(username,is_root,salt,verifier) VALUES('root',true,$1,$2) ON CONFLICT (username) DO NOTHING")
+                    .bind(salt).bind(verifier).execute(&mut *tx).await?;
+                let core: bool = sqlx::query_scalar(
+                    "SELECT is_root FROM of_manager_operators WHERE username='root' FOR SHARE",
+                ).fetch_one(&mut *tx).await?;
+                anyhow::ensure!(core, "operator bootstrap conflict: the reserved username 'root' belongs to an ordinary operator");
+                tx.commit().await?;
             }
             Some(db)
         } else {
@@ -250,6 +257,9 @@ impl Authority {
             },
         )?;
         let name = spelling(actions::text(v, "username", 40)?)?;
+        if create && name == "root" {
+            return Err(Fault(409, "already_exists"));
+        }
         let ops = permissions(&v["operations"])?;
         let db = self.db()?;
         let credentials = if create {

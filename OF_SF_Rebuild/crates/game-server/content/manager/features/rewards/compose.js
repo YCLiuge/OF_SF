@@ -8,7 +8,6 @@ export function render({ body, draft, navigate, reload }) {
     draft.mail.rewards = items;
     syncPreview();
   });
-  if (draft.mail.rewards.length) picker.setItems(draft.mail.rewards);
 
   const scopeSelect = h('select', { name: 'scope' },
     h('option', { value: 'account' }, '指定单个玩家账号'),
@@ -203,6 +202,7 @@ export function render({ body, draft, navigate, reload }) {
     }
   };
 
+  if (draft.mail.rewards.length) picker.setItems(draft.mail.rewards);
   syncScope();
   body.replaceChildren(h('div', 'grid-mail', formPanel, picker.host));
 }

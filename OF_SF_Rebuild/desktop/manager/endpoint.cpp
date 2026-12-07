@@ -31,7 +31,10 @@ bool probeError(DWORD code, std::wstring& error) {
         error = L"无法解析服务器域名。请检查地址或 DNS。";
         break;
     case ERROR_WINHTTP_CANNOT_CONNECT:
-        error = L"无法连接管理服务。请检查地址、端口以及 SSH 转发是否已启动。";
+        error = L"管理端口无法连接。请核对地址和端口，并确认服务器或转发已启动。";
+        break;
+    case ERROR_WINHTTP_CONNECTION_ERROR:
+        error = L"连接被远端中断。请重试，或请服主检查管理隧道与 HTTPS 监听。";
         break;
     case ERROR_WINHTTP_TIMEOUT:
         error = L"管理服务连接超时。请检查网络和服务状态。";
@@ -95,7 +98,7 @@ bool ParseManagerEndpoint(std::wstring address, bool defaultSecure, ManagerEndpo
 }
 
 bool ProbeManagerEndpoint(const ManagerEndpoint& endpoint, std::wstring& error) {
-    HttpHandle session{WinHttpOpen(L"OF_SF_Manager/1.0",
+    HttpHandle session{WinHttpOpen(L"OF_SF_Manager/1.1",
         endpoint.loopback ? WINHTTP_ACCESS_TYPE_NO_PROXY : WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0)};
     if (!session.handle) return probeError(GetLastError(), error);

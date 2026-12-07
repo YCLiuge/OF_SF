@@ -3,9 +3,13 @@ import { availableRoutes } from './routes.js';
 
 export function installSession(router, navigation) {
   const form = el('login'), password = el('admin-password'), status = el('login-status');
-  const workspaceControls = ['workspace','logout','global-refresh','cmd-trigger'];
+  const workspaceControls = ['workspace','logout','global-refresh','cmd-trigger','nav-toggle'];
   const address = el('server-address');
   address.value = location.origin;
+  function showLoginCover() {
+    const image = document.querySelector('.manager-cover img');
+    if (!image.hasAttribute('src')) image.src = image.dataset.src;
+  }
 
   function leave(message = '') {
     ++state.session;
@@ -15,12 +19,17 @@ export function installSession(router, navigation) {
     router.stop();
     navigation.closeCommands();
     password.value = '';
+    password.type = 'password';
+    el('toggle-password').textContent = '显示';
+    el('toggle-password').setAttribute('aria-label', '显示密码');
     el('filter').value = '';
     for (const id of [...workspaceControls,'live-pill']) el(id).hidden = true;
     el('connect').hidden = false;
+    showLoginCover();
     el('top-crumb').textContent = '管理员登录';
     status.textContent = message;
     notify('');
+    el('admin-username').focus({preventScroll:true});
   }
 
   async function enter(identity, epoch) {
@@ -28,6 +37,7 @@ export function installSession(router, navigation) {
     if (epoch !== state.session) return;
     const routes = availableRoutes(manifest);
     if (!routes.length) throw Error('此管理账号没有可用的工作台。');
+    navigation.closeCommands();
     state.identity = identity;
     state.operations = schema.operations;
     el('rail-meta').textContent = identity.username + ' · ' + (identity.role === 'root' ? '核心管理员' : '管理员');
@@ -42,20 +52,46 @@ export function installSession(router, navigation) {
       const identity = await api('/admin/v1/auth/session');
       if (epoch === state.session) await enter(identity, epoch);
     } catch (error) {
-      if (epoch === state.session && error.status !== 401) leave(error.message);
+      if (epoch !== state.session) return;
+      if (error.status === 401 && !state.identity) {
+        showLoginCover();
+        if (document.activeElement === document.body) el('admin-username').focus({preventScroll:true});
+      } else { leave(error.message); }
     }
   }
   function selectedOrigin() {
     const raw = address.value.trim();
     let url;
-    try { url = new URL(raw.includes('://') ? raw : 'http://' + raw); } catch { /* handled below */ }
-    const loopback = url && (url.hostname === 'localhost' || url.hostname === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(url.hostname));
+    const local = host => host === 'localhost' || host === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(host);
+    try {
+      url = new URL(raw.includes('://') ? raw : 'https://' + raw);
+      if (!raw.includes('://') && local(url.hostname)) url = new URL('http://' + raw);
+    } catch { /* handled below */ }
+    const loopback = url && local(url.hostname);
     if (!url || (url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback))
         || url.username || url.password || url.search || url.hash || !['/', '/admin', '/admin/', '/admin/index.html'].includes(url.pathname)) {
-      throw Error('请输入 HTTPS 管理地址，或 SSH 转发后的本机回环地址。');
+      throw Error('请输入区服 HTTPS 管理地址，或本机回环地址。');
     }
     return url.origin;
   }
+  function switchServer() {
+    const origin = selectedOrigin();
+    if (origin === location.origin) return false;
+    password.value = '';
+    location.assign(origin + '/admin/');
+    return true;
+  }
+  const openServer = el('open-server');
+  address.addEventListener('input', () => {
+    try { openServer.hidden = selectedOrigin() === location.origin; }
+    catch { openServer.hidden = !address.value.trim(); }
+  });
+  openServer.onclick = () => {
+    try { switchServer(); } catch (error) { status.textContent = error.message; address.focus(); }
+  };
+  address.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !openServer.hidden) { event.preventDefault(); openServer.click(); }
+  });
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const submit = form.querySelector('[type=submit]');
@@ -63,12 +99,7 @@ export function installSession(router, navigation) {
     submit.disabled = true;
     const epoch = ++state.session;
     try {
-      const origin = selectedOrigin();
-      if (origin !== location.origin) {
-        password.value = '';
-        location.assign(origin + '/admin/');
-        return;
-      }
+      if (switchServer()) return;
       status.textContent = '正在登录…';
       const identity = await api('/admin/v1/auth/login', {
         username:el('admin-username').value.trim(), password:password.value,

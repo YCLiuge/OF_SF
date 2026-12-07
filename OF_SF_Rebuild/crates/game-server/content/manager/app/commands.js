@@ -1,9 +1,15 @@
-import { el, h } from '../api.js';
+import { el, h, state } from '../api.js';
 import { PALETTES, applyPalette } from './appearance.js';
+import { operationTitles } from '../operation-labels.js';
 
 export function installCommands(router) {
   let cmdIndex = 0;
   let cmdFiltered = [];
+  let catalog = [];
+  let opener;
+  let optionNodes = [];
+  const input = el('cmd-input');
+  const modal = el('cmd-modal');
   const shortcuts = [
     ['rewards','mail','投递全服 / 个人游戏邮件','发邮件 群发 补偿 附件 mail'],
     ['rewards','codes','签发限量或继承兑换码','礼包码 口令 兑换码 code'],
@@ -23,6 +29,13 @@ export function installCommands(router) {
         hint: item.title, keywords, run: () => router.open(route, {tab})});
     }
     commands.push({group:'高频运维动作',label:'立即刷新当前工作台数据',hint:'系统',keywords:'刷新 重载 refresh',run:router.refresh});
+    if (routes.some(item => item.id === 'granted')) {
+      for (const [name,spec] of Object.entries(state.operations)) {
+        if (spec.availability === 'stopped') continue;
+        commands.push({group:'管理操作目录',label:operationTitles[name] || name,hint:name,keywords:name,
+          run:()=>router.open('granted',{operation:name})});
+      }
+    }
     for (const p of PALETTES) commands.push({group:'界面色系与外观',label:'切换主题色系：'+p.name,
       hint:p.short,keywords:'主题 配色 颜色 '+p.name+' '+p.id,run:()=>applyPalette(p.id,true)});
     commands.push({group:'界面色系与外观',label:'切换浅色 / 深色毛玻璃模式',hint:'外观',keywords:'深色 浅色 夜间 light dark',run:()=>el('theme-toggle').click()},
@@ -32,13 +45,15 @@ export function installCommands(router) {
   function renderCmdList() {
     const listEl = el('cmd-list');
     const q = (el('cmd-input')?.value || '').trim().toLowerCase();
-    const all = buildCommandCatalog();
+    const all = catalog;
     cmdFiltered = q
       ? all.filter(c => `${c.label} ${c.group} ${c.hint} ${c.keywords}`.toLowerCase().includes(q))
-      : all;
+      : all.filter(c => c.group !== '管理操作目录');
     if (cmdIndex >= cmdFiltered.length) cmdIndex = 0;
 
     listEl.replaceChildren();
+    optionNodes = [];
+    input.removeAttribute('aria-activedescendant');
     if (!cmdFiltered.length) {
       listEl.append(h('p', { class: 'muted-note', style: undefined }, '没有匹配的指令或工作台'));
       return;
@@ -54,13 +69,8 @@ export function installCommands(router) {
         type: 'button',
         class: 'cmd-option',
         role: 'option',
-        'aria-selected': String(idx === cmdIndex),
-        onMouseenter: () => {
-          cmdIndex = idx;
-          for (const [i, node] of [...listEl.querySelectorAll('.cmd-option')].entries()) {
-            node.setAttribute('aria-selected', String(i === cmdIndex));
-          }
-        },
+        id: `command-${idx}`, tabindex: '-1', 'aria-selected':'false',
+        onMouseenter: () => selectOption(idx, false),
         onClick: () => {
           closeCmdModal();
           item.run();
@@ -70,15 +80,27 @@ export function installCommands(router) {
         h('small', 'mono', item.hint)
       );
       listEl.append(opt);
+      optionNodes.push(opt);
     });
+    selectOption(cmdIndex, false);
+  }
+  function selectOption(index, scroll) {
+    const node = optionNodes[index];
+    if (!node) return;
+    optionNodes[cmdIndex]?.setAttribute('aria-selected', 'false');
+    cmdIndex = index;
+    node.setAttribute('aria-selected', 'true');
+    input.setAttribute('aria-activedescendant', node.id);
+    if (scroll) node.scrollIntoView({block:'nearest'});
   }
 
   function openCmdModal() {
     if (el('workspace')?.hidden) return;
-    const modal = el('cmd-modal');
-    const input = el('cmd-input');
-    if (!modal || !input) return;
+    opener = document.activeElement;
+    catalog = buildCommandCatalog();
+    el('display-settings').open = false;
     modal.hidden = false;
+    input.setAttribute('aria-expanded','true');
     input.value = '';
     cmdIndex = 0;
     renderCmdList();
@@ -86,14 +108,29 @@ export function installCommands(router) {
   }
 
   function closeCmdModal() {
-    const modal = el('cmd-modal');
-    if (modal) modal.hidden = true;
+    if (modal.hidden) return;
+    modal.hidden = true;
+    input.setAttribute('aria-expanded','false');
+    input.removeAttribute('aria-activedescendant');
+    input.value = '';
+    el('cmd-list').replaceChildren();
+    catalog = []; cmdFiltered = []; optionNodes = [];
+    if (opener?.isConnected) opener.focus({preventScroll:true});
+    opener = undefined;
   }
 
   el('cmd-trigger')?.addEventListener('click', openCmdModal);
   el('cmd-close')?.addEventListener('click', closeCmdModal);
   el('cmd-modal')?.addEventListener('click', e => {
     if (e.target === el('cmd-modal')) closeCmdModal();
+  });
+  modal.addEventListener('keydown', e => {
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      (document.activeElement === input ? el('cmd-close') : input).focus();
+    } else if (e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation(); closeCmdModal();
+    }
   });
   el('cmd-input')?.addEventListener('input', () => {
     cmdIndex = 0;
@@ -102,12 +139,10 @@ export function installCommands(router) {
   el('cmd-input')?.addEventListener('keydown', e => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
-      if (cmdFiltered.length) cmdIndex = (cmdIndex + 1) % cmdFiltered.length;
-      renderCmdList();
+      if (cmdFiltered.length) selectOption((cmdIndex + 1) % cmdFiltered.length, true);
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      if (cmdFiltered.length) cmdIndex = (cmdIndex - 1 + cmdFiltered.length) % cmdFiltered.length;
-      renderCmdList();
+      if (cmdFiltered.length) selectOption((cmdIndex - 1 + cmdFiltered.length) % cmdFiltered.length, true);
     } else if (e.key === 'Enter') {
       e.preventDefault();
       const chosen = cmdFiltered[cmdIndex];
@@ -115,9 +150,6 @@ export function installCommands(router) {
         closeCmdModal();
         chosen.run();
       }
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      closeCmdModal();
     }
   });
   return { open: openCmdModal, close: closeCmdModal };

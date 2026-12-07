@@ -1,7 +1,8 @@
-import { api, h, fmtNum } from '../../api.js';
+import { api, state, h, fmtNum, notify } from '../../api.js';
 
 export async function render({ body, draft, navigate, reload }) {
   let channel = 'mail', offset = 0;
+  let generation = 0, timer;
   const chSelect = h('select', { 'aria-label': '适用渠道' },
     h('option', { value: 'mail' }, '邮件可发物品'),
     h('option', { value: 'codes' }, '兑换码可发物品')
@@ -21,7 +22,42 @@ export async function render({ body, draft, navigate, reload }) {
   );
   body.replaceChildren(panel);
 
+  async function addToDraft(target, item, button) {
+    const revision = generation;
+    button.disabled = true;
+    try {
+      if (target !== channel) {
+        const found = await api('rewards.catalog', { channel: target, query: String(item.id) });
+        if (revision !== generation || !button.isConnected) return;
+        item = found.items?.find(row => row.id === item.id);
+        if (!item) {
+          notify(target === 'mail' ? '该物品不能作为邮件附件。' : '该物品不能作为兑换码奖励。');
+          return;
+        }
+      }
+      if (target === 'mail') {
+        if (!draft.mail.rewards.some(row => row.id === item.id)) {
+          if (draft.mail.rewards.length >= 16) {
+            notify('邮件已有 16 种附件，请先移除一种。');
+            return;
+          }
+          draft.mail.rewards.push({ ...item, quantity: 1 });
+        }
+      } else {
+        draft.codeItem = item;
+      }
+      navigate(target);
+    } catch (error) {
+      if (button.isConnected) notify(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   async function load() {
+    clearTimeout(timer);
+    const revision = ++generation;
+    tableSlot.inert = footSlot.inert = true;
     try {
       const res = await api('rewards.catalog', {
         channel,
@@ -29,6 +65,7 @@ export async function render({ body, draft, navigate, reload }) {
         query: qInput.value.trim() || undefined,
         offset,
       });
+      if (revision !== generation || !panel.isConnected) return;
       if (grpSelect.options.length === 1) {
         for (const g of res.groups || []) grpSelect.add(new Option(g, g));
       }
@@ -48,19 +85,13 @@ export async function render({ body, draft, navigate, reload }) {
                       h('td', 'mono', fmtNum(it.maximum)),
                       h('td', null,
                         h('div', 'row-actions',
-                          h('button', {
+                          state.operations['mail.send'] && h('button', {
                             type: 'button', class: 'ghost-btn xs',
-                            onClick: () => {
-                              draft.mail.rewards = [...draft.mail.rewards.filter(r => r.id !== it.id), { ...it, quantity: 1 }].slice(0, 16);
-                              navigate('mail');
-                            },
+                            onClick: event => addToDraft('mail', it, event.currentTarget),
                           }, '+ 加入邮件'),
-                          h('button', {
+                          state.operations['codes.issue'] && h('button', {
                             type: 'button', class: 'ghost-btn xs',
-                            onClick: () => {
-                              draft.codeItem = it;
-                              navigate('codes');
-                            },
+                            onClick: event => addToDraft('codes', it, event.currentTarget),
                           }, '+ 加入兑换码')
                         )
                       )
@@ -79,13 +110,22 @@ export async function render({ body, draft, navigate, reload }) {
         )
       );
     } catch (err) {
+      if (revision !== generation || !panel.isConnected) return;
       tableSlot.replaceChildren(h('div', 'panel-body', h('p', 'alert-banner danger', err.message)));
+      footSlot.replaceChildren();
+    } finally {
+      if (revision === generation) tableSlot.inert = footSlot.inert = false;
     }
   }
 
   chSelect.onchange = () => { channel = chSelect.value; grpSelect.replaceChildren(new Option('全部分类', '')); offset = 0; load(); };
   grpSelect.onchange = () => { offset = 0; load(); };
-  let t = null;
-  qInput.oninput = () => { clearTimeout(t); t = setTimeout(() => { offset = 0; load(); }, 160); };
+  qInput.oninput = () => {
+    generation++;
+    tableSlot.inert = footSlot.inert = true;
+    clearTimeout(timer);
+    offset = 0;
+    timer = setTimeout(() => { if (panel.isConnected) load(); }, 160);
+  };
   await load();
 }

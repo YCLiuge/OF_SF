@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" data-palette="mint" data-theme="light">
+<html lang="zh-CN" data-palette="mint" data-theme="light" data-perf="lite">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -12,13 +12,6 @@
 <script type="module" src="/admin/app/main.js"></script>
 </head>
 <body>
-<div class="ambient-canvas" aria-hidden="true">
-  <span class="orb orb-1"></span>
-  <span class="orb orb-2"></span>
-  <span class="orb orb-3"></span>
-  <span class="ambient-grid"></span>
-</div>
-
 <header class="topbar">
   <div class="topbar-left">
     <div class="brand-lockup">
@@ -30,16 +23,17 @@
           <circle cx="13.4" cy="13.4" r="3.2" class="brand-dot"/>
         </svg>
       </span>
-      <strong class="brand-word">OF_SF Manager</strong>
+      <strong class="brand-word">开放空间<span>区服管理</span></strong>
     </div>
     <span class="crumb-sep" aria-hidden="true">/</span>
     <span id="top-crumb" class="top-crumb">管理员登录</span>
   </div>
 
   <div class="topbar-right">
+    <button id="nav-toggle" class="ghost-btn sm" type="button" aria-expanded="false" aria-controls="workspace-rail" hidden>导航</button>
     <button id="cmd-trigger" class="cmd-pill" type="button" hidden title="打开全局快捷指令面板 (Ctrl+K)">
       <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.6"/><path d="m10.6 10.6 3.4 3.4" stroke-linecap="round"/></svg>
-      <span class="cmd-pill-label">快捷指令</span>
+      <span class="cmd-pill-label">查找操作</span>
       <kbd>Ctrl K</kbd>
     </button>
 
@@ -48,7 +42,12 @@
       <span id="live-pill-text" class="mono">—</span>
     </button>
 
-    <div id="palette-bar" class="palette-capsule" role="group" aria-label="选择界面主题色系">
+    <button id="global-refresh" class="ghost-btn sm" type="button" hidden title="重新读取当前工作台">刷新</button>
+    <details class="display-settings" id="display-settings">
+      <summary aria-label="界面外观设置">外观</summary>
+      <div class="display-panel">
+      <span>主题色</span>
+      <div id="palette-bar" class="palette-capsule" role="group" aria-label="选择界面主题色系">
       <button type="button" class="swatch-dot" data-swatch="sakura" title="樱庭粉霞 (Sakura)" aria-label="樱庭粉霞" aria-pressed="true"></button>
       <button type="button" class="swatch-dot" data-swatch="azure" title="晴海蔚蓝 (Azure)" aria-label="晴海蔚蓝" aria-pressed="false"></button>
       <button type="button" class="swatch-dot" data-swatch="nebula" title="星云紫晶 (Nebula)" aria-label="星云紫晶" aria-pressed="false"></button>
@@ -57,9 +56,10 @@
       <button type="button" class="swatch-dot" data-swatch="slate" title="极简冷灰 (Slate)" aria-label="极简冷灰" aria-pressed="false"></button>
     </div>
 
-    <button id="global-refresh" class="ghost-btn sm" type="button" hidden title="重新拉取当前工作台数据">刷新</button>
-    <button id="perf-toggle" class="ghost-btn sm" type="button" aria-label="切换流畅模式或毛玻璃特效" title="在服务器本地或远程桌面环境下开启流畅模式可彻底消除毛玻璃渲染开销">流畅</button>
+    <button id="perf-toggle" class="ghost-btn sm" type="button" aria-label="切换流畅模式或毛玻璃特效">流畅</button>
     <button id="theme-toggle" class="ghost-btn sm" type="button" aria-label="切换浅色或深色外观">深色</button>
+      </div>
+    </details>
     <button id="logout" class="ghost-btn sm" type="button" hidden>退出</button>
   </div>
 </header>
@@ -68,15 +68,18 @@
   <section id="connect" class="auth-stage">
     <div class="manager-login">
       <div class="manager-cover" aria-hidden="true">
-        <img src="/admin/morning_e86a1c543e13.webp" alt="" width="2048" height="1447">
+        <img data-src="/admin/morning_e86a1c543e13.webp" alt="" width="2048" height="1447" decoding="async">
         <span class="cover-name">开放空间</span>
       </div>
       <form id="login" class="manager-form">
-        <h1>区服管理</h1>
-        <p>使用服主在服务器上配置的管理员账号登录。</p>
+        <h1>管理员登录</h1>
+        <p>使用当前区服的管理员账号和密码。</p>
         <label for="server-address">服务器地址</label>
-        <input id="server-address" type="text" spellcheck="false" required aria-describedby="address-note">
-        <small id="address-note">支持 HTTPS 管理地址与本机回环地址。</small>
+        <div class="input-group">
+          <input id="server-address" type="text" inputmode="url" spellcheck="false" required aria-describedby="address-note">
+          <button type="button" class="ghost-btn" id="open-server" hidden>打开区服</button>
+        </div>
+        <small id="address-note">更换区服时，先打开对应的管理地址。</small>
         <label for="admin-username">管理员账号</label>
         <input id="admin-username" name="username" autocomplete="username" maxlength="64" required>
         <label for="admin-password">密码</label>
@@ -91,7 +94,9 @@
   </section>
 
   <section id="workspace" class="shell" hidden>
-    <aside class="rail">
+    <a class="skip-workbench" href="#workbench">跳到当前工作台</a>
+    <aside id="workspace-rail" class="rail">
+      <div class="rail-heading">工作台</div>
       <div class="rail-search">
         <svg class="rail-search-ico" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.8"/><path d="m10.8 10.8 3.4 3.4" stroke-linecap="round"/></svg>
         <label class="sr" for="filter">跳转工作台或搜索功能</label>
@@ -100,8 +105,7 @@
       </div>
       <nav id="operations" class="rail-nav" aria-label="控制台导航"></nav>
       <div class="rail-footer">
-        <span class="mono" id="rail-meta">overfield.admin/v1</span>
-        <span><kbd>Ctrl K</kbd> 指令</span>
+        <span id="rail-meta"></span>
       </div>
     </aside>
 
@@ -124,8 +128,8 @@
     <div class="cmd-dialog" role="dialog" aria-modal="true" aria-label="全局快捷指令面板">
       <div class="cmd-search-bar">
         <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="7" cy="7" r="4.8"/><path d="m10.8 10.8 3.5 3.5" stroke-linecap="round"/></svg>
-        <input id="cmd-input" type="search" autocomplete="off" placeholder="输入工作台、运维动作或色系名称（如：发邮件、卡池、樱花粉、深色）…">
-        <button id="cmd-close" type="button" class="ghost-btn xs">Esc</button>
+        <input id="cmd-input" type="search" role="combobox" aria-label="查找工作台或操作" aria-expanded="false" aria-autocomplete="list" aria-controls="cmd-list" autocomplete="off" placeholder="搜索工作台、发邮件、兑换码…">
+        <button id="cmd-close" type="button" class="ghost-btn xs" aria-label="关闭快捷指令">Esc</button>
       </div>
       <div id="cmd-list" class="cmd-list" role="listbox"></div>
       <div class="cmd-foot">

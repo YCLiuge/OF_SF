@@ -1,0 +1,26 @@
+// Titles for operators. The server manifest still owns permissions, schemas and parameters.
+export const operationTitles = {
+  'accounts.ban':'封禁玩家', 'accounts.bans':'查看封禁名单', 'accounts.delete':'删除玩家账号',
+  'accounts.detail':'查看玩家详情', 'accounts.find':'查找玩家', 'accounts.items.mutate':'调整玩家背包',
+  'accounts.kick':'断开玩家连接', 'accounts.list':'查看玩家名录', 'accounts.profile.update':'修改角色资料',
+  'accounts.reset':'重置玩家密码', 'accounts.unban':'解除玩家封禁', 'audit.list':'查询管理审计记录',
+  'blessings.catalog':'查看祈愿树目录', 'blessings.get':'读取祈愿树排期', 'blessings.set':'更新祈愿树排期',
+  'capacity.get':'查看连接上限', 'capacity.set':'调整连接上限', 'codes.issue':'签发兑换码',
+  'codes.list':'查找兑换码', 'codes.withdraw':'撤回兑换码', 'events.catalog':'查看活动目录',
+  'events.get':'读取活动排期', 'events.set':'更新活动排期', 'fireworks.get':'查看烟花设置',
+  'fireworks.set':'修改烟花设置', 'gacha.catalog':'查看招募目录', 'gacha.enable':'启停招募卡池',
+  'gacha.get':'读取卡池配置', 'gacha.set':'保存卡池配置', 'gm.grant':'授予 GM 权限',
+  'gm.list':'查看 GM 名单', 'gm.revoke':'撤销 GM 权限', 'mail.list':'查看奖励邮件记录',
+  'mail.send':'发送奖励邮件', 'maintenance.get':'查看维护状态', 'maintenance.list':'查看公告与维护记录',
+  'maintenance.set':'更新维护设置', 'notice.edit':'编辑公告', 'notice.publish':'发布公告',
+  'notice.withdraw':'撤回公告', 'photos.list':'查看公开照片', 'photos.withdraw':'下架公开照片',
+  'plaza.catalog':'查看广场目录', 'plaza.get':'读取广场配置', 'plaza.set':'保存广场配置',
+  'realm.online':'查看在线玩家', 'realm.status':'查看区服状态', 'realm.stop':'停止区服',
+  'realm.telemetry':'查询运行指标', 'release.publish':'发布客户端更新', 'release.withdraw':'撤回客户端更新',
+  'reports.list':'查看玩家举报', 'reports.resolve':'处理玩家举报', 'resources.catalog':'查看资源目录',
+  'resources.get':'查询资源设置', 'resources.import':'导入资源', 'resources.set':'设置资源版本',
+  'rewards.catalog':'检索奖励图鉴', 'rules.catalog':'查看区服规则目录', 'rules.get':'读取当前规则',
+  'rules.schedule':'安排规则变更', 'update-warning':'发送更新跑马灯',
+};
+
+export function operationTitle(name) { return operationTitles[name] || name; }

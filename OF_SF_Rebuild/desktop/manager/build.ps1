@@ -21,7 +21,7 @@ $includes = @((Join-Path $vc.FullName 'include'))
 $includes += @('ucrt','shared','um','winrt') | ForEach-Object { Join-Path $sdk.FullName $_ }
 $libraries = @((Join-Path $vc.FullName 'lib\x64'))
 $libraries += @('ucrt\x64','um\x64') | ForEach-Object { Join-Path $kits "Lib\$($sdk.Name)\$_" }
-$source = 'manager.cpp','endpoint.cpp','ssh_transport.cpp'
+$source = 'manager.cpp','connection_view.cpp','endpoint.cpp','ssh_transport.cpp'
 $exe = Join-Path $out 'OF_SF_Manager.exe'
 $oldInclude, $oldLib = $env:INCLUDE, $env:LIB
 Push-Location $PSScriptRoot
@@ -33,7 +33,7 @@ try {
     & (Join-Path $bin 'cl.exe') /nologo /std:c++17 /utf-8 /W4 /O2 /MT /EHsc /permissive- /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /DNOMINMAX /D_WIN32_WINNT=0x0A00 /c "/Fo$obj\" $source
     if ($LASTEXITCODE) { throw "cl failed with $LASTEXITCODE" }
     $objects = $source | ForEach-Object { Join-Path $obj ([IO.Path]::ChangeExtension($_, '.obj')) }
-    & (Join-Path $bin 'link.exe') /nologo /Brepro /SUBSYSTEM:WINDOWS /MANIFEST:NO /DYNAMICBASE /NXCOMPAT /OPT:REF /OPT:ICF "/OUT:$exe" $objects (Join-Path $obj 'manager.res') user32.lib shell32.lib advapi32.lib comctl32.lib winhttp.lib ws2_32.lib iphlpapi.lib ole32.lib uuid.lib
+    & (Join-Path $bin 'link.exe') /nologo /Brepro /SUBSYSTEM:WINDOWS /MANIFEST:NO /DYNAMICBASE /NXCOMPAT /OPT:REF /OPT:ICF "/OUT:$exe" $objects (Join-Path $obj 'manager.res') user32.lib gdi32.lib shell32.lib advapi32.lib comctl32.lib winhttp.lib ws2_32.lib iphlpapi.lib ole32.lib uuid.lib
     if ($LASTEXITCODE) { throw "link failed with $LASTEXITCODE" }
     Get-FileHash -Algorithm SHA256 $exe
 } finally {

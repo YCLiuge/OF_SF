@@ -132,7 +132,7 @@
     "access": "operator",
     "availability": "any",
     "description": "List issued redemption and inheritance codes with validity and quota.",
-    "inputSchema": {"additionalProperties": false, "minProperties": 0, "properties": {"include_names": {"type": "boolean"}}, "required": [], "type": "object"}
+    "inputSchema": {"additionalProperties": false, "minProperties": 0, "properties": {"include_names": {"type": "boolean"}, "limit": {"type": "integer", "minimum": 1, "maximum": 100}, "after": {"type": "string", "maxLength": 48}, "query": {"type": "string", "maxLength": 48}}, "required": [], "type": "object"}
   },
   "codes.withdraw": {
     "handler": {"write": "codes"},

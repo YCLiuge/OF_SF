@@ -24,6 +24,32 @@ def exercise(certs, local_port, https_port, password):
 
     login="/admin/v1/auth/login"
     session="/admin/v1/auth/session"
+    # A single browser connection can reuse the TLS handshake for the asset graph.
+    with closing(HTTPSConnection("localhost",https_port,context=context,timeout=8)) as client:
+        client.request("GET","/admin/app/main.js")
+        response=client.getresponse(); tag=response.getheader("ETag")
+        assert response.status==200 and response.read() and tag
+        original_socket=client.sock
+        assert original_socket is not None
+        client.request("GET","/admin/app/main.js",headers={"If-None-Match":tag})
+        response=client.getresponse()
+        assert response.status==304 and not response.read() and client.sock is original_socket
+        client.request("GET","/admin/manager.css")
+        response=client.getresponse()
+        assert response.status==200 and response.read() and client.sock is original_socket
+        client.request("GET","/admin/",headers={"Host":"other.invalid"})
+        response=client.getresponse()
+        assert response.status==400 and response.read() and response.will_close
+    with closing(HTTPConnection("127.0.0.1",local_port,timeout=8)) as client:
+        for index in range(32):
+            client.request("GET","/admin/favicon.svg")
+            response=client.getresponse()
+            assert response.status==200 and response.read()
+            assert response.will_close == (index==31)
+    with closing(HTTPSConnection("localhost",https_port,context=context,timeout=8)) as client:
+        client.request("GET","/admin/",headers={"Connection":"close"})
+        response=client.getresponse()
+        assert response.status==200 and response.read() and response.will_close
     assert request("/admin/")[0]==200
     assert request(login,body=credentials,headers={"Origin":f"http://localhost:{https_port}"})[0]==403
     assert request("/admin/",headers={"Host":"other.invalid","X-Forwarded-Host":f"localhost:{https_port}"})[0]==400

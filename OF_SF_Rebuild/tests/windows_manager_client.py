@@ -147,8 +147,11 @@ def open_workbench(binary, realm, window, combo, process, user, text):
             except FileNotFoundError: pass
 
 
-def native_dialogs(binary, realm=None):
+def native_dialogs(binary, realm=None, screenshots=None):
     user = c.WinDLL("user32", use_last_error=True)
+    user.SetThreadDpiAwarenessContext.argtypes = [w.HANDLE]
+    user.SetThreadDpiAwarenessContext.restype = w.HANDLE
+    previous_dpi = user.SetThreadDpiAwarenessContext(-4)  # Match the PMv2 native dialog.
     callback = c.WINFUNCTYPE(w.BOOL, w.HWND, w.LPARAM)
     user.EnumWindows.argtypes = [callback, w.LPARAM]
     user.GetWindowThreadProcessId.argtypes = [w.HWND,c.POINTER(w.DWORD)]
@@ -158,9 +161,20 @@ def native_dialogs(binary, realm=None):
     user.PostMessageW.argtypes = [w.HWND,w.UINT,w.WPARAM,w.LPARAM]
     user.SetWindowTextW.argtypes = [w.HWND,w.LPCWSTR]
     user.GetWindowTextW.argtypes = [w.HWND,w.LPWSTR,c.c_int]
+    user.GetNextDlgTabItem.argtypes = [w.HWND, w.HWND, w.BOOL]
+    user.GetNextDlgTabItem.restype = w.HWND
+    user.GetWindowLongW.argtypes = [w.HWND,c.c_int]
+    user.GetDpiForWindow.argtypes = [w.HWND]
+    user.GetWindowRect.argtypes = [w.HWND,c.POINTER(w.RECT)]
+    if screenshots:
+        screenshots.mkdir(parents=True, exist_ok=True)
+        from PIL import ImageGrab
+    def capture(hwnd, name):
+        if screenshots:
+            ImageGrab.grab(window=hwnd).save(screenshots / (name + ".png"))
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-    startup.wShowWindow = 0
+    startup.wShowWindow = 4 if screenshots else 0  # SW_SHOWNOACTIVATE for render checks
     process = subprocess.Popen([binary], cwd=binary.parent, startupinfo=startup)
     def dialog_with(control):
         found=[]
@@ -190,18 +204,76 @@ def native_dialogs(binary, realm=None):
             pass
         expected = {"local": 0, "ssh": 2}.get(saved, 1)
         assert user.SendMessageW(combo, 0x0147, 0, 0) == expected, "Unexpected startup connection mode"
-        for mode, invalid in [(0,"http://example.invalid:18882"),(1,"http://127.0.0.1:18882")]:
+        address = user.GetDlgItem(window,1002)
+        action = user.GetDlgItem(window,1006)
+        status = user.GetDlgItem(window,1005)
+        title = user.GetDlgItem(window,1007)
+        def bounds(hwnd):
+            rect = w.RECT()
+            assert user.GetWindowRect(hwnd, c.byref(rect))
+            return rect
+        assert bounds(title).bottom <= bounds(combo).top < bounds(address).top
+        assert bounds(address).bottom <= bounds(status).top < bounds(action).top
+        print(f"PASS connection form geometry at {user.GetDpiForWindow(window)} DPI")
+        def select(mode):
             user.SendMessageW(combo,0x014E,mode,0)
             user.SendMessageW(window,0x0111,1001|(1<<16),combo)
+        def set_address(value):
+            buffer = c.create_unicode_buffer(value)
+            assert user.SendMessageW(address, 0x000C, 0, c.addressof(buffer))  # WM_SETTEXT
+        select(1)
+        assert user.GetNextDlgTabItem(window,combo,False) == address
+        assert user.GetNextDlgTabItem(window,address,False) == action
+        assert user.SendMessageW(window,0x400,0,0) & 0xffff == 1006  # DM_GETDEFID
+        draft = "https://realm.example.org:18443"
+        set_address(draft)
+        select(0)
+        select(1)
+        assert text(address) == draft and text(status) == "等待连接"
+        capture(window, "https")
+        if screenshots:
+            monitor_callback = c.WINFUNCTYPE(w.BOOL, w.HANDLE, w.HDC, c.POINTER(w.RECT), w.LPARAM)
+            monitors = []
+            @monitor_callback
+            def collect(_, __, area, ___):
+                monitors.append((area.contents.left, area.contents.top))
+                return True
+            user.EnumDisplayMonitors(None,None,collect,0)
+            user.SetWindowPos.argtypes = [w.HWND,w.HWND,c.c_int,c.c_int,c.c_int,c.c_int,w.UINT]
+            original = bounds(window)
+            for x,y in monitors:
+                assert user.SetWindowPos(window,None,x+40,y+40,0,0,0x15)  # Only move our test dialog.
+                user.SendMessageW(window,0,0,0)  # Flush its DPI/layout messages.
+                dpi = user.GetDpiForWindow(window)
+                assert bounds(title).bottom <= bounds(combo).top < bounds(address).top
+                assert bounds(address).bottom <= bounds(status).top < bounds(action).top
+                capture(window, f"https-{dpi}dpi")
+                print(f"PASS live monitor geometry at {dpi} DPI")
+            user.SetWindowPos(window,None,original.left,original.top,0,0,0x15)
+        for mode, invalid in [(0,"http://example.invalid:18882"),(1,"http://127.0.0.1:18882")]:
+            select(mode)
             buf=c.create_unicode_buffer(invalid)
             user.SendMessageW(user.GetDlgItem(window,1002),0x000C,0,c.addressof(buf))
             user.PostMessageW(window,0x0111,1006,0)
-            wait(lambda: text(user.GetDlgItem(window,1005)))
-        user.SendMessageW(combo,0x014E,2,0)
-        user.SendMessageW(window,0x0111,1001|(1<<16),combo)
+            wait(lambda: "HTTPS" in text(status))
+        with server() as http:
+            http.status = 503
+            select(0)
+            set_address(f"http://127.0.0.1:{http.server_port}")
+            user.PostMessageW(address, 0x0100, 13, 1)  # Enter via the dialog keyboard loop
+            wait(lambda: "503" in text(status))
+            assert user.IsWindowEnabled(action) and "连接管理台" in text(action)
+            capture(window, "connection-error")
+            set_address("127.0.0.1:18882")
+            assert text(status) == "等待连接"
+        select(2)
+        assert not (user.GetWindowLongW(address, -16) & 0x10000000)
+        assert user.GetNextDlgTabItem(window,combo,False) == action
+        assert "SSH" in text(action)
         user.PostMessageW(window,0x0111,1006,0)
         ssh=wait(lambda: dialog_with(2003))
         assert text(user.GetDlgItem(ssh,2004)) == "18882"
+        capture(ssh, "ssh")
         user.PostMessageW(ssh,0x0111,2,0)
         wait(lambda: not dialog_with(2003))
         if realm:
@@ -212,12 +284,15 @@ def native_dialogs(binary, realm=None):
         if process.poll() is None:
             process.terminate()
             process.wait(5)
+        if previous_dpi:
+            user.SetThreadDpiAwarenessContext(previous_dpi)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--realm", help="Optional running Rust manager URL")
+    parser.add_argument("--screenshots", type=Path, help="Save the rendered native dialogs for inspection")
     args = parser.parse_args()
     binary = args.binary.resolve()
     for invalid in ("http://example.invalid:18882", "https://user@example.invalid", "file:///c:/",
@@ -244,7 +319,7 @@ def main():
             assert "证书" in probe(binary,f"https://127.0.0.1:{http.server_port}",3)
     if args.realm:
         probe(binary,args.realm,0)
-    native_dialogs(binary, args.realm)
+    native_dialogs(binary, args.realm, args.screenshots)
     print("PASS manager EXE address policy, JSON session probe, redirect and untrusted TLS rejection, three native connection modes")
 
 

@@ -3,20 +3,20 @@
 #include <commctrl.h>
 #include <shlobj.h>
 #include <shellapi.h>
-#include <chrono>
 #include <filesystem>
 #include <future>
 #include <string>
 #include <vector>
 
 #include "endpoint.hpp"
+#include "connection_view.hpp"
 #include "resource.h"
 #include "ssh_transport.hpp"
 
 namespace {
 enum Mode { Local, RemoteHttps, Ssh };
 const wchar_t* prefs = L"Software\\OverField\\RealmManager";
-constexpr UINT_PTR probeTimer = 1;
+constexpr UINT probeComplete = WM_APP + 1;
 
 std::wstring readPref(const wchar_t* name) {
     wchar_t buf[2049]{};
@@ -114,6 +114,7 @@ bool openWorkbench(HWND owner, const std::wstring& url, const std::wstring& key,
 }
 
 struct DialogState {
+    ConnectionView view;
     Mode mode = RemoteHttps;
     std::wstring addresses[2] = {L"127.0.0.1:18882", L""};
     std::future<std::wstring> probe;
@@ -121,20 +122,35 @@ struct DialogState {
     std::wstring profileKey;
 };
 
+const wchar_t* actionText(Mode mode) {
+    return mode == Ssh ? L"设置 SSH 连接(&C)" : L"连接管理台(&C)";
+}
+
+LRESULT CALLBACK addressKeys(HWND edit, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
+    if (msg == WM_KEYDOWN && wp == 'A' && (GetKeyState(VK_CONTROL) & 0x8000)) {
+        SendMessageW(edit, EM_SETSEL, 0, -1);
+        return 0;
+    }
+    if (msg == WM_CHAR && wp == 1) return 0;
+    return DefSubclassProc(edit, msg, wp, lp);
+}
+
 void chooseMode(HWND window, DialogState& state, Mode mode) {
     state.mode = mode;
     const bool ssh = mode == Ssh;
-    ShowWindow(GetDlgItem(window, ID_ADDRESS_LABEL), ssh ? SW_HIDE : SW_SHOW);
+    SetDlgItemTextW(window, ID_ADDRESS_LABEL, ssh ? L"隧道设置" : L"管理地址(&A)");
     ShowWindow(GetDlgItem(window, ID_ADDRESS), ssh ? SW_HIDE : SW_SHOW);
+    ShowWindow(GetDlgItem(window, ID_SSH_DETAIL), ssh ? SW_SHOW : SW_HIDE);
     if (!ssh) {
         SetDlgItemTextW(window, ID_ADDRESS, state.addresses[mode].c_str());
         SendDlgItemMessageW(window, ID_ADDRESS, EM_SETCUEBANNER, TRUE,
-            reinterpret_cast<LPARAM>(mode == Local ? L"127.0.0.1:18882" : L"https://manage.example.com:443"));
+            reinterpret_cast<LPARAM>(mode == Local ? L"127.0.0.1:18882" : L"https://manage.example.com:18443"));
     }
-    SetDlgItemTextW(window, ID_HINT, ssh ? L"使用 Windows OpenSSH 转发远端管理端口。连接期间请保持本窗口开启。"
-        : mode == RemoteHttps ? L"填写管理域名或 IP 和端口。使用系统受信任的 HTTPS 证书。"
-                              : L"连接本机管理端，或已建立的本地 SSH 转发端口。");
-    SetDlgItemTextW(window, ID_STATUS, L"");
+    SetDlgItemTextW(window, ID_HINT, ssh ? L"下一步填写 SSH 登录信息。隧道运行期间请保持本窗口开启。"
+        : mode == RemoteHttps ? L"可粘贴完整管理链接，或输入与 HTTPS 证书匹配的域名或 IP 和端口。"
+                              : L"输入本机管理服务或已有 SSH 转发所监听的回环地址和端口。");
+    SetDlgItemTextW(window, ID_CONNECT, actionText(mode));
+    state.view.status(window, ConnectionStatus::Ready, L"等待连接");
 }
 
 void setBusy(HWND window, bool busy) {
@@ -146,7 +162,8 @@ void connect(HWND window, DialogState& state) {
     std::wstring raw, error;
     if (state.mode == Ssh) {
         if (!OpenSshTunnel(window, raw, error)) {
-            SetDlgItemTextW(window, ID_STATUS, error.c_str());
+            state.view.status(window, error.empty() ? ConnectionStatus::Ready : ConnectionStatus::Failed,
+                              error.empty() ? L"等待连接" : error);
             return;
         }
     } else {
@@ -156,31 +173,33 @@ void connect(HWND window, DialogState& state) {
     }
     if (!ParseManagerEndpoint(raw, state.mode == RemoteHttps, state.target, error)) {
         if (state.mode == Ssh) CloseSshTunnel(raw);
-        SetDlgItemTextW(window, ID_STATUS, error.c_str());
+        state.view.status(window, ConnectionStatus::Failed, error);
+        if (state.mode != Ssh) SetFocus(GetDlgItem(window, ID_ADDRESS));
         return;
     }
     if ((state.mode != RemoteHttps && !state.target.loopback) || (state.mode == RemoteHttps && !state.target.secure)) {
         if (state.mode == Ssh) CloseSshTunnel(raw);
-        SetDlgItemTextW(window, ID_STATUS, L"本机模式需要回环地址，远程 HTTPS 模式需要 HTTPS 地址。");
+        state.view.status(window, ConnectionStatus::Failed, state.mode == RemoteHttps ?
+            L"请使用 HTTPS 管理地址，或选择本机转发连接。" : L"请输入本机回环地址或选择远程 HTTPS。");
+        if (state.mode != Ssh) SetFocus(GetDlgItem(window, ID_ADDRESS));
         return;
     }
     state.profileKey = state.mode == Ssh ? L"ssh:" + SshProfileKey() : state.target.url;
-    if (SetTimer(window, probeTimer, 80, nullptr)) {
-        try {
-            state.probe = std::async(std::launch::async, [endpoint = state.target]() {
-                std::wstring failure;
-                ProbeManagerEndpoint(endpoint, failure);
-                return failure;
-            });
-            setBusy(window, true);
-            SetDlgItemTextW(window, ID_STATUS, L"正在连接区服管理接口…");
-            return;
-        } catch (const std::system_error&) {
-            KillTimer(window, probeTimer);
-        }
+    try {
+        state.probe = std::async(std::launch::async, [window, endpoint = state.target]() {
+            std::wstring failure;
+            ProbeManagerEndpoint(endpoint, failure);
+            PostMessageW(window, probeComplete, 0, 0);
+            return failure;
+        });
+        setBusy(window, true);
+        SetDlgItemTextW(window, ID_CONNECT, L"正在连接…");
+        state.view.status(window, ConnectionStatus::Checking, L"正在检查 " + state.target.url);
+        return;
+    } catch (const std::system_error&) {
+        if (state.mode == Ssh) CloseSshTunnel(raw);
+        state.view.status(window, ConnectionStatus::Failed, L"无法启动网络检查，请重试。");
     }
-    if (state.mode == Ssh) CloseSshTunnel(raw);
-    SetDlgItemTextW(window, ID_STATUS, L"无法启动网络检查，请关闭其他任务后重试。");
 }
 
 INT_PTR CALLBACK mainDialog(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
@@ -199,15 +218,24 @@ INT_PTR CALLBACK mainDialog(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         else if (saved == L"ssh") state->mode = Ssh;
         SendDlgItemMessageW(window, ID_MODE, CB_SETCURSEL, state->mode, 0);
         SendDlgItemMessageW(window, ID_ADDRESS, EM_SETLIMITTEXT, 2048, 0);
+        SetWindowSubclass(GetDlgItem(window, ID_ADDRESS), addressKeys, 1, 0);
         auto icon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(ID_ICON));
         SendMessageW(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon));
         SendMessageW(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon));
         chooseMode(window, *state, state->mode);
-        return TRUE;
+        state->view.refresh(window);
+        SetFocus(GetDlgItem(window, state->mode == Ssh ? ID_MODE : ID_ADDRESS));
+        return FALSE;
     }
     if (!state) return FALSE;
+    INT_PTR result;
+    if (state->view.handle(window, msg, wp, lp, result)) return result;
     if (msg == WM_COMMAND) {
         const int id = LOWORD(wp);
+        if (id == ID_ADDRESS && HIWORD(wp) == EN_CHANGE) {
+            state->view.inputChanged(window);
+            return TRUE;
+        }
         if (id == ID_MODE && HIWORD(wp) == CBN_SELCHANGE) {
             if (state->mode != Ssh) {
                 wchar_t input[2049]{};
@@ -219,18 +247,20 @@ INT_PTR CALLBACK mainDialog(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
         }
         if (id == ID_CONNECT || id == IDOK) { connect(window, *state); return TRUE; }
         if (id == IDCANCEL) { EndDialog(window, 0); return TRUE; }
-    } else if (msg == WM_TIMER && wp == probeTimer && state->probe.valid() &&
-            state->probe.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-        KillTimer(window, probeTimer);
+    } else if (msg == probeComplete && state->probe.valid()) {
         setBusy(window, false);
+        SetDlgItemTextW(window, ID_CONNECT, actionText(state->mode));
         auto status = state->probe.get();
-        if (status.empty() && openWorkbench(window, state->target.url, state->profileKey, status)) {
+        const bool opened = status.empty() && openWorkbench(window, state->target.url, state->profileKey, status);
+        if (opened) {
             savePref(L"Mode", state->mode == Ssh ? L"ssh" : state->mode == Local ? L"local" : L"https");
             if (state->mode != Ssh) savePref(state->mode == Local ? L"LocalEndpoint" : L"HttpsEndpoint", state->target.url);
         } else if (state->mode == Ssh) {
             CloseSshTunnel(state->target.url);
         }
-        SetDlgItemTextW(window, ID_STATUS, status.c_str());
+        state->view.status(window, opened ? ConnectionStatus::Connected : ConnectionStatus::Failed, status);
+        if (!opened && state->mode != Ssh && GetActiveWindow() == window)
+            SetFocus(GetDlgItem(window, ID_ADDRESS));
         return TRUE;
     } else if (msg == WM_CLOSE) { EndDialog(window, 0); return TRUE; }
     return FALSE;

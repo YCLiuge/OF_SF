@@ -1,4 +1,4 @@
-import { el, h, notify } from '../api.js';
+import { el, notify } from '../api.js';
 
 const THEME_KEY = 'of_sf_admin_theme';
 const PALETTE_KEY = 'of_sf_admin_palette';
@@ -34,39 +34,6 @@ export function applyPalette(paletteId, announce = false) {
   if (announce) notify(`已切换主题氛围：${found.name}`, 2000, 'ok');
 }
 
-function buildAuthPaletteStrip() {
-  const wrap = el('auth-palette-pills');
-  if (!wrap) return;
-  wrap.replaceChildren(
-    ...PALETTES.slice(0, 5).map(p =>
-      h('button', {
-        type: 'button',
-        class: 'palette-chip',
-        dataset: { palette: p.id },
-        'aria-pressed': String(document.documentElement.dataset.palette === p.id),
-        onClick: () => applyPalette(p.id, false),
-      },
-        p.dotCls && h('span', `palette-chip-dot ${p.dotCls}`),
-        p.short
-      )
-    )
-  );
-}
-
-function detectSoftwareRenderer() {
-  try {
-    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return true;
-    const canvas = document.createElement('canvas');
-    const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
-    if (!gl) return true;
-    const ext = gl.getExtension('WEBGL_debug_renderer_info');
-    const renderer = ext ? String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL) || '') : '';
-    return /swiftshader|basic render|software|llvmpipe|microsoft basic|warp/i.test(renderer);
-  } catch {
-    return false;
-  }
-}
-
 function applyPerfMode(mode, announce = false) {
   const lite = mode === 'lite';
   document.documentElement.dataset.perf = lite ? 'lite' : 'glass';
@@ -87,13 +54,23 @@ export function installAppearance() {
     applyTheme(localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light');
     applyPalette(localStorage.getItem(PALETTE_KEY) || 'mint', false);
     const savedPerf = localStorage.getItem(PERF_KEY);
-    applyPerfMode(savedPerf ? savedPerf : (detectSoftwareRenderer() ? 'lite' : 'glass'), false);
+    applyPerfMode(savedPerf === 'glass' ? 'glass' : 'lite', false);
   } catch {
     applyTheme('light');
     applyPalette('mint', false);
     applyPerfMode('lite', false);
   }
-  buildAuthPaletteStrip();
+  const display = el('display-settings');
+  document.addEventListener('pointerdown', event => {
+    if (display.open && !display.contains(event.target)) display.open = false;
+  });
+  display.addEventListener('keydown', event => {
+    if (event.key === 'Escape') {
+      event.stopPropagation();
+      display.open = false;
+      display.querySelector('summary').focus();
+    }
+  });
 
   el('perf-toggle')?.addEventListener('click', () => {
     const next = document.documentElement.dataset.perf === 'lite' ? 'glass' : 'lite';

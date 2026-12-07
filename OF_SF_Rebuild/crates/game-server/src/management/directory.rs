@@ -5,7 +5,7 @@ use prost::Message;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     sync::LazyLock,
 };
 
@@ -15,6 +15,34 @@ type Reward = (u32, String, String, u32, u32);
 static REWARDS: LazyLock<Vec<Reward>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../../content/manager-rewards.json"))
         .expect("invalid bundled reward catalogue")
+});
+
+#[derive(Default)]
+struct RewardChannel {
+    all: Vec<usize>,
+    groups: BTreeMap<&'static str, Vec<usize>>,
+}
+
+struct RewardIndex {
+    mail: RewardChannel,
+    codes: RewardChannel,
+    names: Vec<String>,
+}
+
+static REWARD_INDEX: LazyLock<RewardIndex> = LazyLock::new(|| {
+    let mut mail = RewardChannel::default();
+    let mut codes = RewardChannel::default();
+    let mut names = Vec::with_capacity(REWARDS.len());
+    for (index, (_, name, group, mail_max, code_max)) in REWARDS.iter().enumerate() {
+        names.push(crate::accounts::case_fold(name.chars()));
+        for (channel, maximum) in [(&mut mail, mail_max), (&mut codes, code_max)] {
+            if *maximum != 0 {
+                channel.all.push(index);
+                channel.groups.entry(group.as_str()).or_default().push(index);
+            }
+        }
+    }
+    RewardIndex { mail, codes, names }
 });
 pub(super) fn lookup(id: u32) -> Option<&'static Reward> {
     REWARDS
@@ -235,7 +263,10 @@ pub(super) fn rewards(v: &Value) -> Result<Value, Fault> {
     if !matches!(channel, "codes" | "mail") {
         return Err(Fault::bad());
     }
-    let query = v["query"].as_str().unwrap_or("").trim().to_lowercase();
+    let raw = v["query"].as_str().unwrap_or("");
+    // The original operator UI uses Python str.strip().casefold() without NFKC.
+    let trimmed = raw.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c));
+    let query = crate::accounts::case_fold(trimmed.chars());
     let group = v["group"].as_str().unwrap_or("");
     let offset = v
         .get("offset")
@@ -245,30 +276,40 @@ pub(super) fn rewards(v: &Value) -> Result<Value, Fault> {
     if query.len() > 512 || group.len() > 128 {
         return Err(Fault::bad());
     }
-    let mut groups = BTreeSet::new();
-    let mut total = 0;
+    let index = &*REWARD_INDEX;
+    let selected = if channel == "mail" { &index.mail } else { &index.codes };
+    let groups: Vec<_> = selected.groups.keys().collect();
+    let rows = if group.is_empty() {
+        selected.all.as_slice()
+    } else {
+        selected.groups.get(group).map(Vec::as_slice).unwrap_or_default()
+    };
     let mut items = Vec::new();
-    let num = !query.is_empty() && query.bytes().all(|b| b.is_ascii_digit());
-    for (id, name, category, mail, codes) in REWARDS.iter() {
-        let max = if channel == "codes" { codes } else { mail };
-        if *max == 0 {
-            continue;
+    let maximum = |r: &Reward| if channel == "mail" { r.3 } else { r.4 };
+    let item = |r: &Reward| json!({"id":r.0,"name":r.1,"group":r.2,"maximum":maximum(r)});
+    let total = if query.is_empty() {
+        items.extend(rows.iter().skip(offset).take(24).map(|&i| item(&REWARDS[i])));
+        rows.len()
+    } else if query.bytes().all(|b| b.is_ascii_digit()) {
+        // Preserve the original exact decimal ID match, including leading zeros.
+        let row = query.parse::<u32>().ok().filter(|id| id.to_string() == query)
+            .and_then(lookup).filter(|r| maximum(r) != 0 && (group.is_empty() || group == r.2));
+        if let Some(r) = row.filter(|_| offset == 0) {
+            items.push(item(r));
         }
-        groups.insert(category);
-        if !group.is_empty() && group != category
-            || (if num {
-                id.to_string() != query
-            } else {
-                !name.to_lowercase().contains(&query)
-            })
-        {
-            continue;
+        usize::from(row.is_some())
+    } else {
+        let mut total = 0;
+        for &i in rows {
+            if index.names[i].contains(&query) {
+                if total >= offset && items.len() < 24 {
+                    items.push(item(&REWARDS[i]));
+                }
+                total += 1;
+            }
         }
-        if total >= offset && items.len() < 24 {
-            items.push(json!({"id":id,"name":name,"group":category,"maximum":max}))
-        }
-        total += 1;
-    }
+        total
+    };
     Ok(json!({"items":items,"groups":groups,"total":total,"page_size":24}))
 }
 fn world_level(row: &sqlx::postgres::PgRow) -> u32 {
