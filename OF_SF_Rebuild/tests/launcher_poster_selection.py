@@ -16,10 +16,16 @@ def verify(bridge, legacy, samples):
                 target.write_bytes(release.read(source))
         sys.path[:0] = [folder, str(legacy / "app"), str(root / "tools")]
         from plaza_assets import updated_bundle
+        from realm_maintenance import SelectedFeed
         from recruit_poster_table import _parts, _text_asset
         from retail_recipe import unpack
 
         policy = json.loads((Path(folder) / "recruit-posters.json").read_bytes())
+        for enabled in (False, True):
+            feed = SelectedFeed(None)
+            feed._resource_settings = lambda **_: dict(release="auto", plaza={}, poster_recruitment=enabled)
+            release_id, settings = feed.resource_settings()
+            assert release_id == "auto" and settings.get("poster_recruitment", False) == enabled
 
         def table(node):
             _, offset, length = _text_asset(node, b"Gacha")

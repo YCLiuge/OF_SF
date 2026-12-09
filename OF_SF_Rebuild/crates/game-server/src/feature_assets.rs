@@ -67,6 +67,8 @@ pub(crate) fn summary() -> Value {
     publication().versions.read().unwrap()[0].summary.clone()
 }
 pub(crate) fn plan(plan: &mut Value) -> Result<Vec<u8>, serde_json::Error> {
+    // Older bridges validate the nested calendar as a closed schema.
+    plan["poster_recruitment"] = Value::Bool(true);
     let repo = publication().versions.read().unwrap()[0].clone();
     if !repo.objects.is_empty() {
         plan["feature_assets"] =

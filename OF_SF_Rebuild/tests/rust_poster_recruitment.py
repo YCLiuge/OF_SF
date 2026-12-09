@@ -36,7 +36,8 @@ def exercise(binary, legacy):
                     response = connection.getresponse()
                     assert response.status == 200
                     plan = json.loads(response.read())
-                    assert plan.get("plaza", {}).get("poster_recruitment", False) == bool(headers)
+                    assert plan.get("poster_recruitment", False) == bool(headers)
+                    assert "poster_recruitment" not in plan.get("plaza", {})
             for item in (10690, 12040):
                 user = {"username": f"poster-{item}", "password": secrets.token_urlsafe(22)}
                 status, account = request(http, "POST", "/local/v1/accounts/register", user)

@@ -32,6 +32,16 @@ def adapt(name, data):
             ("        with self.plaza_lock:\n            if config == self.plaza_config:",
              "        if poster_recruitment:\n            config[\"poster_recruitment\"] = True\n"
              "        with self.plaza_lock:\n            if config == self.plaza_config:"),
+            ('                if build == BUILD and hasattr(self.maintenance, "resource_release") and isinstance(assets, Assets):',
+             '                if hasattr(self.maintenance, "resource_release") and isinstance(assets, Assets):'),
+            ('                    if release != "auto":\n                        assets = self.resource_view(release)',
+             '                    if build == BUILD and release != "auto":\n                        assets = self.resource_view(release)'),
+        ],
+        "realm_maintenance.py": [
+            ('        return settings["release"], plaza',
+             '        if settings.get("poster_recruitment") is True:\n'
+             '            plaza["poster_recruitment"] = True\n'
+             '        return settings["release"], plaza'),
         ],
         "plaza_assets.py": [
             ("    restore_characters(node)", "    from realm_feature_assets import enabled\n"
