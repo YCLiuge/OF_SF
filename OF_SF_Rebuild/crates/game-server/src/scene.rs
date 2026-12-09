@@ -142,18 +142,21 @@ fn offer(peer: &Peer, msg: u32, body: &Bytes) {
     // must not end the sessions of the players who were meant to receive it.
     let _ = peer.send(msg, 0, body.clone());
 }
+fn presence_data(uid: u32, kind: i32, actor: Option<pb::ScenePlayer>) -> pb::ServerSceneSyncData {
+    pb::ServerSceneSyncData {
+        player_id: uid,
+        server_data: vec![pb::SceneServerData {
+            action_type: kind,
+            player: actor,
+            tod_time: if kind == 20 { tod() } else { 0 },
+            ..Default::default()
+        }],
+    }
+}
 fn presence(uid: u32, kind: i32, actor: Option<pb::ScenePlayer>) -> Bytes {
     wire(pb::ServerSceneSyncDataNotice {
         status: 1,
-        data: vec![pb::ServerSceneSyncData {
-            player_id: uid,
-            server_data: vec![pb::SceneServerData {
-                action_type: kind,
-                player: actor,
-                tod_time: if kind == 20 { tod() } else { 0 },
-                ..Default::default()
-            }],
-        }],
+        data: vec![presence_data(uid, kind, actor)],
     })
 }
 
@@ -186,7 +189,7 @@ fn spawn(scene: u32) -> Option<(pb::Vector3, pb::Vector3)> {
         },
     ))
 }
-fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> Bytes {
+fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> pb::SceneDataNotice {
     // The native client expects its own character at the head of its scene snapshot.
     let own = room.members.get(&peer.player.uid).into_iter();
     let others = room
@@ -266,7 +269,7 @@ fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> Bytes {
         cursor.instance.is_some(),
         (time % 86400) as u32,
     );
-    wire(pb::SceneDataNotice {
+    pb::SceneDataNotice {
         status: 1,
         data: Some(pb::SceneData {
             scene_id: key.0,
@@ -308,10 +311,35 @@ fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> Bytes {
                 .collect(),
             ..base
         }),
-    })
+    }
 }
 fn send_snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> io::Result<()> {
-    peer.send(1016, 0, snapshot(room, key, peer, cursor))?;
+    let snapshot = snapshot(room, key, peer, cursor);
+    peer.send(1016, 0, snapshot.encode_to_vec().into())?;
+    // Deliver the same ENTER events as a live join, using the recipient's projected players.
+    let mut occupants = snapshot
+        .data
+        .into_iter()
+        .flat_map(|scene| scene.players)
+        .filter(|actor| actor.player_id != peer.player.uid)
+        .map(|actor| {
+            presence_data(
+                actor.player_id,
+                pb::SceneActionType::Enter as i32,
+                Some(actor),
+            )
+        });
+    loop {
+        let data: Vec<_> = occupants.by_ref().take(128).collect();
+        if data.is_empty() {
+            break;
+        }
+        peer.send(
+            1208,
+            0,
+            wire(pb::ServerSceneSyncDataNotice { status: 1, data }),
+        )?;
+    }
     if let Some(view) = &room.remote {
         view.enter(peer);
     }

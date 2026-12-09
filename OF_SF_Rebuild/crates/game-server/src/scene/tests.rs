@@ -62,6 +62,7 @@ fn snapshot_movement_transfer_and_old_disconnect() {
     scene.join(&b).unwrap();
     scene.join(&c).unwrap();
     let join = drain(&mut b_out);
+    assert_eq!(join[0].msg_id, 1016);
     let snapshot = pb::SceneDataNotice::decode(join[0].body.clone())
         .unwrap()
         .data
@@ -74,8 +75,28 @@ fn snapshot_movement_transfer_and_old_disconnect() {
         ),
         (1, b.player.uid, 2)
     );
-    drain(&mut a_out);
-    drain(&mut c_out);
+    assert_eq!(join[1].msg_id, 1208);
+    let already_present = pb::ServerSceneSyncDataNotice::decode(join[1].body.clone()).unwrap();
+    assert_eq!(already_present.data.len(), 1);
+    let arrived = &already_present.data[0];
+    assert_eq!(arrived.player_id, a.player.uid);
+    assert_eq!(
+        arrived.server_data[0].action_type,
+        pb::SceneActionType::Enter as i32
+    );
+    assert_eq!(
+        arrived.server_data[0].player.as_ref(),
+        Some(&snapshot.players[1])
+    );
+    let joined_later: Vec<_> = drain(&mut a_out)
+        .into_iter()
+        .filter(|packet| packet.msg_id == 1208)
+        .collect();
+    assert_eq!(joined_later.len(), 1);
+    let joined_later = pb::ServerSceneSyncDataNotice::decode(joined_later[0].body.clone()).unwrap();
+    assert_eq!(joined_later.data.len(), 1);
+    assert_eq!(joined_later.data[0].player_id, b.player.uid);
+    assert!(drain(&mut c_out).iter().all(|packet| packet.msg_id != 1208));
     let character = pb::CharacterRecorderData {
         char_id: 101001,
         pos: Some(pb::Vector3 {
@@ -124,7 +145,13 @@ fn snapshot_movement_transfer_and_old_disconnect() {
         )
         .unwrap();
     let moves = drain(&mut a_out);
-    assert_eq!((moves[0].msg_id, moves[1].msg_id), (1202, 1016));
+    assert_eq!(
+        (moves[0].msg_id, moves[1].msg_id, moves[2].msg_id),
+        (1202, 1016, 1208)
+    );
+    let moved_room = pb::ServerSceneSyncDataNotice::decode(moves[2].body.clone()).unwrap();
+    assert_eq!(moved_room.data.len(), 1);
+    assert_eq!(moved_room.data[0].player_id, c.player.uid);
     assert_eq!(scene.location(&a), Some((9999, 2)));
     for (subscriber, kind) in [(&mut b_out, 2), (&mut c_out, 1)] {
         let packet = subscriber.try_recv().unwrap();
