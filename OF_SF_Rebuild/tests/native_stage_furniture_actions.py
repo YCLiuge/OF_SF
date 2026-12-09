@@ -11,7 +11,8 @@ def exercise(character, query, stock, free_count, pb, msg):
     fid, second = 810007, 810008
     sequences = count(30000)
     kinds = ("PackNotice", "FurnitureItemChangeNotice", "SceneDataNotice",
-             "SceneGardenFurnitureUpdateNotice", "SceneGardenFurnitureRemoveNotice")
+             "SceneGardenFurnitureUpdateNotice", "SceneGardenFurnitureRemoveNotice",
+             "GardenFurnitureBatchUpdateNotice")
     notices = {getattr(msg, name): name for name in kinds}
 
     def request(peer, name, packet=None, **fields):
@@ -27,6 +28,8 @@ def exercise(character, query, stock, free_count, pb, msg):
                 reply = getattr(pb, name + "Rsp").FromString(raw)
             elif header.msg_id in notices:
                 kind = notices[header.msg_id]
+                if kind == "GardenFurnitureBatchUpdateNotice" and name == "ChangeSceneChannel":
+                    assert reply is None, "old layout clear must precede the transfer response"
                 events[kind].append(getattr(pb, kind).FromString(raw))
             elif header.msg_id == msg.PlayerPingRsp and header.packet_id == fence:
                 assert reply is not None, name
@@ -53,16 +56,43 @@ def exercise(character, query, stock, free_count, pb, msg):
         return [d.main_item.base_item.num for n in events["PackNotice"] for d in n.items
                 if d.main_item.item_id == item]
 
+    def cleared(events):
+        layouts = events["GardenFurnitureBatchUpdateNotice"]
+        assert all(n.status == 1 and not n.new_furniture_list for n in layouts)
+        return {n.player_id for n in layouts}
+
     with ExitStack() as clients:
         players = [character(i, True) for i in (3, 4, 5)]
         (a, ua, _, _), (b, ub, _, _), (c, uc, _, _) = players
         for sock, uid, _, _ in players:
             clients.enter_context(sock)
             stock(query, uid, item, 3)
+        # The retail client can retain furniture IDs while reusing scene 9999.
+        # Channel 2 may legitimately reuse a channel-1 object's numeric ID.
+        switch(a, plaza, 1)
+        switch(b, plaza, 1)
+        switch(c, plaza, 2)
+        shared_id = 810018
+        placement(b, shared_id, 10)
+        placement(c, shared_id, 20)
+        layout, events = switch(a, plaza, 2)
+        assert cleared(events) == {ub} and not released(events)
+        assert dict(layout.furniture_player_map) == {shared_id: uc}
+        assert layout.garden_furniture_info_map[shared_id].pos.x == 20
+        layout, events = switch(a, plaza, 1)
+        assert cleared(events) == {uc} and not released(events)
+        assert dict(layout.furniture_player_map) == {shared_id: ub}
+        assert layout.garden_furniture_info_map[shared_id].pos.x == 10
+        layout, events = switch(b, plaza, 1)
+        assert dict(layout.furniture_player_map) == {shared_id: ub} and not cleared(events)
+        layout, events = switch(c, plaza, 2)
+        assert dict(layout.furniture_player_map) == {shared_id: uc} and not cleared(events)
+        assert free_count(query, ub, item) == free_count(query, uc, item) == 2
         switch(c, plaza, channel - 1)
         placement(c, fid, 25)
         _, events = switch(c, plaza, channel)
         assert released(events) == [1] and totals(events) == [3], ("plaza picker refund", released(events), totals(events))
+        assert cleared(events) == {uc}
         switch(a, stage, channel)
         switch(b, stage, channel)
         switch(c, plaza, channel)
@@ -72,7 +102,7 @@ def exercise(character, query, stock, free_count, pb, msg):
         layout, events = switch(b, stage, channel)
         assert dict(layout.furniture_player_map) == {fid: ua, second: ub}
         assert layout.garden_furniture_info_map[fid].pos.x == 10
-        assert not released(events) and free_count(query, ua, item) == 2
+        assert not released(events) and not cleared(events) and free_count(query, ua, item) == 2
         layout, events = switch(c, plaza, channel)
         assert dict(layout.furniture_player_map) == {fid: uc} and layout.garden_furniture_info_map[fid].pos.x == 30
         assert not events["SceneGardenFurnitureUpdateNotice"]
@@ -80,12 +110,13 @@ def exercise(character, query, stock, free_count, pb, msg):
         assert refused.status != 1
         layout, events = switch(a, stage, channel + 1)
         assert not layout.garden_furniture_info_map and released(events) == [1] and totals(events) == [3]
+        assert cleared(events) == {ua, ub}
         assert not released(switch(a, stage, channel + 1)[1])
         assert free_count(query, ua, item) == 3 and free_count(query, ub, item) == 2
         layout, events = switch(b, stage, channel)
         assert dict(layout.furniture_player_map) == {second: ub}
         assert [n.furniture_id for n in events["SceneGardenFurnitureRemoveNotice"]] == [fid]
-        assert not released(events)
+        assert not released(events) and not cleared(events)
         layout, events = switch(c, plaza, channel)
         assert dict(layout.furniture_player_map) == {fid: uc} and not events["SceneGardenFurnitureRemoveNotice"]
         hand, events = request(a, "HandingFurniture", item_id=item)

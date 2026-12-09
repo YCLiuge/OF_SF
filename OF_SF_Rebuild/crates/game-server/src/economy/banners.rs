@@ -1,4 +1,5 @@
 use super::{invalid, Tx};
+use serde::Deserialize;
 use serde_json::Value;
 use sqlx::PgPool;
 use std::{
@@ -163,6 +164,38 @@ fn number(v: &Value) -> Result<u32, sqlx::Error> {
         .and_then(|v| u32::try_from(v).ok())
         .ok_or_else(|| invalid("invalid banner integer"))
 }
+#[derive(Deserialize)]
+struct PosterSelection {
+    banner: u32,
+    group: u32,
+    draws: i64,
+}
+
+#[derive(Deserialize)]
+struct PosterRecruitment {
+    groups: Groups,
+    selection: PosterSelection,
+}
+
+impl PosterRecruitment {
+    fn load() -> Result<Self, sqlx::Error> {
+        serde_json::from_str(include_str!("../../content/recruit-posters.json"))
+            .map_err(|_| invalid("invalid poster recruitment settings"))
+    }
+
+    fn extend(&self, groups: &mut Groups) {
+        for (id, posters) in &self.groups {
+            if let Some(members) = groups.get_mut(id) {
+                for &poster in posters {
+                    if !members.contains(&poster) {
+                        members.push(poster);
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn parse(raw: &Value, policy: Option<&str>, permanent: bool) -> Result<Editions, sqlx::Error> {
     let mut rules = Map::new();
     let custom = policy
@@ -214,10 +247,13 @@ fn parse(raw: &Value, policy: Option<&str>, permanent: bool) -> Result<Editions,
             }
         }
     }
-    let groups: Groups = serde_json::from_value(raw["groups"].clone())
+    let mut groups: Groups = serde_json::from_value(raw["groups"].clone())
         .map_err(|_| invalid("invalid national reward groups"))?;
-    let steam_groups: Groups = serde_json::from_value(raw["steam_groups"].clone())
+    let mut steam_groups: Groups = serde_json::from_value(raw["steam_groups"].clone())
         .map_err(|_| invalid("invalid steam reward groups"))?;
+    let posters = PosterRecruitment::load()?;
+    posters.extend(&mut groups);
+    posters.extend(&mut steam_groups);
     let build = |key: &str, groups: &Groups| -> Result<Map<u32, Banner>, sqlx::Error> {
         let mut out = Map::new();
         for r in prog(&raw[key])? {
@@ -265,6 +301,11 @@ fn parse(raw: &Value, policy: Option<&str>, permanent: bool) -> Result<Editions,
                     i64::from(number(&x[2])?),
                 ))
             };
+            let (pick, threshold) = if key == "national" && id == posters.selection.banner {
+                (posters.selection.group, posters.selection.draws)
+            } else {
+                (number(&r["pick"])?, i64::from(number(&r["threshold"])?))
+            };
             out.insert(
                 id,
                 Banner {
@@ -280,8 +321,8 @@ fn parse(raw: &Value, policy: Option<&str>, permanent: bool) -> Result<Editions,
                     cap: i64::from(number(&r["cap"])?),
                     weights,
                     guarantee,
-                    pick: number(&r["pick"])?,
-                    threshold: i64::from(number(&r["threshold"])?),
+                    pick,
+                    threshold,
                     cards,
                 },
             );
@@ -374,4 +415,30 @@ pub(super) async fn load(db: &PgPool) -> Result<(), sqlx::Error> {
     let (value, mode) = settings.unwrap_or_default();
     prepare_recruit_policy(value.as_deref(), mode)?();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn poster_rewards_keep_weights_ledgers_and_character_selection() {
+        let raw = content().unwrap();
+        let catalog = parse(&raw, None, false).unwrap();
+        for edition in [Edition::Old, Edition::Morning, Edition::National, Edition::SteamBase, Edition::SteamNew] {
+            let permanent = catalog.find(edition, 2000).unwrap();
+            assert_eq!(permanent.ledger, 2000);
+            assert_eq!(permanent.pick, 500);
+            assert_eq!(permanent.threshold, 300);
+            assert_eq!(permanent.weights, [(100, 9220), (200, 80), (300, 600), (400, 100)]);
+            let group = catalog.groups(edition);
+            assert_eq!(group[&100].iter().filter(|&&id| id == 10290).count(), 1);
+            assert!(group[&200].contains(&10690) && group[&200].contains(&12040));
+            assert!(!group[&500].contains(&10690) && !group[&500].contains(&12040));
+        }
+        let image_pool = catalog.find(Edition::National, 2002).unwrap();
+        assert_eq!((image_pool.ledger, image_pool.pick, image_pool.threshold), (2002, 210, 300));
+        assert!(catalog.groups[&210].contains(&10690) && catalog.groups[&210].contains(&12040));
+        assert!(catalog.find(Edition::SteamNew, 2002).is_none());
+    }
 }

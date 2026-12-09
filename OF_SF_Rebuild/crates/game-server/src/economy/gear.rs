@@ -46,6 +46,15 @@ pub(crate) async fn team_inventory(tx:&mut Tx<'_>,uid:i64,main:&pb::PlayerMainDa
 }
 pub(crate) async fn roster(tx: &mut Tx<'_>, uid: i64, fresh: bool) -> Result<Roster, sqlx::Error> {
     static FRESH: OnceLock<Roster> = OnceLock::new();
+    let (snapshot, rows): (Option<Vec<u8>>, Vec<Vec<u8>>) = sqlx::query_as(
+        "SELECT CASE WHEN $2 THEN NULL ELSE main_snapshot END,
+                ARRAY(SELECT payload FROM of_native_econ_characters WHERE uid=$1)
+         FROM of_native_players WHERE uid=$1",
+    )
+    .bind(uid)
+    .bind(fresh)
+    .fetch_one(&mut **tx)
+    .await?;
     let mut out = if fresh {
         FRESH
             .get_or_init(|| {
@@ -59,14 +68,16 @@ pub(crate) async fn roster(tx: &mut Tx<'_>, uid: i64, fresh: bool) -> Result<Ros
                 .collect()
             })
             .clone()
+    } else if let Some(raw) = snapshot {
+        // Older imports may still keep characters only in the main profile.
+        decode::<pb::PlayerMainDataRsp>(&raw)?
+            .characters
+            .into_iter()
+            .map(|c| (c.character_id, c))
+            .collect()
     } else {
         Roster::new()
     };
-    let rows: Vec<Vec<u8>> =
-        sqlx::query_scalar("SELECT payload FROM of_native_econ_characters WHERE uid=$1")
-            .bind(uid)
-            .fetch_all(&mut **tx)
-            .await?;
     for raw in rows {
         let c = decode::<pb::Character>(&raw)?;
         out.insert(c.character_id, c);

@@ -1,4 +1,5 @@
 use super::*;
+use super::progress::{Evaluation, notice};
 fn status(n: i32) -> Vec<u8> {
     pb::AbyssTeamUpdateRsp { status: n }.encode_to_vec()
 }
@@ -129,22 +130,14 @@ impl Catalog {
                 if season.start != 0 {
                     rsp.in_progress_season_id = sid
                 } else {
-                    let achieves: Vec<_> = stable(tx, uid, season, sid)
+                    let mut achieves: Vec<_> = stable(tx, uid, season, sid)
                         .await?
                         .into_iter()
                         .filter(|r| r.count > 0)
                         .collect();
-                    if !achieves.is_empty() {
-                        frames.push((
-                            1720,
-                            0,
-                            pb::AchieveNotice {
-                                status: 1,
-                                achieves,
-                            }
-                            .encode_to_vec(),
-                        ));
-                    }
+                    let evaluation = Evaluation::load(tx, uid, sid, season).await?;
+                    achieves.extend(evaluation.stable_star_goals(season));
+                    notice(frames, achieves);
                 }
                 info.season_info.insert(sid, record);
             }
@@ -160,12 +153,6 @@ impl Catalog {
             let Some(g) = season.goals.get(&r.condition_id) else {
                 return Ok(status(12));
             };
-            let eligible: Vec<i64> = season
-                .stages
-                .iter()
-                .filter(|(_, v)| !v.challenge)
-                .map(|(&id, _)| i64::from(id))
-                .collect();
             let count = match (g.kind, g.params.as_slice()) {
                 (6, [did]) if season.start != 0 => data(tx, uid, *did).await?.finish_times,
                 (6, [_]) => stable(tx, uid, season, sid)
@@ -173,28 +160,7 @@ impl Catalog {
                     .iter()
                     .find(|x| x.achieve_id == r.condition_id)
                     .map_or(0, |x| x.count as u32),
-                (58 | 59 | 60, _) => {
-                    let rows:Vec<(i64,i32,i32,i64)>=sqlx::query_as("SELECT did,mode,stars,elapsed FROM of_native_abyss_scores WHERE uid=$1 AND season=$2 AND did=ANY($3) AND elapsed BETWEEN 1 AND 4294967295 AND mode BETWEEN 0 AND 2").bind(uid).bind(i64::from(sid)).bind(&eligible).fetch_all(&mut **tx).await?;
-                    let mut best: BTreeMap<i64, u32> = BTreeMap::new();
-                    let mut times: BTreeMap<i32, (usize, i64)> = BTreeMap::new();
-                    for (d, m, stars, t) in rows {
-                        let n = best.entry(d).or_default();
-                        *n = (*n).max(stars as u32);
-                        let item = times.entry(m).or_default();
-                        item.0 += 1;
-                        item.1 += t;
-                    }
-                    if g.kind == 58 {
-                        best.values().sum()
-                    } else if g.kind == 59 {
-                        best.len() as u32
-                    } else {
-                        u32::from(times.values().any(|&(n, t)| {
-                            n == eligible.len()
-                                && g.params.first().is_some_and(|v| t < i64::from(*v))
-                        }))
-                    }
-                }
+                (58 | 59 | 60, _) => Evaluation::load(tx, uid, sid, season).await?.count(g),
                 _ => return Ok(status(12)),
             };
             if count < g.target {

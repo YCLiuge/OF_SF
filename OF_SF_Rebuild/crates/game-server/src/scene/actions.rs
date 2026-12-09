@@ -100,35 +100,6 @@ fn reply(p: &Peer, q: &Packet, body: impl Message) -> Result<()> {
 fn status(code: i32) -> pb::SendActionRsp {
     pb::SendActionRsp { status: code }
 }
-fn actor_notice(room: &Room, p: &Peer) {
-    if let Some(m) = room.members.get(&p.player.uid) {
-        let team = p.room_team();
-        let kind = pb::SceneActionType::UpdateMusicalItem as i32;
-        let make_notice = |view| shared_notice(1208, presence(p.player.uid, kind, Some(view)));
-        let Some(notice) = make_notice(m.view.clone()) else {
-            return;
-        };
-        let mut legacy = None;
-        let recipients = room.members.values().filter(|m| m.peer.room_team() == team);
-        if recipients.clone().any(|dest| !dest.restored) {
-            let mut view = m.view.clone();
-            if crate::profile::roster::scene_player(&mut view) {
-                let Some(projected) = make_notice(view) else {
-                    return;
-                };
-                legacy = Some(projected);
-            }
-        }
-        for dest in recipients {
-            let view = if dest.restored {
-                &notice
-            } else {
-                legacy.as_ref().unwrap_or(&notice)
-            };
-            view.offer(&dest.peer);
-        }
-    }
-}
 struct Here {
     key: Key,
     room: RoomRef,
@@ -153,21 +124,25 @@ pub(crate) async fn handle(db: &PgPool, s: &Scene, p: &Peer, q: &Packet) -> Resu
     let uid = p.player.uid;
     match q.msg_id {
         1911 => {
-            let id = pb::PopEmojiReq::decode(q.body.clone())?.emoji_id;
-            let ok = rules().emojis.contains(&id);
-            if ok {
-                emit(
-                    &h.room.lock().unwrap(),
-                    p.room_team(),
-                    1910,
-                    pb::PopEmojiNotice {
-                        status: 1,
-                        emoji_id: id,
-                        from_player_id: uid,
-                    },
-                );
+            let digest = gestures::digest(q);
+            if p.gesture_receipts.replay(p, q, digest)? {
+                return Ok(());
             }
-            reply(p, q, status(if ok { 1 } else { 12 }))
+            let id = pb::PopEmojiReq::decode(q.body.clone())?.emoji_id;
+            if !rules().emojis.contains(&id) {
+                return reply(p, q, status(12));
+            }
+            emit(
+                &h.room.lock().unwrap(),
+                p.room_team(),
+                1910,
+                pb::PopEmojiNotice {
+                    status: 1,
+                    emoji_id: id,
+                    from_player_id: uid,
+                },
+            );
+            p.gesture_receipts.ack(p, q, digest)
         }
         1919 => pairs::playback(p, q, &h),
         2671 => {
@@ -220,7 +195,7 @@ pub(crate) async fn handle(db: &PgPool, s: &Scene, p: &Peer, q: &Packet) -> Resu
                 a.musical_item_source = v.source;
                 a.musical_item_instance_id = instance;
                 a.playing_music_note = None;
-                actor_notice(&r, p)
+                publish_actor(&r, p, pb::SceneActionType::UpdateMusicalItem as i32, false)?;
             }
             reply(
                 p,
@@ -234,6 +209,10 @@ pub(crate) async fn handle(db: &PgPool, s: &Scene, p: &Peer, q: &Packet) -> Resu
             )
         }
         2673 => {
+            let digest = gestures::digest(q);
+            if p.gesture_receipts.replay(p, q, digest)? {
+                return Ok(());
+            }
             let v = pb::PlayMusicNoteReq::decode(q.body.clone())?;
             let note = v.music_note_id;
             if note != 0 && !rules().notes.contains(&note) {
@@ -265,18 +244,17 @@ pub(crate) async fn handle(db: &PgPool, s: &Scene, p: &Peer, q: &Packet) -> Resu
             let playing = &mut r.members.get_mut(&uid).unwrap().view.playing_music_note;
             if *playing != next {
                 *playing = next;
-                actor_notice(&r, p);
+                publish_actor(&r, p, pb::SceneActionType::UpdateMusicalItem as i32, false)?;
             }
-            reply(
-                p,
-                q,
-                pb::PlayMusicNoteRsp {
-                    status: 1,
-                    player_id: uid,
-                    music_note_id: note,
-                    start_time: when,
-                },
-            )
+            let body = wire(pb::PlayMusicNoteRsp {
+                status: 1,
+                player_id: uid,
+                music_note_id: note,
+                start_time: when,
+            });
+            p.gesture_receipts.save(q, digest, body.clone());
+            p.send(2674, q.packet_id, body)?;
+            Ok(())
         }
         1913 | 1923 => camp::handle(db, p, q, &h).await,
         1967 | 2209 => study::handle(db, p, q, &h).await,

@@ -3,6 +3,7 @@ use super::*;
 use serde_json::Value;
 use std::collections::BTreeMap;
 pub(super) mod boards;
+mod progress;
 pub(crate) mod titles;
 type Clock = (i32, i64, Option<i64>, Option<i64>);
 struct Map {
@@ -171,6 +172,7 @@ impl Catalog {
         tx: &mut Tx<'_>,
         uid: i64,
         d: &pb::DungeonData,
+        frames: &mut Frames,
     ) -> Result<()> {
         let did = d.dungeon_id;
         let Some((mode, _, _, Some(elapsed))) = clock(tx, uid, did, d.enter_times).await? else {
@@ -180,7 +182,7 @@ impl Catalog {
         if !counted {
             return Ok(());
         }
-        let Some((_, _)) = self.abyss.map(did) else {
+        let Some((season, _)) = self.abyss.map(did) else {
             return Ok(());
         };
         let sid = self.abyss.lookup[&did];
@@ -191,9 +193,13 @@ impl Catalog {
             char3: d.char3,
         });
         let second = pairs.get(&1).map(Message::encode_to_vec);
-        sqlx::query("INSERT INTO of_native_abyss_scores AS s(uid,season,mode,did,elapsed,stars,first_team,second_team) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(uid,season,mode,did) DO UPDATE SET elapsed=excluded.elapsed,stars=excluded.stars,first_team=excluded.first_team,second_team=excluded.second_team WHERE s.elapsed NOT BETWEEN 1 AND 4294967295 OR excluded.elapsed<s.elapsed")
-      .bind(uid).bind(i64::from(sid)).bind(mode).bind(i64::from(did)).bind(elapsed).bind(stars(self.stages[&did].timers,elapsed) as i32).bind(first.encode_to_vec()).bind(second).execute(&mut **tx).await?;
+        let changed = sqlx::query("INSERT INTO of_native_abyss_scores AS s(uid,season,mode,did,elapsed,stars,first_team,second_team) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(uid,season,mode,did) DO UPDATE SET elapsed=excluded.elapsed,stars=excluded.stars,first_team=excluded.first_team,second_team=excluded.second_team WHERE s.elapsed NOT BETWEEN 1 AND 4294967295 OR excluded.elapsed<s.elapsed")
+      .bind(uid).bind(i64::from(sid)).bind(mode).bind(i64::from(did)).bind(elapsed).bind(stars(self.stages[&did].timers,elapsed) as i32).bind(first.encode_to_vec()).bind(second).execute(&mut **tx).await?.rows_affected();
         sqlx::query("INSERT INTO of_native_dungeon_best AS s VALUES($1,$2,$3) ON CONFLICT(uid,did) DO UPDATE SET elapsed=least(s.elapsed,excluded.elapsed)").bind(uid).bind(i64::from(did)).bind(elapsed).execute(&mut **tx).await?;
+        if changed != 0 && season.start == 0 {
+            let evaluation = progress::Evaluation::load(tx, uid, sid, season).await?;
+            progress::notice(frames, evaluation.stable_star_goals(season));
+        }
         Ok(())
     }
     pub(super) async fn abyss_command(
@@ -306,6 +312,15 @@ impl Catalog {
                     let gear = crate::economy::gear::team_inventory(&mut tx, uid, &main).await?;
                     let mut team = Scene::appearance(&main, &gear).team.unwrap_or_default();
                     life::enter(&mut tx, uid, did, d.enter_times, &mut team).await?;
+                    // Both halves use the scene's authored Born poses. A repeated switch
+                    // should return the current lead position after the player has moved.
+                    self.stages[&did].place_team(&mut team);
+                    if half < 0 {
+                        if let (Some(lead), Some(current)) = (team.char1.as_mut(), s.dungeon_lead(p)) {
+                            lead.pos = current.pos;
+                            lead.rot = current.rot;
+                        }
+                    }
                     switch = Some((did, team.clone()));
                     pb::AbyssTeamSwitchRsp {
                         status: 1,
@@ -368,7 +383,7 @@ impl Catalog {
                                 sqlx::query("UPDATE of_native_dungeon_clock SET elapsed=$3 WHERE uid=$1 AND did=$2").bind(uid).bind(i64::from(did)).bind(elapsed).execute(&mut *tx).await?;
                             }
                             rsp.star = stars(stage.timers, elapsed);
-                            self.scored(&mut tx, uid, &d).await?;
+                            self.scored(&mut tx, uid, &d, &mut frames).await?;
                         }
                         rsp.consume_time = elapsed as u64;
                     } else {

@@ -187,15 +187,20 @@ pub(super) async fn handle(db: &PgPool, p: &Peer, q: &Packet, h: &Here) -> Resul
             from_player_name: name.clone(),
             end_time: t,
         });
-        for (&id, peer) in &r.members {
-            if id != uid
-                && peer.peer.room_team() == 0
-                && position
-                    .zip(lead(peer))
-                    .is_some_and(|(a, b)| distance(a, b) <= cfg.teaching_distance)
-            {
-                offer(&peer.peer, 1972, &body);
+        if let Some(notice) = shared_notice(1972, body) {
+            let mut recipients = 0;
+            for (&id, peer) in &r.members {
+                if id != uid
+                    && peer.peer.room_team() == 0
+                    && position
+                        .zip(lead(peer))
+                        .is_some_and(|(a, b)| distance(a, b) <= cfg.teaching_distance)
+                {
+                    notice.offer(&peer.peer);
+                    recipients += 1;
+                }
             }
+            crate::telemetry::room_fanout(uid, 1972, recipients);
         }
     }
     let mut action = pb::SendActionNotice {

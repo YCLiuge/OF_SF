@@ -57,7 +57,7 @@ impl Scene {
             .clone()
     }
     pub fn start_instance(&self, p: &Peer, did: u32, team: pb::SceneTeam) -> io::Result<()> {
-        *p.active_flag.lock().unwrap()=None;
+        *p.active_flag.lock().unwrap() = None;
         let entry = self.entry(p)?;
         let mut c = entry.cursor.lock().unwrap();
         let (key, old) = c.location.clone().ok_or_else(gone)?;
@@ -67,7 +67,7 @@ impl Scene {
             m.view.team = Some(team);
             return Ok(());
         }
-        let home = self.detach(key, &old, p).ok_or_else(gone)?;
+        let home = self.detach(key, &old, p, false).ok_or_else(gone)?;
         let mut view = home.clone();
         view.team = Some(team);
         let mut room = Room::default();
@@ -79,6 +79,7 @@ impl Scene {
                 view,
                 seat: None,
                 mount: None,
+                last_record: None,
             },
         );
         c.instance = Some(Visit { did, home });
@@ -92,7 +93,7 @@ impl Scene {
         if let Some(v) = c.instance.take() {
             self.attach(p, &mut c, key, v.home, None)?
         } else if let Some((_, room)) = &c.location {
-            send_snapshot(&room.lock().unwrap(),key,p,&c)?;
+            send_snapshot(&room.lock().unwrap(), key, p, &c)?;
         }
         Ok(())
     }

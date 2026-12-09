@@ -144,6 +144,11 @@ impl Catalog {
     pub(super) fn weapon_kind(&self, id: u32) -> Option<u32> {
         self.weapon.rows.get(&id).map(|r| n(&r["new_weapon_type"]))
     }
+    pub(super) fn instance_matches(&self, kind: i32, item: u32, template: u32) -> bool {
+        item == template
+            || (kind == 2
+                && self.weapon.rows.get(&template).is_some_and(|row| n(&row["item_i_d"]) == item))
+    }
     pub(super) fn compatible(&self,actor:u32,kind:i32,id:u32,slot:i32)->bool{
         let Some(system)=self.actor_systems.get(&actor) else{return false};
         if kind==5{return self.posters.contains(&id)}

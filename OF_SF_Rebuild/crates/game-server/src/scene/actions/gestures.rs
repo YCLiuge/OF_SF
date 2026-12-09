@@ -24,9 +24,7 @@ impl Memory {
     pub(super) fn replay(&self, p: &Peer, q: &Packet, digest: [u8; 32]) -> Result<bool> {
         if let Some(raw) = self.prior(q, digest) {
             p.send(q.msg_id + 1, q.packet_id, raw)?;
-            if matches!(q.msg_id, 1919 | 1967 | 1977) {
-                crate::telemetry::action_repeat(p.player.uid, q.msg_id);
-            }
+            crate::telemetry::action_repeat(p.player.uid, q.msg_id);
             Ok(true)
         } else {
             Ok(false)
@@ -38,7 +36,7 @@ impl Memory {
         p.send(q.msg_id + 1, q.packet_id, bytes)?;
         Ok(())
     }
-    fn save(&self, q: &Packet, digest: [u8; 32], body: Bytes) {
+    pub(super) fn save(&self, q: &Packet, digest: [u8; 32], body: Bytes) {
         if q.packet_id != 0 {
             let mut v = self.0.lock().unwrap();
             if v.len() == 64 {

@@ -131,6 +131,22 @@ fn snapshot_movement_transfer_and_old_disconnect() {
         pb::Vector3::decode(scene.pose(&a).unwrap().2).unwrap().x,
         321
     );
+    for _ in 0..600 {
+        assert!(scene.handle(&a, &packet).unwrap());
+    }
+    assert!(drain(&mut a_out).is_empty() && drain(&mut b_out).is_empty());
+    for packet_id in [0, 0, 18] {
+        let next = Packet { packet_id, body: packet.body.clone(), msg_id: 1203 };
+        assert!(scene.handle(&a, &next).unwrap());
+    }
+    for reader in [&mut a_out, &mut b_out] {
+        let notices = drain(reader);
+        assert_eq!(notices.len(), 3);
+        for notice in notices {
+            let record = messages::MovementNotice::decode(notice.body).unwrap().data.unwrap();
+            assert_eq!(record.data.as_ref(), raw.as_slice());
+        }
+    }
     scene
         .handle(
             &a,
@@ -163,6 +179,46 @@ fn snapshot_movement_transfer_and_old_disconnect() {
     scene.join(&replacement).unwrap();
     scene.leave(&a);
     assert_eq!(scene.location(&replacement), Some((9999, 2)));
+}
+
+#[test]
+fn changing_channel_clears_old_furniture_only_for_the_moving_client() {
+    let scene = Scene::new();
+    let (a, mut a_out) = peer(1000001, 1, 1);
+    let (b, mut b_out) = peer(1000002, 2, 1);
+    scene.join(&a).unwrap();
+    scene.join(&b).unwrap();
+    let layout = |owner| pb::SceneData {
+        scene_garden_data: Some(pb::SceneGardenData {
+            furniture_player_map: [(71, owner), (72, owner)].into(),
+            garden_furniture_info_map: [(71, pb::FurnitureDetailsInfo::default())].into(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    scene.stage_house((9999, 1), &a, layout(b.player.uid), 0);
+    scene.stage_house((9999, 2), &a, layout(a.player.uid), 0);
+    drain(&mut a_out);
+    drain(&mut b_out);
+    scene.handle(&a, &request(1201, pb::ChangeSceneChannelReq {
+        scene_id: 9999,
+        channel_label: 2,
+        ..Default::default()
+    })).unwrap();
+    let next = drain(&mut a_out);
+    let ids: Vec<_> = next.iter().take(3).map(|p| p.msg_id).collect();
+    assert_eq!(ids, [2614, 1202, 1016]);
+    let clear = pb::GardenFurnitureBatchUpdateNotice::decode(next[0].body.clone()).unwrap();
+    assert_eq!(clear.player_id, b.player.uid);
+    assert!(clear.new_furniture_list.is_empty());
+    let target = pb::SceneDataNotice::decode(next[2].body.clone()).unwrap().data.unwrap();
+    assert_eq!(target.scene_garden_data.unwrap().furniture_player_map[&71], a.player.uid);
+    assert!(drain(&mut b_out).iter().all(|p| p.msg_id != 2614));
+    assert_eq!(
+        scene.existing_room((9999, 1)).unwrap().lock().unwrap().garden.as_ref().unwrap()
+            .scene_garden_data.as_ref().unwrap().furniture_player_map[&71],
+        b.player.uid
+    );
 }
 #[test]
 fn legacy_visitors_observe_donors_while_restored_actor_and_mod_fields_stay_intact() {

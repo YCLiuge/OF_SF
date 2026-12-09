@@ -5,6 +5,7 @@ mod chairs;
 mod chat;
 mod emotes;
 pub(crate) mod federation;
+mod furniture_view;
 pub(crate) mod gomoku;
 mod instance;
 mod messages;
@@ -60,6 +61,7 @@ struct Member {
     restored: bool,
     seat: Option<(i64, i32)>,
     mount: Option<passengers::Mount>,
+    last_record: Option<(u32, Bytes)>,
     view: pb::ScenePlayer,
 }
 #[derive(Default)]
@@ -158,6 +160,36 @@ fn presence(uid: u32, kind: i32, actor: Option<pb::ScenePlayer>) -> Bytes {
         status: 1,
         data: vec![presence_data(uid, kind, actor)],
     })
+}
+
+fn publish_actor(room: &Room, source: &Peer, kind: i32, exclude_owner: bool) -> io::Result<()> {
+    use crate::network::Broadcast;
+
+    let uid = source.player.uid;
+    let team = source.room_team();
+    let actor = &room.members.get(&uid).ok_or_else(gone)?.view;
+    let audience = room.members.values().filter(|member| {
+        member.peer.room_team() == team && (!exclude_owner || member.peer.player.uid != uid)
+    });
+    let notice = Broadcast::new(1208, presence(uid, kind, Some(actor.clone())))?;
+    let legacy = if audience.clone().any(|member| !member.restored) {
+        let mut view = actor.clone();
+        if crate::profile::roster::scene_player(&mut view) {
+            Some(Broadcast::new(1208, presence(uid, kind, Some(view)))?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let mut recipients = 0;
+    for member in audience {
+        let view = if member.restored { &notice } else { legacy.as_ref().unwrap_or(&notice) };
+        view.offer(&member.peer);
+        recipients += 1;
+    }
+    crate::telemetry::room_fanout(uid, 1208, recipients);
+    Ok(())
 }
 
 // First authored Born entry from 1.1.12 ScenesConfigAsset, scaled in native units.
@@ -398,20 +430,30 @@ impl Scene {
             .or_default()
             .clone()
     }
-    fn detach(&self, key: Key, room: &RoomRef, peer: &Peer) -> Option<pb::ScenePlayer> {
+    fn detach(
+        &self,
+        key: Key,
+        room: &RoomRef,
+        peer: &Peer,
+        same_scene: bool,
+    ) -> Option<pb::ScenePlayer> {
         let mut members = room.lock().unwrap();
         let own = members.members.get(&peer.player.uid)?;
         if own.peer.generation != peer.generation {
             return None;
+        }
+        if same_scene {
+            furniture_view::clear(&members, peer);
         }
         gomoku::depart(&mut members, peer.player.uid);
         actions::depart(&mut members, peer.player.uid);
         passengers::depart(&mut members, peer.player.uid);
         let old = members.members.remove(&peer.player.uid).unwrap();
         members.like_budget.remove(&peer.player.uid);
-        let departure = presence(peer.player.uid, 2, None);
+        let departure = crate::network::Broadcast::new(1208, presence(peer.player.uid, 2, None))
+            .expect("server-encoded departure");
         for member in members.members.values() {
-            offer(&member.peer, 1208, &departure);
+            departure.offer(&member.peer);
         }
         let empty = members.members.is_empty();
         drop(members);
@@ -450,6 +492,7 @@ impl Scene {
                 view,
                 seat: None,
                 mount: None,
+                last_record: None,
             },
         );
         if let Some((packet, body)) = reply {
@@ -575,6 +618,7 @@ impl Scene {
                     actions::depart(&mut room, uid);
                     chairs::depart(&mut room, uid);
                     passengers::depart(&mut room, uid);
+                    room.members.get_mut(&uid).unwrap().last_record = None;
                     p.mp_room.store(next, ordering);
                 }
                 return;
@@ -840,27 +884,8 @@ impl Scene {
         if !update(&mut own.view) {
             return Ok(());
         }
-        let notice = presence(peer.player.uid, kind, Some(own.view.clone()));
-        let mut legacy = own.view.clone();
-        let legacy = if crate::profile::roster::scene_player(&mut legacy) {
-            presence(peer.player.uid, kind, Some(legacy))
-        } else {
-            notice.clone()
-        };
         passengers::refresh(&mut room, peer.player.uid);
-        for member in room.members.values() {
-            if member.peer.room_team() != peer.room_team()
-                || (exclude_owner && member.peer.player.uid == peer.player.uid)
-            {
-                continue;
-            }
-            offer(
-                &member.peer,
-                1208,
-                if member.restored { &notice } else { &legacy },
-            );
-        }
-        Ok(())
+        publish_actor(&room, peer, kind, exclude_owner)
     }
     pub fn leave(&self, peer: &Peer) {
         let mut players = self.players[peer.player.uid as usize % 64].lock().unwrap();
@@ -874,7 +899,7 @@ impl Scene {
         drop(players);
         let mut cursor = e.cursor.lock().unwrap();
         if let Some((key, room)) = cursor.location.take() {
-            self.detach(key, &room, peer);
+            self.detach(key, &room, peer, false);
             self.unsubscribe(peer, key.1, false);
         }
         self.unsubscribe(peer, cursor.world, true);
@@ -925,35 +950,35 @@ impl Scene {
             .is_ok_and(|e| std::mem::take(&mut e.cursor.lock().unwrap().deposit_after_transfer))
     }
     pub fn publish_room(&self, key: Key, id: u32, body: Bytes, except: Option<u32>) {
-        let room = self.rooms[shard(key)].lock().unwrap().get(&key).cloned();
-        if let Some(room) = room {
-            for m in room.lock().unwrap().members.values() {
-                if Some(m.peer.player.uid) != except {
-                    offer(&m.peer, id, &body)
-                }
+        let Some(room) = self.existing_room(key) else { return };
+        let Ok(notice) = crate::network::Broadcast::new(id, body) else { return };
+        let room = room.lock().unwrap();
+        let mut recipients = 0;
+        for m in room.members.values() {
+            if m.peer.room_team() == 0 && Some(m.peer.player.uid) != except {
+                notice.offer(&m.peer);
+                recipients += 1;
             }
         }
+        crate::telemetry::room_fanout(key.1, id, recipients);
     }
     pub(crate) fn publish_wish_beacon(&self, key: Key, notice: pb::PlaceMoonSpotNotice) {
-        let Some(room) = self.rooms[shard(key)].lock().unwrap().get(&key).cloned() else {
+        let Some(room) = self.existing_room(key) else {
             return;
         };
-        let peers: Vec<_> = room
-            .lock()
-            .unwrap()
-            .members
-            .values()
-            .map(|m| m.peer.clone())
-            .collect();
-        let body = wire(notice);
-        for p in peers {
-            if p.mp_room.load(std::sync::atomic::Ordering::Acquire) == 0
-                && self.dungeon(&p).is_none()
-                && self.location(&p) == Some(key)
-            {
-                offer(&p, 2746, &body);
+        let Ok(frame) = crate::network::Broadcast::new(2746, wire(notice)) else {
+            return;
+        };
+        let mut recipients = 0;
+        // A private dungeon detaches its player from the indexed scene room.
+        // The membership lock orders publication against scene and team moves.
+        for member in room.lock().unwrap().members.values() {
+            if member.peer.room_team() == 0 {
+                frame.offer(&member.peer);
+                recipients += 1;
             }
         }
+        crate::telemetry::room_fanout(key.1, 2746, recipients);
     }
     pub fn publish_beacon(&self, b: pb::MpBeacon) {
         let key = (b.scene_id, b.channel_label);
@@ -972,9 +997,11 @@ impl Scene {
                 status: 1,
                 beacons: [(owner, item)].into(),
             });
+            let Ok(notice) = crate::network::Broadcast::new(2424, raw) else { return };
             for m in r.members.values() {
-                offer(&m.peer, 2424, &raw)
+                notice.offer(&m.peer);
             }
+            crate::telemetry::room_fanout(owner, 2424, r.members.len());
         }
     }
     pub fn transfer_selected(
@@ -1009,7 +1036,9 @@ impl Scene {
             drop(r);
             return self.near_history(peer, &cursor);
         }
-        let view = self.detach(oldkey, &old, peer).ok_or_else(gone)?;
+        let view = self
+            .detach(oldkey, &old, peer, oldkey.0 == key.0)
+            .ok_or_else(gone)?;
         *peer.active_flag.lock().unwrap() = None;
         if oldkey.1 != key.1 {
             self.unsubscribe(peer, oldkey.1, false);
@@ -1024,7 +1053,7 @@ impl Scene {
                 crate::network::pong(peer, packet)?;
             }
             1201 => self.transfer(peer, packet)?,
-            1203 => self.record(peer, &packet.body)?,
+            1203 => self.record(peer, packet)?,
             2307 => weather::forecast(peer, packet)?,
             _ => return Ok(false),
         }

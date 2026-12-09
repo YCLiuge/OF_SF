@@ -12,7 +12,8 @@ def courses(character,sql,legacy):
     selected=("MPPlayRoomEventNotice","MPRoomEnterNotice","MPPlayRoomSettlementNotice",
               "SceneMPBeaconNotice","MPBeaconCanStartNotice","MPRoomAssignHostNotice",
               "MPRoomDismissNotice","MPPlayRoomExitNotice","CollapseFailNotice",
-              "SceneDataNotice","PlayerMPGameNotice","PlayerSceneSyncDataNotice","ServerSceneSyncDataNotice")
+              "SceneDataNotice","PlayerMPGameNotice","PlayerSceneSyncDataNotice","ServerSceneSyncDataNotice",
+              "AchieveNotice")
     classes={getattr(MsgId,name):(name,getattr(pb,name)) for name in selected}
     seq=100
     def call(sock,name,code=1,**values):
@@ -60,7 +61,7 @@ def courses(character,sql,legacy):
         call(a,"CharacterRevive",character_id=101001)
         assert not life_events(b)[-1].team.char1.is_dead and not life_events(o)
         from rust_native_abyss import exercise
-        exercise(a,o,aa,oo,call,sql,legacy)
+        exercise(a,o,aa,call,sql,legacy,observed[a]["AchieveNotice"])
         move(a)
         created=call(a,"MPTeamCreate",team_name="联机验收",mode_id=1001,sub_mode_id=100101,character_id=101001)
         team=created.team_detail.base.team_id

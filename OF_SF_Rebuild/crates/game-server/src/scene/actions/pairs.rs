@@ -152,6 +152,7 @@ pub(super) fn cancel(room: &mut Room, uid: u32) {
     let starter = if let Some(pair) = room.actions.active.get(&uid).copied() {
         for participant in [pair.starter, pair.guest] {
             room.actions.active.remove(&participant);
+            room.actions.stopped.insert(participant);
             if let Some(member) = room.members.get_mut(&participant) {
                 if member
                     .view
@@ -177,6 +178,7 @@ pub(super) fn cancel(room: &mut Room, uid: u32) {
         }
         pair.starter
     } else if room.actions.invites.remove(&uid).is_some() {
+        room.actions.stopped.insert(uid);
         uid
     } else {
         return;

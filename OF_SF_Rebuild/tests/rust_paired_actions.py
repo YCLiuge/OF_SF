@@ -280,6 +280,9 @@ def exercise(args):
         b.call("SendAction", packet=9999, action_id=0)
         expect_stop(args.before)
         if not args.before:
+            a.call("SendAction", action_id=0)
+            assert not [v for player in clients for k, v in player.drain()
+                        if k == "SendActionNotice" and v.action_id == 0]
             # A pre-stop update can still be in flight on the other socket.
             stale = pb.ScenePlayerActionStatus(id=10001)
             a.call("SceneInterActionPlayStatus", push_type=2, action_status=stale)
@@ -293,6 +296,24 @@ def exercise(args):
         if args.before:
             data["pair_stop"] = {"native_end_notices": 0, "retained_roles": [10001, 10002]}
             return data
+
+        # Legacy callers can send packet zero and Mod frames can repeat their
+        # bytes on purpose. Only an adjacent retransmission with an ID is removed.
+        recorder = pb.PlayerSceneRecordReq()
+        recorder.data.ping = 9103
+        recorder.data.char_recorder_data_lst.add(char_id=101001).pos.x = 14
+        recorder.data.MergeFromString(b"\xa2\x06\x04mod!")
+        for packet in [9101] * 240 + [0, 0, 9102]:
+            a.send("PlayerSceneRecordReq", recorder, packet)
+        a.call("PlayerPing")
+        for player in witnesses + controls:
+            received = [
+                body for kind, notice in player.drain() if kind == "PlayerSceneSyncDataNotice"
+                for part in notice.data if part.player_id == a.uid
+                for body in part.data if body.ping == 9103
+            ]
+            assert len(received) == (4 if player in witnesses else 0), len(received)
+            assert all(body.SerializeToString() == recorder.data.SerializeToString() for body in received)
 
         # With fresh-packet retries coalesced, entering during a pending offer
         # must still show the original invitation without extending its expiry.
@@ -398,6 +419,8 @@ def exercise(args):
         data["pair_stop"] = {"native_end_notices_per_room_observer": 1, "retained_roles": []}
         data["checked"] = ["same-room and cross-room delivery", "late join during invitation and playback",
                            "fresh and repeated packet IDs", "partner stop and simultaneous stops",
+                           "partner stop echo does not replay to observers",
+                           "240 equal-ID recorder retransmissions, packet zero, Mod payload bytes",
                            "stale keeping after stop", "same action in a new group",
                            "unrelated one-shots", "distinct nested Mod fields", "transfer", "logout"]
         if len(witnesses) >= 2:
@@ -408,7 +431,7 @@ def exercise(args):
 if __name__ == "__main__":
     parser = ArgumentParser()
     parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--legacy", type=Path, default=ROOT.parent / "OverField-Server")
+    parser.add_argument("--legacy", type=Path, default=ROOT.parent / "OF_SF/OverField-Server")
     parser.add_argument("--before", action="store_true", help="Assert the previous release's broadcast and stop defects")
     parser.add_argument("--observers", type=int, default=6)
     parser.add_argument("--frames", type=int, default=80)

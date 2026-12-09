@@ -121,11 +121,11 @@ impl Scene {
         let cursor = e.cursor.lock().unwrap();
         emotes::display(&mut msg);
         let text = msg.text.clone();
-        let notice = wire(pb::ChatMsgNotice {
+        let notice = crate::network::Broadcast::new(1936, wire(pb::ChatMsgNotice {
             status: 1,
             r#type: kind,
             msg: Some(msg.clone()),
-        });
+        }))?;
         match kind {
             0 | 1 => {
                 let channel = if kind == 0 {
@@ -136,11 +136,14 @@ impl Scene {
                 let group = self.chat_channel(channel, kind == 1);
                 let mut group = group.lock().unwrap();
                 remember(&mut group.history, msg);
+                let mut recipients = 0;
                 for other in group.members.values() {
                     if other.player.uid != peer.player.uid {
-                        offer(other, 1936, &notice);
+                        notice.offer(other);
+                        recipients += 1;
                     }
                 }
+                crate::telemetry::room_fanout(peer.player.uid, 1936, recipients);
             }
             _ => {
                 // Do not take two cursor locks. Opposite DMs can run concurrently.
@@ -154,7 +157,7 @@ impl Scene {
                     let dest = target.cursor.lock().unwrap();
                     if let Some((_, room)) = &dest.location {
                         if let Some(other) = room.lock().unwrap().members.get(&target_uid) {
-                            offer(&other.peer, 1936, &notice);
+                            notice.offer(&other.peer);
                         }
                     }
                 }

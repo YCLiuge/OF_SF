@@ -2,23 +2,28 @@ use super::*;
 use messages::{ActorRecord, MotionFrame, MovementActor, MovementNotice, Record, RecordReq};
 
 impl Scene {
-    pub(super) fn record(&self, peer: &Peer, body: &Bytes) -> io::Result<()> {
-        let raw = RecordReq::decode(body.clone()).map_err(bad)?.data;
-        let record = Record::decode(raw.clone()).map_err(bad)?;
+    pub(super) fn record(&self, peer: &Peer, packet: &Packet) -> io::Result<()> {
         let entry = self.entry(peer)?;
         let cursor = entry.cursor.lock().unwrap();
         let (_, room) = cursor.location.as_ref().ok_or_else(gone)?;
-        // Holding this sender's cursor pins the room and lead identity. Other
-        // players can update the room while we decode and wrap animation frames.
         let uid = peer.player.uid;
-        let lead_id = room
-            .lock()
-            .unwrap()
-            .members
-            .get(&uid)
-            .and_then(|m| m.view.team.as_ref()?.char1.as_ref())
-            .ok_or_else(gone)?
-            .char_id;
+        let lead_id = {
+            let mut room = room.lock().unwrap();
+            let member = room.members.get_mut(&uid).ok_or_else(gone)?;
+            if packet.packet_id != 0
+                && member.last_record.as_ref().is_some_and(|(id, body)| {
+                    *id == packet.packet_id && *body == packet.body
+                })
+            {
+                crate::telemetry::action_repeat(uid, 1203);
+                return Ok(());
+            }
+            member.view.team.as_ref().and_then(|team| team.char1.as_ref()).ok_or_else(gone)?.char_id
+        };
+        // The cursor pins this sender's room. Decode outside the room lock so
+        // unrelated players can update their movement in parallel.
+        let raw = RecordReq::decode(packet.body.clone()).map_err(bad)?.data;
+        let record = Record::decode(raw.clone()).map_err(bad)?;
         let (mut new_position, mut new_rotation) = (None, None);
         let mut may_need_projection = record.actors.len() > 1;
         for actor in record.actors {
@@ -82,13 +87,14 @@ impl Scene {
             }
             Err(_) => None,
         };
-        let lead = room
-            .members
-            .get_mut(&uid)
-            .and_then(|m| m.view.team.as_mut()?.char1.as_mut())
-            .ok_or_else(gone)?;
+        let member = room.members.get_mut(&uid).ok_or_else(gone)?;
+        let lead = member.view.team.as_mut().and_then(|t| t.char1.as_mut()).ok_or_else(gone)?;
         lead.pos = new_position.or(lead.pos);
         lead.rot = new_rotation.or(lead.rot);
+        // Packet zero and different sequence IDs can carry legitimate new
+        // animation events, even when the current position is identical.
+        member.last_record = (packet.packet_id != 0 && packet.body.len() <= 4096)
+            .then(|| (packet.packet_id, packet.body.clone()));
         for other in room.members.values() {
             let view = if other.restored {
                 &notice

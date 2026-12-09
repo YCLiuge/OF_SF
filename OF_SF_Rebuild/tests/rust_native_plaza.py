@@ -1,6 +1,7 @@
 """Exercise the retail plaza protocol with isolated and nearby real TLS clients."""
 from itertools import count
 import json
+from time import sleep
 from rust_native_tls import connection
 
 
@@ -29,8 +30,10 @@ def exercise(legacy,peer,dsn,pb,connect):
     for s,ch in [(a,1),(b,1),(c,2)]:locate(s,ch)
     assert rpc(a,"CollectVoiceRegion",voice_id=101).status==3
     assert rpc(a,"PopEmoji",emoji_id=612033).status==12
-    assert rpc(a,"PopEmoji",emoji_id=101).status==1
-    assert notices(b,"PopEmojiNotice")[0].from_player_id==owner and not notices(c,"PopEmojiNotice")
+    for sequence in (5201, 5201, 5202):
+        assert rpc(a,"PopEmoji",sequence,emoji_id=101).status==1
+    assert [v.from_player_id for v in notices(b,"PopEmojiNotice")]==[owner,owner]
+    assert not notices(c,"PopEmojiNotice")
     for sitting in (True, False):
         for _ in range(2):
             assert rpc(a,"SceneSitChair",chair_id=1,seat_id=0,is_sit=sitting).status==1
@@ -86,7 +89,16 @@ def exercise(legacy,peer,dsn,pb,connect):
         assert rpc(a,"ChangeMusicalItem",source=1,musical_item_instance_id=43212).status==1706
         assert rpc(a,"PlaceFurniture",furniture_item_id=item,furniture_id=43212,pos=pb.Vector3(x=21)).status==1
         assert rpc(b,"ChangeMusicalItem",source=1,musical_item_instance_id=43212).musical_item_id==item
-        first=rpc(a,"PlayMusicNote",music_note_id=song);assert first.status==1 and rpc(b,"PlayMusicNote",music_note_id=song,join_player_id=owner).start_time==first.start_time
+        first=rpc(a,"PlayMusicNote",5701,music_note_id=song)
+        sleep(.005)  # A fresh self-start would otherwise round to the same millisecond.
+        assert first.status==1 and rpc(a,"PlayMusicNote",5701,music_note_id=song)==first
+        assert sum(
+            action.player.HasField("playing_music_note")
+            for v in notices(b,"ServerSceneSyncDataNotice") for row in v.data
+            if row.player_id==owner for action in row.server_data
+            if action.action_type==pb.SceneActionType_UPDATE_MUSICAL_ITEM
+        )==1
+        assert rpc(b,"PlayMusicNote",music_note_id=song,join_player_id=owner).start_time==first.start_time
         assert rpc(c,"PlayMusicNote",music_note_id=song,join_player_id=owner).status==3
         def student_music():
             return [action.player for v in notices(a,"ServerSceneSyncDataNotice") for row in v.data

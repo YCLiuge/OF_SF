@@ -8,9 +8,11 @@ use std::sync::OnceLock;
 use std::collections::BTreeSet;
 struct Gear {
     id: u32,
+    tag: i32,
     quality: u32,
     levels: Vec<u32>,
 }
+type Candidate<'a> = (u32, u32, &'a [u32]);
 pub(crate) struct Rules {
     gear: Vec<Gear>,
     material:Vec<u32>,
@@ -69,13 +71,19 @@ pub(super) fn init(root: &Path) -> Result<()> {
             .collect();
         for r in rows(root, file, kind)? {
             let id = num(&r, "item_i_d");
-            let Some(&(_, quality, _)) = items.get(&id) else {
+            // An alias can describe a legacy weapon instance, but drops roll
+            // the canonical definition keyed by the inventory template.
+            if num(&r, "i_d") != id {
+                continue;
+            }
+            let Some(&(tag, quality, _)) = items.get(&id) else {
                 continue;
             };
-            if quality > 0 && released.contains(&id) {
+            if released.contains(&id) {
                 if let Some(ls) = levels.get(&num(&r, &prop)) {
                     gear.push(Gear {
                         id,
+                        tag,
                         quality: quality as u32,
                         levels: ls.clone(),
                     })
@@ -169,19 +177,34 @@ pub(super) fn init(root: &Path) -> Result<()> {
     Ok(())
 }
 impl Rules {
-    fn candidates(&self,tag:i32,grade:Option<u32>,band:(u32,u32))->Vec<(u32,u32,&[u32])>{
+    fn candidates(&self,tag:i32,grade:Option<u32>,band:(u32,u32))->Vec<Candidate<'_>>{
         self.gear.iter().filter_map(|g|{
-            if self.items[&g.id].0!=tag || grade.is_some_and(|cap|g.quality>cap){return None}
+            if g.tag!=tag || grade.is_some_and(|cap|g.quality>cap){return None}
             let lo=g.levels.partition_point(|&lv|lv<band.0);let hi=g.levels.partition_point(|&lv|lv<=band.1);
             (hi>lo).then(||(g.id,g.quality,&g.levels[lo..hi]))
         }).collect()
     }
     pub(crate) fn field_pick(&self,tag:i32,tier:u32,band:(u32,u32))->Option<(u32,u32)>{
         let available=self.candidates(tag,None,band);
-        let (rare,common):(Vec<_>,Vec<_>)=available.into_iter().partition(|v|v.1>=4);
-        let &(total,count)=self.rarity.get(&tag)?;let mut rng=rand::thread_rng();let boost=[0,19,36,52,67,80][tier.min(5)as usize];
-        let pool=if common.is_empty()||(!rare.is_empty()&&rng.gen_range(0..(total*100))<count*(100+boost)){rare}else{common};
-        let(id,_,levels)=pool.choose(&mut rng)?;Some((*id,*levels.choose(&mut rng)?))
+        self.field_pick_candidates(tag, tier, &available, &mut rand::thread_rng())
+    }
+    fn field_pick_candidates(
+        &self,
+        tag: i32,
+        tier: u32,
+        available: &[Candidate<'_>],
+        rng: &mut impl Rng,
+    ) -> Option<(u32, u32)> {
+        let &(total, rare_count) = self.rarity.get(&tag)?;
+        let rare = available.iter().filter(|v| v.1 >= 4).count();
+        let common = available.len().saturating_sub(rare);
+        let boost = [0, 19, 36, 52, 67, 80][tier.min(5) as usize];
+        let prefer_rare = common == 0 || (rare > 0 && rng.gen_range(0..total * 100) < rare_count * (100 + boost));
+        let count = if prefer_rare { rare } else { common };
+        if count == 0 { return None; }
+        let &(id, _, levels) = available.iter().filter(|v| (v.1 >= 4) == prefer_rare)
+            .nth(rng.gen_range(0..count))?;
+        Some((id, *levels.choose(rng)?))
     }
     pub(crate) async fn ground(&self,tx:&mut Tx<'_>,uid:i64,level:u32,selected:u32,encounter:bool)->Result<Vec<pb::ItemDetail>>{
         let (&tier,&cap)=self.world.range(..=selected).next_back().or_else(||self.world.first_key_value()).context("empty world levels")?;
@@ -190,7 +213,13 @@ impl Rules {
         let mut categories=vec![];if !weapon.is_empty(){categories.push(2)}if !armor.is_empty(){categories.extend([3;4])}if !self.material.is_empty(){categories.extend([8;2])}
         let rolls={let mut rng=rand::thread_rng();(0..rng.gen_range(1..=2)).filter_map(|_|{
             let tag=*categories.choose(&mut rng)?;if tag==8{Some((*self.material.choose(&mut rng)?,None,rng.gen_range(1..=3)))}else{
-                let(id,lvl)=if encounter{self.field_pick(tag,tier,band)?}else{let(id,_,levels)=(if tag==2{&weapon}else{&armor}).choose(&mut rng)?;(*id,*levels.choose(&mut rng)?)};
+                let candidates = if tag == 2 { &weapon } else { &armor };
+                let (id, lvl) = if encounter {
+                    self.field_pick_candidates(tag, tier, candidates, &mut rng)?
+                } else {
+                    let &(id, _, levels) = candidates.choose(&mut rng)?;
+                    (id, *levels.choose(&mut rng)?)
+                };
                 Some((id,Some(lvl),1))}
         }).collect::<Vec<_>>()};
         let gear=rolls.iter().filter_map(|&(id,lv,_)|lv.map(|n|(id,Some(n)))).collect::<Vec<_>>();
@@ -265,7 +294,7 @@ impl Rules {
             .filter_map(|g| {
                 let ls = &g.levels
                     [g.levels.partition_point(|&l| l < lo)..g.levels.partition_point(|&l| l <= hi)];
-                (g.quality <= tier + 1 && !ls.is_empty()).then_some((g.id, ls))
+                ((1..=tier + 1).contains(&g.quality) && !ls.is_empty()).then_some((g.id, ls))
             })
             .collect();
         let n = rng.gen_range(1..=2);
@@ -304,5 +333,34 @@ impl Rules {
             out.push(d)
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "uses the original world and equipment resource tables"]
+    fn original_field_and_sweep_keep_released_common_gear() -> Result<()> {
+        let resources = std::env::var("OFSF_RESOURCES")?;
+        init(Path::new(&resources))?;
+        let rules = get()?;
+        let quality_zero: Vec<_> = rules.gear.iter().filter(|gear| gear.quality == 0).collect();
+        assert_eq!(quality_zero.iter().filter(|gear| gear.tag == 2).count(), 97);
+        assert_eq!(quality_zero.iter().filter(|gear| gear.tag == 3).count(), 84);
+        let authored = rules.gear.iter().find(|gear| gear.id == 1103105).unwrap();
+        let band = (90, 100);
+        assert_eq!(rules.world.get(&5), Some(&100));
+        assert!(authored.levels.contains(&94));
+        assert!(rules.candidates(2, Some(1), band).iter().any(|gear| gear.0 == authored.id));
+        let sweep = rules.sweep_gear(&[authored.id], 25, 5, 32).unwrap();
+        assert!(sweep.into_iter().all(|(id, level)| id == authored.id && (90..=100).contains(&level)));
+        for _ in 0..32 {
+            assert!(rules.choose(37, 5).iter().all(|(id, lv)| {
+                rules.items[id].1 > 0 && lv.is_some_and(|lv| (90..=100).contains(&lv))
+            }));
+        }
+        Ok(())
     }
 }

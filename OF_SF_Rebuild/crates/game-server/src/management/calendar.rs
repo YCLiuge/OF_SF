@@ -380,6 +380,9 @@ pub(crate) fn client_plan(modern: bool) -> Value {
     if !entries(&config["blessings"]).is_empty() {
         out["blessings"] = config["blessings"].clone();
     }
+    if modern {
+        out["poster_recruitment"] = json!(true);
+    }
     *cache = Some((t, config, out.clone()));
     out
 }

@@ -25,6 +25,27 @@ def exercise(op, owner, worker, player, slot, old, other, entered, pb, receive, 
     def update(preset, instance, **fields):
         return request("CharacterEquipUpdate", char_id=actor,
                        equipment_preset=pb.EquipmentPreset(preset_index=preset, weapon=instance, **fields))
+    def historical_spear():
+        template, instance = 1103505, 900094
+        spear = pb.WeaponInstance(
+            weapon_id=template, instance_id=instance, level=94, property_index=10,
+            star=1, attack=71, damage_balance=54, critical_ratio=13, wearer_id=999999,
+        )
+        spear.random_property.add(property_type=pb.EPropertyType_CriticalDamagePercent, value=52)
+        detail = pb.ItemDetail(main_item=pb.ItemInfo(
+            item_id=template, item_tag=pb.EBagItemTag_Weapon, weapon=spear,
+        ))
+        with connection(dsn) as sql:
+            sql("INSERT INTO of_native_econ_items(uid,item_key,instance,payload) "
+                f"VALUES({uid},{instance},true,decode('{detail.SerializeToString().hex()}','hex'))")
+        return spear
+
+    uid = player.player_id
+    spear = historical_spear()
+    claimed = update(0, spear.instance_id)
+    assert claimed.status == pb.StatusCode_OK, ("level-94 spear with stale historical wearer", claimed)
+    spear.wearer_id = actor
+    assert weapons()[spear.weapon_id] == spear
     assert update(0, initial[paper].instance_id).status == pb.StatusCode_OK
     bow_id = initial[bow].instance_id
     helmet_slot = pb.ArmorInfo(equip_type=0, armor_id=head.instance_id)
@@ -46,12 +67,28 @@ def exercise(op, owner, worker, player, slot, old, other, entered, pb, receive, 
     assert request("CharacterEquipPresetSwitch", char_id=actor, preset_index=0).status == pb.StatusCode_OK
     items = request("GetAllCharacterEquip").items
     assert next(i.main_item.weapon for i in items if i.main_item.weapon.instance_id == bow_id) == expected
+    equipped = update(0, bow_id, armors=[helmet_slot])
+    actor_snapshot = next(i for i in equipped.character if i.character_id == actor)
+    snapshot = pb.PlayerMainDataRsp(characters=[actor_snapshot], team=pb.Team(char1=actor))
+    # Historical profiles can carry a role without a row in the equipment delta table.
+    with connection(dsn) as sql:
+        sql(f"UPDATE of_native_players SET main_snapshot=decode('{snapshot.SerializeToString().hex()}','hex') WHERE uid={uid}")
+        sql(f"DELETE FROM of_native_econ_characters WHERE uid={uid} AND character_id={actor}")
+    assert {i.main_item.weapon.instance_id for i in request("GetAllCharacterEquip").items if i.main_item.HasField("weapon")} >= {bow_id}
+    retaken = update(0, spear.instance_id, armors=[pb.ArmorInfo(), helmet_slot, pb.ArmorInfo()],
+                      posters=[pb.PosterInfo(), pb.PosterInfo()])
+    assert retaken.status == pb.StatusCode_OK, ("snapshot-only role and repeated placeholders", retaken)
+    current = next(i for i in retaken.character if i.character_id == actor)
+    assert current.equipment_presets[0].weapon == spear.instance_id
+    assert [x.armor_id for x in current.equipment_presets[0].armors] == [head.instance_id, 0, 0, 0]
+    assert update(0, spear.instance_id, armors=[helmet_slot, helmet_slot]).status == pb.StatusCode_BAD_REQ
+    assert update(0, 900095).status == pb.StatusCode_BAD_REQ
+    print("PASS level-94 spear, absent wearer, snapshot-only character, empty slots and unchanged native ranks")
 
     def maximize(account, **credentials):
         return op("accounts.life.max", {"account_ref": account}, **credentials)
     assert maximize(slot, cookie=worker)[0] == 403
     assert maximize("missing-account", token=owner)[0] == 404
-    uid = player.player_id
     with connection(dsn) as sql:
         sql(f"""INSERT INTO of_native_life_base(uid,kind,level,proficiency) VALUES
             ({uid},1,3,412),({uid},2,12,17)

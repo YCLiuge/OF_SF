@@ -304,16 +304,7 @@ impl Catalog {
             let gear = crate::economy::gear::team_inventory(&mut tx, uid, &main).await?;
             let mut team = Scene::appearance(&main, &gear).team.unwrap_or_default();
             life::enter(&mut tx,uid,did,d.enter_times,&mut team).await?;
-            for (i, c) in [&mut team.char1, &mut team.char2, &mut team.char3]
-                .into_iter()
-                .enumerate()
-            {
-                if let (Some(a), Some((pos, rot))) = (c, stage.spawn.get(i).or(stage.spawn.first()))
-                {
-                    a.pos = Some(*pos);
-                    a.rot = Some(*rot)
-                }
-            }
+            stage.place_team(&mut team);
             if repeat {
                 if let (Some(lead), Some(old)) = (team.char1.as_mut(), s.dungeon_lead(p)) {
                     lead.pos = old.pos;
@@ -452,7 +443,7 @@ impl Catalog {
                     d.finish_times = d.finish_times.saturating_add(1);
 
                     d.last_finish_time = stamp();
-                    self.scored(&mut tx,uid,&d).await?;
+                    self.scored(&mut tx,uid,&d,&mut frames).await?;
                     let (_, f) = track(&mut tx, uid, &mut d, stage, true).await?;
                     frames.extend(f);
                     completion_events(&mut tx,p,did,stage.mission,&mut frames).await?;

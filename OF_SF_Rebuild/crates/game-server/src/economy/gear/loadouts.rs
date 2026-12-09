@@ -1,27 +1,29 @@
 use super::*;
 
-fn normalize(p:&pb::EquipmentPreset,stored:bool)->Option<pb::EquipmentPreset>{
+fn normalize(p:&pb::EquipmentPreset)->Option<pb::EquipmentPreset>{
     if p.preset_index>=3{return None}
-    fn fill<const N:usize>(entries:impl Iterator<Item=(i32,u32)>,stored:bool)->Option<[u32;N]>{
-        let mut slots=[None;N];
+    fn fill<const N:usize>(entries:impl Iterator<Item=(i32,u32)>)->Option<[u32;N]>{
+        let mut slots=[0;N];
         for (index,item) in entries{
+            // Clients can send repeated zero-valued placeholders. They carry no equipment.
+            if item==0 {continue}
             let slot=slots.get_mut(usize::try_from(index).ok()?)?;
-            if slot.is_some_and(|prior|!stored || (prior!=0 && item!=0)){return None}
-            if item!=0 || slot.is_none(){*slot=Some(item)}
+            if *slot!=0 {return None}
+            *slot=item;
         }
-        Some(slots.map(Option::unwrap_or_default))
+        Some(slots)
     }
-    let armor=fill::<4>(p.armors.iter().map(|a|(a.equip_type,a.armor_id)),stored)?;
-    let posters=fill::<3>(p.posters.iter().map(|a|(a.poster_index,a.poster_id)),stored)?;
+    let armor=fill::<4>(p.armors.iter().map(|a|(a.equip_type,a.armor_id)))?;
+    let posters=fill::<3>(p.posters.iter().map(|a|(a.poster_index,a.poster_id)))?;
     Some(pb::EquipmentPreset{preset_index:p.preset_index,weapon:p.weapon,
         armors:armor.into_iter().enumerate().map(|(i,armor_id)|pb::ArmorInfo{equip_type:i as i32,armor_id}).collect(),
         posters:posters.into_iter().enumerate().map(|(i,poster_id)|pb::PosterInfo{poster_index:i as i32,poster_id}).collect()})
 }
-fn canonical(c:&mut pb::Character)->Option<()>{
+pub(super) fn canonical(c:&mut pb::Character)->Option<()>{
     if c.in_use_equipment_preset_index>=3{return None}
     let mut presets:BTreeMap<_,_>=BTreeMap::new();
-    for p in &c.equipment_presets{if presets.insert(p.preset_index,normalize(p,true)?).is_some(){return None}}
-    c.equipment_presets=(0..3).map(|index|presets.remove(&index).unwrap_or_else(||normalize(&pb::EquipmentPreset{preset_index:index,..Default::default()},true).unwrap())).collect();
+    for p in &c.equipment_presets{if presets.insert(p.preset_index,normalize(p)?).is_some(){return None}}
+    c.equipment_presets=(0..3).map(|index|presets.remove(&index).unwrap_or_else(||normalize(&pb::EquipmentPreset{preset_index:index,..Default::default()}).unwrap())).collect();
     Some(())
 }
 fn wearer(item:&mut pb::ItemDetail)->Option<&mut u32>{
@@ -48,7 +50,7 @@ pub(super) async fn update(tx:&mut Tx<'_>,uid:i64,cid:u32,fresh:bool,req:Request
     let index=match req{
         Request::Switch(index) if index<3=>index,
         Request::Edit(Some(p))=>{
-            let Some(p)=normalize(&p,false) else{return Ok(failure())};
+            let Some(p)=normalize(&p) else{return Ok(failure())};
             let index=p.preset_index;actor.equipment_presets[index as usize]=p;index
         }
         _=>return Ok(failure())
@@ -67,7 +69,7 @@ pub(super) async fn update(tx:&mut Tx<'_>,uid:i64,cid:u32,fresh:bool,req:Request
             Item::Poster(p)=>(p.instance_id,5,p.poster_id),_=>(0,0,0)
         }) else{return Ok(failure())};
         let slot=dest.armors.iter().find(|s|s.armor_id==id).map_or(0,|s|s.equip_type);
-        if actual!=k || info.item_id!=template || !catalog.compatible(cid,k,template,slot){return Ok(failure())}
+        if actual!=k || !catalog.instance_matches(k,info.item_id,template) || !catalog.compatible(cid,k,template,slot){return Ok(failure())}
     }
     if !switch && active!=index{
         save_actor(tx,uid,&actor).await?;
@@ -81,7 +83,7 @@ pub(super) async fn update(tx:&mut Tx<'_>,uid:i64,cid:u32,fresh:bool,req:Request
     for &(key,k) in &expected{
         let owner=wearer(bag.get_mut(&key).expect("validated instance")).expect("validated equipment type");
         if *owner!=cid{
-            if *owner!=0{transfers.entry(*owner).or_default().insert(key);}
+            if actors.contains_key(owner){transfers.entry(*owner).or_default().insert(key);}
             *owner=cid;changed_items.push(key);acquired.insert(k);
         }
     }
@@ -95,7 +97,6 @@ pub(super) async fn update(tx:&mut Tx<'_>,uid:i64,cid:u32,fresh:bool,req:Request
             clear(&mut c,&stale);changes.push(c);
         }
     }
-    if !transfers.is_empty(){return Ok(failure())}
     for (&key,&k) in previous.iter().filter(|(key,_)|!keys.contains(key)){
         if let Some(item)=bag.get_mut(&key){
             if kind(item).is_some_and(|(_,_,tag)|tag==k) && wearer(item).is_some_and(|v|{if *v==cid{*v=0;true}else{false}}){changed_items.push(key);}

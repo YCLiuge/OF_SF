@@ -3,11 +3,14 @@ use super::*;
 fn announce(room: &Room, event: pb::SceneSitChairRsp, include_rider: bool) {
     let notice =
         crate::network::Broadcast::new(1802, wire(event)).expect("server-encoded chair notice");
+    let mut recipients = 0;
     for (&uid, member) in &room.members {
         if member.peer.room_team() == 0 && (include_rider || uid != event.player_id) {
             notice.offer(&member.peer);
+            recipients += 1;
         }
     }
+    crate::telemetry::room_fanout(event.player_id, 1802, recipients);
 }
 
 pub(super) fn depart(room: &mut Room, uid: u32) {

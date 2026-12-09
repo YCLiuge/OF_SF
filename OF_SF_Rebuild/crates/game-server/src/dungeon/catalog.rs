@@ -50,6 +50,21 @@ pub(super) struct Stage {
     pub coins: HashMap<u32, Option<(f64, f64, f64)>>,
     pub boxes: BTreeMap<u32, (u32, i32, u32)>,
 }
+impl Stage {
+    pub(super) fn place_team(&self, team: &mut pb::SceneTeam) {
+        for (index, character) in [&mut team.char1, &mut team.char2, &mut team.char3]
+            .into_iter()
+            .enumerate()
+        {
+            if let (Some(actor), Some((position, rotation))) =
+                (character, self.spawn.get(index).or(self.spawn.first()))
+            {
+                actor.pos = Some(*position);
+                actor.rot = Some(*rotation);
+            }
+        }
+    }
+}
 pub struct Catalog {
     pub(super) abyss:super::abyss::Abyss,
     pub(super) sweep_config:super::sweep::Sweep,

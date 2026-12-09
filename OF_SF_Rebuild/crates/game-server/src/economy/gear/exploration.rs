@@ -17,6 +17,9 @@ pub(crate) async fn wear_exploration(
     let Some(mut actor) = roster(tx, uid, fresh).await?.remove(&cid) else {
         return Ok(None);
     };
+    if loadouts::canonical(&mut actor).is_none() {
+        return Ok(None);
+    }
     let Some(preset) = actor
         .equipment_presets
         .iter_mut()
@@ -32,14 +35,15 @@ pub(crate) async fn wear_exploration(
     };
     let rule = equipment::get()?;
     let (slot, wearer, tag) = match info.item.as_mut() {
-        Some(Item::Weapon(w)) if rule.compatible(cid, 2, info.item_id, 0) => {
+        Some(Item::Weapon(w)) if rule.instance_matches(2, info.item_id, w.weapon_id)
+            && rule.compatible(cid, 2, w.weapon_id, 0) => {
             (&mut preset.weapon, &mut w.wearer_id, 2)
         }
-        Some(Item::Armor(a)) => {
+        Some(Item::Armor(a)) if rule.instance_matches(3, info.item_id, a.armor_id) => {
             let Some(part) = preset
                 .armors
                 .iter_mut()
-                .find(|p| rule.compatible(cid, 3, info.item_id, p.equip_type))
+                .find(|p| rule.compatible(cid, 3, a.armor_id, p.equip_type))
             else {
                 return Ok(None);
             };
@@ -49,20 +53,21 @@ pub(crate) async fn wear_exploration(
     };
     let previous = *slot;
     let mut changed = vec![];
-    if previous != 0 {
-        let Some(mut old) = items(tx, uid, true, &[previous].into())
-            .await?
-            .remove(&previous)
-        else {
-            return Ok(None);
-        };
-        match old.main_item.as_mut().and_then(|m| m.item.as_mut()) {
-            Some(Item::Weapon(w)) if tag == 2 => w.wearer_id = 0,
-            Some(Item::Armor(a)) if tag == 3 => a.wearer_id = 0,
-            _ => return Ok(None),
+    if previous != 0 && previous != key {
+        if let Some(mut old) = items(tx, uid, true, &[previous].into()).await?.remove(&previous) {
+            let owner = match old.main_item.as_mut().and_then(|m| m.item.as_mut()) {
+                Some(Item::Weapon(w)) if tag == 2 => Some(&mut w.wearer_id),
+                Some(Item::Armor(a)) if tag == 3 => Some(&mut a.wearer_id),
+                _ => None,
+            };
+            // An old preset can point at a discarded item or at an item
+            // already reassigned to another character.
+            if let Some(owner) = owner.filter(|wearer| **wearer == cid) {
+                *owner = 0;
+                save_item(tx, uid, previous, true, &old).await?;
+                changed.push(old);
+            }
         }
-        save_item(tx, uid, previous, true, &old).await?;
-        changed.push(old);
     }
     *slot = key;
     *wearer = cid;

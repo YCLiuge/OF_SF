@@ -8,6 +8,7 @@ from zipfile import ZipFile, ZIP_DEFLATED, ZipInfo
 BASE_SHA = "4fddc92edf77cd586e0a646c973f1bedb4094cccd56c25feb2ee8dae81c9defe"
 APP = "OverField-Server/app/"
 ART = "OverField-Server/resources/operator/"
+POSTERS = Path(__file__).resolve().parents[2] / "crates/game-server/content/recruit-posters.json"
 
 
 def adapt(name, data):
@@ -25,10 +26,18 @@ def adapt(name, data):
              "    def response(self, route, *, refresh_resources=False):\n        from realm_feature_assets import respond\n"
              "        return respond(self, route, self._feature_base_response, refresh_resources)\n\n"
              "    def _feature_base_response(self, route, *, refresh_resources=False):"),
+            ("        series = RESOURCE_SERIES[getattr(self, \"build\", BUILD)]\n        stock_bundle",
+             "        poster_recruitment = bool(config and config.get(\"poster_recruitment\") is True)\n"
+             "        series = RESOURCE_SERIES[getattr(self, \"build\", BUILD)]\n        stock_bundle"),
+            ("        with self.plaza_lock:\n            if config == self.plaza_config:",
+             "        if poster_recruitment:\n            config[\"poster_recruitment\"] = True\n"
+             "        with self.plaza_lock:\n            if config == self.plaza_config:"),
         ],
         "plaza_assets.py": [
             ("    restore_characters(node)", "    from realm_feature_assets import enabled\n"
-             '    if enabled("hidden-role-portraits"):\n        restore_characters(node)'),
+             '    if enabled("hidden-role-portraits"):\n        restore_characters(node)\n'
+             '    if config.get("poster_recruitment") is True:\n'
+             '        from recruit_poster_table import apply\n        apply(node)'),
             ("    artwork = (phone_case_assets.sprite_bundle(), *portrait_bundles())",
              "    from realm_feature_assets import enabled\n    artwork = ()\n"
              '    if enabled("phone-case-previews"):\n        artwork += (phone_case_assets.sprite_bundle(),)\n'
@@ -102,9 +111,11 @@ def build(original, dest, bridge):
                 data = updated
             put(new, name, data)
             manifest[name] = sha256(data).hexdigest()
-        for module in ("realm_feature_assets.py", "art_bundle.py"):
-            name = APP + module
-            data = Path(__file__).with_name(module).read_bytes()
+        for source in (Path(__file__).with_name("realm_feature_assets.py"),
+                       Path(__file__).with_name("art_bundle.py"),
+                       Path(__file__).with_name("recruit_poster_table.py"), POSTERS):
+            name = APP + source.name
+            data = source.read_bytes()
             put(new, name, data)
             put(cpp, name, data)
             manifest[name] = sha256(data).hexdigest()
