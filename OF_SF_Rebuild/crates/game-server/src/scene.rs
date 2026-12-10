@@ -14,7 +14,6 @@ mod passengers;
 mod starter;
 mod store;
 mod weather;
-pub(crate) use store::pet_name;
 pub use store::ChatStore;
 #[cfg(test)]
 mod tests;

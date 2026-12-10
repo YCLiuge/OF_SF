@@ -12,7 +12,7 @@ from time import monotonic,sleep
 def verify(port,game,sql,serving,legacy):
     from save_import_data import project
     from test_native_save_import import synthetic,world
-    from test_game_realm import login,join
+    from test_game_realm import MsgId,encode,login,join,next_msg,pb
     from test_native_gacha import call
     data=project(synthetic());data["identity"]["public_label"]=data["identity"].pop("uid")
     from rust_personal_assets import enrich,verify_rows,verify_undone,verify_character_grant
@@ -81,6 +81,12 @@ def verify(port,game,sql,serving,legacy):
         with closing(sock):
             main,_=join(sock);assert main.player_label==label and main.level==20 and main.exp==322 and main.world_level==2,main
             verify_rows(sql,uid,main)
+            pet_id=main.pet_instance_id
+            nickname="OFP_雪团"
+            request=pb.PetRenameReq(pet_instance_id=pet_id,name=nickname)
+            sock.sendall(encode(MsgId.PetRenameReq,request.SerializeToString(),8180))
+            renamed=next_msg(sock,MsgId.PetRenameRsp,pb.PetRenameRsp)
+            assert (renamed.status,renamed.pet_instance_id,renamed.name)==(1,pet_id,nickname),renamed
             assert main.birthday=="2001-01-02" and main.is_hide_birthday and main.sign=="原版签名"
             assert {c.character_id for c in main.characters}==original_roster,(sorted(c.character_id for c in main.characters),sorted(original_roster))
             verify_character_grant(sock,sql,uid,call,main)
@@ -97,9 +103,17 @@ def verify(port,game,sql,serving,legacy):
             assert monotonic()<until;sleep(.05)
         assert sql(f"SELECT state||':'||sealed FROM of_native_personal_receipts WHERE uid={uid}")==["applied:true"]
         assert sql(f"SELECT count(*) FROM of_native_import_delta WHERE uid={uid}")==["0"]
+        returning=check("login",credentials(win))
+        ticket=check("launch",{"ticket":returning["ticket"],"slot":returning["slot"]})["ticket"]
+        sock,_,_=login(game,ticket)
+        with closing(sock):
+            main,_=join(sock)
+            assert main.pet_instance_id==pet_id
+            pets=call(sock,"GetPet",8181,start_index=0,end_index=100)
+            assert any(pet.instance_id==pet_id and pet.name==nickname for pet in pets.pets)
         changed=check("change-password",{**credentials(win),"new_password":"changed-personal-password"})
         assert changed["changed"]
         check("import-undo",auth,401)
         assert post(port,"import-preview",raw=b"x"*(2*1024*1024+1))[0]==413
         assert post(port,"import-apply",raw=b"x"*2049)[0]==413
-    print("PASS original launcher projection counts; independent ticket, limits, competing identities, exact journal rollback, replay, restart, native restored player, sealing and password revocation")
+    print("PASS original launcher projection, competing identities, exact rollback, replay, restart, imported pet rename and fresh login, sealing and password revocation")

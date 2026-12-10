@@ -64,7 +64,7 @@ pub(crate) async fn pet_request(db:&PgPool,scene:&Scene,p:&Peer,q:&Packet)->Resu
     let mut save=tx.begin().await?;let (status,bytes)=match q.msg_id{
         4531=>{let mut r=pb::PetCaptureRsp::default();r.status=capture(&mut save,uid,scene.location(p).map(|s|s.0).unwrap_or_default(),decode(&q.body)?,&mut r,&mut out).await?;(r.status,r.encode_to_vec())}
         4533=>{let v:pb::PetRenameReq=decode(&q.body)?;let mut r=pb::PetRenameRsp::default();r.status='check:{let Some(mut d)=owned(&mut save,uid,v.pet_instance_id).await?else{break 'check 1811};
-            let Some(name)=crate::scene::pet_name(p,&v.name)else{break 'check 3};let Some(Item::Pet(pet))=d.main_item.as_mut().and_then(|m|m.item.as_mut())else{break 'check 1811};
+            let Some(name)=names::prepare(&v.name,|value|p.permits_profile_text(value))else{break 'check 3};let Some(Item::Pet(pet))=d.main_item.as_mut().and_then(|m|m.item.as_mut())else{break 'check 1811};
             pet.name=name.clone();if active==i64::from(v.pet_instance_id){visual=Some((pet.item_id,name.clone()));}r.name=name;r.pet_instance_id=v.pet_instance_id;store(&mut save,uid,v.pet_instance_id,&d).await?;out.push(pack(vec![d]));OK};(r.status,r.encode_to_vec())}
         4535=>{let mut r=pb::PetDecomposeRsp::default();r.status=release(&mut save,uid,active as u32,decode(&q.body)?,&mut r,&mut out).await?;(r.status,r.encode_to_vec())}
         4541=>{let v:pb::ChangePetReq=decode(&q.body)?;let mut r=pb::ChangePetRsp::default();r.status='check:{let target=if v.pet_instance_id==0{(0,String::new())}else{let Some(d)=owned(&mut save,uid,v.pet_instance_id).await?else{break 'check 1811};let v=pet(&d).unwrap();(v.item_id,v.name.clone())};

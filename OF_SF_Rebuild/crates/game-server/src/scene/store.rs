@@ -60,18 +60,6 @@ fn clean(s: &str) -> Option<String> {
     Some(clean.replace('<', "＜").replace('>', "＞"))
 }
 
-pub(crate) fn pet_name(p:&Peer,input:&str)->Option<String>{
-    if input.chars().count()>182||!p.permits_profile_text(input){return None}
-    let mut text=input.to_string();
-    if let Some(offset)=text.find(['\r','\n']){let count=if text.as_bytes().get(offset..offset+2)==Some(b"\r\n"){2}else{1};text.replace_range(offset..offset+count,"");}
-    if text.chars().count()>180{return None}
-    let text=text.replace(['\u{200b}','\u{feff}'],"");
-    if !p.permits_profile_text(&text){return None}
-    let name = clean(&text).filter(|s| !s.is_empty())?;
-    let compact = name.replace('_', "");
-    if compact.parse::<f64>().is_ok()||name.chars().all(char::is_numeric){return None}
-    Some(name)
-}
 impl ChatStore {
     pub async fn open(db: PgPool) -> anyhow::Result<Self> {
         sqlx::raw_sql(include_str!("chat.sql")).execute(&db).await?;

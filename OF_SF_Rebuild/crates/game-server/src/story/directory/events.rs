@@ -459,16 +459,18 @@ pub(super) async fn talk(
     q: pb::NpcTalkReq,
     frames: &mut Frames,
 ) -> Result<i32> {
-    let (map, _, raw, _) = scene.pose(p).context("missing player pose")?;
-    let pos = pb::Vector3::decode(raw)?;
     let open = scene.dungeon(p).is_none();
     let id = q.id;
-    if matches!(id, 1000341 | 1000351) {
-        if q.talk_type != 1 || map != 1 || !open {
+    if let Some((step, condition)) = match id {
+        1000341 => Some((100034, 11000341)),
+        1000351 => Some((100035, 11000351)),
+        _ => None,
+    } {
+        if q.talk_type != 1 || !open || scene.location(p).map(|(map, _)| map) != Some(1) {
             return Ok(3);
         }
-        let step = id / 10;
-        let qs = store::quests(tx, i64::from(p.player.uid), &[step - 1, step]).await?;
+        let uid = i64::from(p.player.uid);
+        let qs = store::quests(tx, uid, &[step - 1, step]).await?;
         if !qs.get(&(step - 1)).is_some_and(|v| v.status == 3) {
             return Ok(3);
         }
@@ -478,28 +480,15 @@ pub(super) async fn talk(
         if current.status == 3 {
             return Ok(1);
         }
-        if step == 100034 {
-            let dx = f64::from(pos.x) / 100. + 5.17;
-            let dz = f64::from(pos.z) / 100. - 31.79;
-            let (y, w) = (0.99981141, -0.01942035);
-            if !rotated(dx, dz, 1. - 2. * y * y, 2. * w * y, 2.)
-                || (f64::from(pos.y) / 100. - 9.11).abs() > 1.
-            {
-                return Ok(3);
-            }
-        }
-        if !super::super::badges::owned(tx, i64::from(p.player.uid), 101000000).await? {
+        // The jump trigger is detected by the client and can arrive before the
+        // next movement report. NpcTalkReq carries no position for this event.
+        if !super::super::badges::owned(tx, uid, 101000000).await? {
             return Ok(3);
         }
-        return checked(
-            tx,
-            p,
-            step,
-            if step == 100034 { 11000341 } else { 11000351 },
-            frames,
-        )
-        .await;
+        return checked(tx, p, step, condition, frames).await;
     }
+    let (map, _, raw, _) = scene.pose(p).context("missing player pose")?;
+    let pos = pb::Vector3::decode(raw)?;
     let entry = match id {
         1000211 => Some(0),
         1000221 => Some(1),

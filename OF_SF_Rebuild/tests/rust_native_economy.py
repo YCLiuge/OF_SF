@@ -238,7 +238,7 @@ def run(args):
                     assert prior.status==pb.StatusCode_INVITE_CODE_ALREADY_FILLED
                     from rust_native_life import exercise, pets, archaeology, restaurant, collections, gathering, ground, wishes
                     exercise(pb,MsgId,guest,guest_id,call,query,amount,args.legacy/"resources")
-                    selected_pet=pets(pb,MsgId,guest,guest_id,call,query,amount)
+                    selected_pet,pet_name=pets(pb,MsgId,guest,stream,guest_id,call,query,amount)
                     archaeology(pb,MsgId,guest,guest_id,call,query,args.legacy/"resources")
                     restaurant(pb,guest,guest_id,call,query,amount)
                     collections(pb,guest,guest_id,call,amount)
@@ -269,6 +269,8 @@ def run(args):
                     print("PASS queued offline gift delivered at real login with expired listing compensated once")
                     saved,_=call(guest,"PlayerMainData",60112)
                     assert saved.pet_instance_id==selected_pet
+                    page,_=call(guest,"GetPet",60117,start_index=0,end_index=100)
+                    assert any(pet.instance_id==selected_pet and pet.name==pet_name for pet in page.pets)
                     welcomed,_=call(guest,"RecallCodeUse",64,code=recall_code)
                     assert welcomed.status==pb.StatusCode_OK and {r.main_item.item_id:r.main_item.base_item.num for r in welcomed.rewards}=={102:500,125:50}
                 referral,_=call(stream,"ActivityRecallRewardClaim",65,activity_id=int(promoter)&0xffffffff,condition_id=80509001)

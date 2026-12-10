@@ -313,13 +313,25 @@ def run(args):
             next_msg(c,MsgId.SceneDataNotice,pb.SceneDataNotice)
             assert request(c,"AcceptQuest",762,**chapter_three)[0].quest.quest_id==100034
             assert mechanism(763,1000351)==3
+            assert request(c,"NpcTalk",764,id=1000341,talk_type=0)[0].status==3
+            # The client's physics event can precede its movement packet at the landing point.
             move(c,-517,3179)
-            assert mechanism(764,1000341)==3
+            jump, notices = request(c,"NpcTalk",765,id=1000341,talk_type=1)
+            assert jump.status==1 and notices.count(MsgId.QuestNotice)==1, (jump, notices)
             move(c,-517,3179,911)
-            assert mechanism(765,1000341)==1 and mechanism(766,1000351)==1
-            assert request(c,"ClaimQuestReward",767,**chapter_three)[0].quest.quest_id==100035
+            fifth = request(c,"AcceptQuest",770,**chapter_three)[0].quest
+            assert fifth.quest_id==100035 and fifth.status==1
+            assert request(c,"NpcTalk",765,id=1000341,talk_type=1)==(jump,[])
+            again, notices = request(c,"NpcTalk",769,id=1000341,talk_type=1)
+            assert again.status==1 and MsgId.QuestNotice not in notices
+            assert request(c,"AcceptQuest",771,**chapter_three)[0].quest==fifth
+            assert request(c,"ClaimQuestReward",772,**chapter_three)[0].status==3
+            assert mechanism(766,1000351)==1
+            third_reward = request(c,"ClaimQuestReward",767,**chapter_three)[0]
+            assert third_reward.status==1 and third_reward.quest.quest_id==100035 and third_reward.items
         with restart(binary) as (c,_,main,_):
             assert any({1000002,1000003}<=set(ch.rewarded_story_ids) for ch in main.quest_detail.chapters)
+            assert request(c,"ClaimQuestReward",773,**chapter_three)[0].status==207
             assert any(f.flag_id==15101 and f.status==1 for f in request(c,"ManualList",827)[0].flags)
             assert request(c,"ActivityQuestReward",828,activity_id=1001,param=1,is_progress=True)[0].status==207
             page=request(c,"AbilityBadgeList",768,scene_id=1)[0].ability_badge_pages[0]

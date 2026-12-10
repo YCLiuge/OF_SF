@@ -111,10 +111,13 @@ def exercise(pb, msg, stream, uid, call, query, amount, resources):
     print("PASS original wire six profession snapshots, paid study, acceleration, independent craft and gallery, milestone, fishing preview/cancel and one deferred settlement")
 
 
-def pets(pb,msg,stream,uid,call,query,amount):
+def pets(pb,msg,stream,observer,uid,call,query,amount):
+    from test_game_realm import encode, receive
+
     def ask(method,seq,**fields):
         return call(stream,method,seq,**fields)[0]
     assert ask("ChangeSceneChannel",60100,scene_id=1,channel_label=1).status==pb.StatusCode_OK
+    assert call(observer,"ChangeSceneChannel",60100,scene_id=1,channel_label=1)[0].status==pb.StatusCode_OK
     fields=dict(monster_id=1009,hp=1,max_hp=5,catch_area_id=0,catcher_id=200100007)
     def capture(seq,**changes):
         return ask("PetCapture",seq,**(fields|changes))
@@ -135,6 +138,39 @@ def pets(pb,msg,stream,uid,call,query,amount):
     renamed=ask("PetRename",60105,pet_instance_id=first.instance_id,name="云\u200b\r\n朵\ufeff")
     assert renamed.status==pb.StatusCode_OK and renamed.name=="云朵"
     assert ask("ChangePet",60106,pet_instance_id=first.instance_id).status==pb.StatusCode_OK
+    # Deployed pets must refresh both the owner's inventory and the same-room peer view.
+    chosen="OFT_云朵"
+    change=pb.PetRenameReq(pet_instance_id=first.instance_id,name="OFT_云\u200b\r\n朵\ufeff")
+    stream.sendall(encode(msg.PetRenameReq,change.SerializeToString(),60113))
+    bag_update=False
+    for _ in range(160):
+        head,data=receive(stream)
+        if head.msg_id==msg.PackNotice:
+            bag_update|=any(item.main_item.HasField("pet") and
+                            item.main_item.pet.instance_id==first.instance_id and
+                            item.main_item.pet.name==chosen for item in pb.PackNotice.FromString(data).items)
+        if head.msg_id==msg.PetRenameRsp and head.packet_id==60113:
+            reply=pb.PetRenameRsp.FromString(data)
+            assert reply.status==pb.StatusCode_OK and reply.pet_instance_id==first.instance_id and reply.name==chosen and bag_update, reply
+            break
+    else:
+        raise AssertionError("No deployed pet rename response")
+    for _ in range(160):
+        head,data=receive(observer)
+        if head.msg_id!=msg.ServerSceneSyncDataNotice:
+            continue
+        scene=pb.ServerSceneSyncDataNotice.FromString(data)
+        if any(action.action_type==pb.SceneActionType_UPDATA_PET and
+               action.player.pet_name==chosen and action.player.pet_item_id==first.item_id
+               for view in scene.data if view.player_id==uid for action in view.server_data):
+            break
+    else:
+        raise AssertionError("Observer did not see the renamed pet")
+    replay,notices=call(stream,"PetRename",60113,pet_instance_id=first.instance_id,name=change.name)
+    assert replay==reply and msg.PackNotice not in notices and msg.ServerSceneSyncDataNotice not in notices
+    assert ask("PetRename",60114,pet_instance_id=first.instance_id,name="Bearer token").status==pb.StatusCode_BAD_REQ
+    assert ask("PetRename",60115,pet_instance_id=first.instance_id,name="OF\u200bT_012345678901").status==pb.StatusCode_BAD_REQ
+    assert call(observer,"PetRename",60116,pet_instance_id=first.instance_id,name="别人的宠物")[0].status==pb.StatusCode_PET_NOT_FOUND
     assert ask("PetDecompose",60107,pet_instance_ids=[first.instance_id,second.instance_id]).status==pb.StatusCode_BAD_REQ
     released=ask("PetDecompose",60108,pet_instance_ids=[second.instance_id])
     assert released.status==pb.StatusCode_OK and released.items
@@ -143,7 +179,8 @@ def pets(pb,msg,stream,uid,call,query,amount):
     assert ask("ChangeSceneChannel",60110,scene_id=9999,channel_label=1).status==pb.StatusCode_OK
     restored,_=call(stream,"PlayerMainData",60111)
     assert restored.pet_instance_id==first.instance_id
-    return first.instance_id
+    print("PASS pet rename: Unity input, owner inventory, same-room scene, receipt replay and foreign ownership")
+    return first.instance_id,chosen
 
 
 def archaeology(pb,msg,stream,uid,call,query,resources):

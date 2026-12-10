@@ -1,4 +1,5 @@
 use super::{catalog, decode, invalid, seed, settle::Trade, Frames, Tx, OK};
+mod names;
 mod operations;
 pub(crate) use operations::pet_request;
 use crate::proto::{
