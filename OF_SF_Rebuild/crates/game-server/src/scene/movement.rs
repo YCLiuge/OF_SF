@@ -7,7 +7,8 @@ impl Scene {
         let cursor = entry.cursor.lock().unwrap();
         let (_, room) = cursor.location.as_ref().ok_or_else(gone)?;
         let uid = peer.player.uid;
-        let lead_id = {
+        let team = peer.room_team();
+        let (lead_id, projection) = {
             let mut room = room.lock().unwrap();
             let member = room.members.get_mut(&uid).ok_or_else(gone)?;
             if packet.packet_id != 0
@@ -18,14 +19,16 @@ impl Scene {
                 crate::telemetry::action_repeat(uid, 1203);
                 return Ok(());
             }
-            member.view.team.as_ref().and_then(|team| team.char1.as_ref()).ok_or_else(gone)?.char_id
+            let party = member.view.team.as_ref();
+            let lead_id = party.and_then(|team| team.char1.as_ref()).ok_or_else(gone)?.char_id;
+            (lead_id, crate::profile::roster::LegacyTeam::new(party))
         };
         // The cursor pins this sender's room. Decode outside the room lock so
         // unrelated players can update their movement in parallel.
         let raw = RecordReq::decode(packet.body.clone()).map_err(bad)?.data;
         let record = Record::decode(raw.clone()).map_err(bad)?;
         let (mut new_position, mut new_rotation) = (None, None);
-        let mut may_need_projection = record.actors.len() > 1;
+        let mut may_need_projection = projection.changes() || record.actors.len() > 1;
         for actor in record.actors {
             let actor = ActorRecord::decode(actor).map_err(bad)?;
             may_need_projection |= crate::profile::roster::hidden(actor.char_id);
@@ -73,7 +76,7 @@ impl Scene {
             return Ok(());
         }
         let projected = if may_need_projection {
-            crate::profile::roster::movement(&raw).map(|data| data.map(make_notice))
+            crate::profile::roster::movement(&raw, &projection).map(|data| data.map(make_notice))
         } else {
             Ok(None)
         };
@@ -82,7 +85,7 @@ impl Scene {
         // delivered untouched to a room containing only restored clients.
         let legacy = match projected {
             Ok(notice) => notice,
-            Err(error) if room.members.values().any(|member| !member.restored) => {
+            Err(error) if room.members.values().any(|member| !member.restored && member.peer.room_team() == team) => {
                 return Err(bad(error))
             }
             Err(_) => None,
@@ -95,15 +98,17 @@ impl Scene {
         // animation events, even when the current position is identical.
         member.last_record = (packet.packet_id != 0 && packet.body.len() <= 4096)
             .then(|| (packet.packet_id, packet.body.clone()));
-        for other in room.members.values() {
+        let mut recipients = 0;
+        for other in room.members.values().filter(|member| member.peer.room_team() == team) {
             let view = if other.restored {
                 &notice
             } else {
                 legacy.as_ref().unwrap_or(&notice)
             };
             view.offer(&other.peer);
+            recipients += 1;
         }
-        crate::telemetry::room_fanout(uid, 1206, room.members.len());
+        crate::telemetry::room_fanout(uid, 1206, recipients);
         Ok(())
     }
 }

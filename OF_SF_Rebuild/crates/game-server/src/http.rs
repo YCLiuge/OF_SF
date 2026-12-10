@@ -226,6 +226,13 @@ async fn serve_one(
                 Some(id)
             }else{None};
             match serde_json::from_slice(&body){
+                Ok(v) if matches!(path,"/local/v1/accounts/mod-bind"|"/local/v1/accounts/mod-revoke")=>{
+                    let Some(extension)=rt.mod_extension.as_ref() else{
+                        return response(&mut stream,503,json!({"error":"mod_unavailable"})).await;
+                    };
+                    extension.launcher_control(&rt.accounts.pool,&rt.scene,path.ends_with("/mod-revoke"),v)
+                        .await.unwrap_or_else(|Failure(code,why)|(code,json!({"error":why})))
+                },
                 Ok(v) if matches!(path,"/local/v1/accounts/prepare"|"/local/v1/accounts/attach")=>{
                     if source.is_some(){(403,json!({"error":"native_account_mode_disabled"}))}
                     else{crate::accounts::seats::request(&rt.accounts,path.rsplit('/').next().unwrap(),v,endpoints).await.unwrap_or_else(|Failure(code,why)|(code,json!({"error":why})))}

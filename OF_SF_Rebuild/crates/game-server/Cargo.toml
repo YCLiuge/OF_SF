@@ -7,6 +7,7 @@ edition = "2021"
 anyhow = "1"
 rebuild-gateway = { path = "../gateway", default-features = false }
 rebuild-world = { path = "../world" }
+of-mod-protocol = { path = "../mod-protocol" }
 base64 = "0.22"
 prost = "0.13"
 rusqlite = { version = "0.32", features = ["bundled"] }
@@ -35,7 +36,7 @@ zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2
 lz4_flex = { version = "0.13", default-features = false, features = ["safe-decode", "std"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version="0.61.2", features=["Win32_Foundation","Win32_NetworkManagement_IpHelper","Win32_System_Threading","Win32_System_Console","Win32_System_Kernel","Win32_Networking_WinHttp","Wdk_System_Threading","Win32_Security_Authorization","Win32_Storage_FileSystem"] }
+windows-sys = { version="0.61.2", features=["Win32_Foundation","Win32_NetworkManagement_IpHelper","Win32_System_Threading","Win32_System_Console","Win32_System_Kernel","Win32_Networking_WinHttp","Wdk_System_Threading","Win32_Security_Authorization","Win32_Storage_FileSystem","Win32_System_Pipes"] }
 
 [target.'cfg(not(windows))'.dependencies]
 rustls-pemfile = "2"

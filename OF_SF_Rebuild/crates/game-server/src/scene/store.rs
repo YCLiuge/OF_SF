@@ -3,26 +3,42 @@ use sqlx::PgPool;
 use tokio::sync::{mpsc, oneshot};
 use unicode_normalization::UnicodeNormalization;
 
-#[derive(Clone, Copy)]
-struct Stream {
-    kind: i32,
-    room: i64,
-    sub: i64,
+mod receipts;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Stream {
+    pub(super) kind: i32,
+    pub(super) room: i64,
+    pub(super) sub: i64,
+}
+pub(super) struct Saved {
+    pub(super) stream: Stream,
+    pub(super) status: i32,
+    pub(super) seq: Option<u64>,
+    pub(super) message: pb::ChatMsgData,
 }
 struct Append {
     stream: Stream,
     peer: Peer,
     target: u32,
     message: pb::ChatMsgData,
-    result: oneshot::Sender<anyhow::Result<(i32, pb::ChatMsgData)>>,
-    published: oneshot::Receiver<()>,
+    delivery: Delivery,
+}
+enum Delivery {
+    Native {
+        result: oneshot::Sender<anyhow::Result<Saved>>,
+        published: oneshot::Receiver<()>,
+    },
+    Extension(receipts::ExtensionAppend),
 }
 enum Command {
     Send(Append),
+    Extension(Append),
     Reserve(oneshot::Sender<()>, oneshot::Receiver<()>),
 }
 enum Publication {
-    Message(Append, anyhow::Result<i32>),
+    Message(Append, anyhow::Result<(i32, Option<u64>)>),
+    Extension(Append, receipts::Outcome),
     Barrier(
         oneshot::Sender<()>,
         oneshot::Receiver<()>,
@@ -98,8 +114,17 @@ impl ChatStore {
         while let Some(item) = incoming.recv().await {
             match item {
                 Publication::Message(job, status) => {
-                    let _ = job.result.send(status.map(|s| (s, job.message)));
-                    let _ = job.published.await;
+                    let Delivery::Native { result, published } = job.delivery else { unreachable!() };
+                    let _ = result.send(status.map(|(status, seq)| Saved {
+                        stream: job.stream,
+                        status,
+                        seq,
+                        message: job.message,
+                    }));
+                    let _ = published.await;
+                }
+                Publication::Extension(job, outcome) => {
+                    receipts::publish(job, outcome);
                 }
                 Publication::Barrier(ready, finished, release) => {
                     let _ = ready.send(());
@@ -131,6 +156,12 @@ impl ChatStore {
                     }
                     let _ = done.await;
                 }
+                Command::Extension(mut job) => {
+                    let result = receipts::submit(&db, &mut job).await;
+                    if out.send(Publication::Extension(job, result)).await.is_err() {
+                        return;
+                    }
+                }
                 Command::Send(first) => {
                     let mut jobs = vec![first];
                     // Take only already queued work. A lone message never pays a batch timer.
@@ -159,7 +190,7 @@ impl ChatStore {
             }
         }
     }
-    async fn batch(db: &PgPool, jobs: &mut [Append]) -> anyhow::Result<Vec<i32>> {
+    async fn batch(db: &PgPool, jobs: &mut [Append]) -> anyhow::Result<Vec<(i32, Option<u64>)>> {
         let mut tx = db.begin().await?;
         let authors = jobs
             .iter()
@@ -181,23 +212,23 @@ impl ChatStore {
                 job.message.name.clone_from(name);
                 job.message.head = *head as u32;
                 let status=Self::append(&mut tx, job).await?;
-                if status==1 && job.message.expression!=0{
+                if status.0==1 && job.message.expression!=0{
                     let frames=crate::economy::prayer::record_one(&mut tx,i64::from(job.peer.player.uid),74,&[],1,Some(522001)).await?;
                     crate::economy::prayer::queue(&mut tx,&job.peer,frames).await?;
                 }
                 statuses.push(status);
             } else {
-                statuses.push(2)
+                statuses.push((2, None))
             }
         }
         tx.commit().await?;
         Ok(statuses)
     }
-    async fn append(tx: &mut sqlx::PgConnection, job: &Append) -> anyhow::Result<i32> {
+    async fn append(tx: &mut sqlx::PgConnection, job: &Append) -> sqlx::Result<(i32, Option<u64>)> {
         let uid = i64::from(job.peer.player.uid);
         let expression = job.message.expression;
         if expression != 0 && !emotes::unlocked(tx, uid, expression).await? {
-            return Ok(pb::StatusCode::CfgNotFound as i32);
+            return Ok((pb::StatusCode::CfgNotFound as i32, None));
         }
         let st = job.stream;
         if st.kind == 2 {
@@ -207,12 +238,12 @@ impl ChatStore {
                     .fetch_optional(&mut *tx)
                     .await?;
             if found.is_none() || uid == i64::from(job.target) {
-                return Ok(11);
+                return Ok((11, None));
             }
             let blocked:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM of_native_friends WHERE status=3 AND ((owner=$1 AND other_uid=$2) OR (owner=$2 AND other_uid=$1)))")
                 .bind(uid).bind(i64::from(job.target)).fetch_one(&mut *tx).await?;
             if blocked {
-                return Ok(790);
+                return Ok((790, None));
             }
         }
         let now = job.message.send_time;
@@ -226,19 +257,23 @@ impl ChatStore {
         .fetch_one(&mut *tx)
         .await?;
         if recent {
-            return Ok(3);
+            return Ok((3, None));
         }
         if st.kind != 2 {
             let same: i64 = sqlx::query_scalar("SELECT count(*) FROM of_native_messages WHERE sender=$1 AND kind=$2 AND room=$3 AND subroom=$4 AND sent>$5 AND content=$6 AND expression=$7")
                 .bind(uid).bind(st.kind).bind(st.room).bind(st.sub).bind(now-90000)
                 .bind(&job.message.text).bind(i64::from(expression)).fetch_one(&mut *tx).await?;
             if same >= 3 {
-                return Ok(3);
+                return Ok((3, None));
             }
         }
-        let seq:i64=sqlx::query_scalar("INSERT INTO of_native_messages(kind,room,subroom,sender,sent,body,content,expression) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING seq")
+        let origin = match &job.delivery {
+            Delivery::Native { .. } => "",
+            Delivery::Extension(data) => data.module.as_str(),
+        };
+        let seq:i64=sqlx::query_scalar("INSERT INTO of_native_messages(kind,room,subroom,sender,sent,body,content,expression,origin_module) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING seq")
             .bind(st.kind).bind(st.room).bind(st.sub).bind(uid).bind(now).bind(job.message.encode_to_vec())
-            .bind(&job.message.text).bind(i64::from(expression)).fetch_one(&mut *tx).await?;
+            .bind(&job.message.text).bind(i64::from(expression)).bind(origin).fetch_one(&mut *tx).await?;
         if st.kind == 2 {
             for (a, b, seen) in [
                 (uid, i64::from(job.target), seq),
@@ -250,9 +285,9 @@ impl ChatStore {
         }
         sqlx::query("DELETE FROM of_native_messages WHERE seq IN (SELECT seq FROM of_native_messages WHERE kind=$1 AND room=$2 AND subroom=$3 ORDER BY seq DESC OFFSET 100)")
             .bind(st.kind).bind(st.room).bind(st.sub).execute(&mut *tx).await?;
-        Ok(1)
+        Ok((1, Some(seq as u64)))
     }
-    fn stream(scene: &Scene, peer: &Peer, kind: i32, target: u32) -> io::Result<Stream> {
+    pub(super) fn stream(scene: &Scene, peer: &Peer, kind: i32, target: u32) -> io::Result<Stream> {
         let entry = scene.entry(peer)?;
         let cursor = entry.cursor.lock().unwrap();
         let uid = i64::from(peer.player.uid);
@@ -292,7 +327,7 @@ impl ChatStore {
         text: String,
         expression: u32,
     ) -> anyhow::Result<(
-        oneshot::Receiver<anyhow::Result<(i32, pb::ChatMsgData)>>,
+        oneshot::Receiver<anyhow::Result<Saved>>,
         oneshot::Sender<()>,
     )> {
         let stream = Self::stream(scene, peer, kind, target)?;
@@ -310,8 +345,7 @@ impl ChatStore {
                     send_time: millis(),
                     ..Default::default()
                 },
-                result: reply,
-                published,
+                delivery: Delivery::Native { result: reply, published },
             }))
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))?;
@@ -358,6 +392,40 @@ impl ChatStore {
         drop(channel);
         drop(permit);
         Ok(())
+    }
+    pub(crate) async fn mod_chat_history(
+        &self,
+        scene: &Scene,
+        peer: &Peer,
+        consent: u64,
+        scope: ModScope,
+    ) -> Result<(ModFeed, Vec<of_mod_protocol::extension::PublicChatCommitted>), of_mod_protocol::extension::Failure> {
+        use crate::mod_extension::failure;
+        use of_mod_protocol::extension::ErrorCode;
+        let (kind, channel) = match scope.key {
+            ModKey::Nearby(id) => (0, id),
+            ModKey::World(id) => (1, id),
+            _ => return Err(failure(ErrorCode::InvalidArgument)),
+        };
+        let stream = Stream { kind, room: i64::from(channel), sub: 0 };
+        let (ready, turn) = oneshot::channel();
+        let (_permit, finished) = oneshot::channel();
+        self.lane(stream).try_send(Command::Reserve(ready, finished))
+            .map_err(|_| failure(ErrorCode::Overloaded))?;
+        turn.await.map_err(|_| failure(ErrorCode::Unavailable))?;
+        scene.mod_chat_feed(peer, consent, scope, None)?;
+        let rows: Vec<(i64, Vec<u8>, String)> = sqlx::query_as(
+            "SELECT seq,body,origin_module FROM of_native_messages
+            WHERE kind=$1 AND room=$2 AND subroom=0 ORDER BY seq DESC LIMIT 100",
+        ).bind(kind).bind(stream.room).fetch_all(&self.db).await
+            .map_err(|_| failure(ErrorCode::Unavailable))?;
+        let feed = scene.mod_chat_feed(peer, consent, scope, None)?;
+        let rows = rows.into_iter().rev().map(|(seq, bytes, origin)| {
+            let mut msg = pb::ChatMsgData::decode(bytes.as_slice()).map_err(|_| failure(ErrorCode::Unavailable))?;
+            emotes::display(&mut msg);
+            Ok(mod_view::committed(stream, seq as u64, &msg, origin))
+        }).collect::<Result<_, _>>()?;
+        Ok((feed, rows))
     }
     /// Restore retained transcripts and unread DM indicators after native scene initialization.
     pub async fn sync(&self, scene: &Scene, peer: &Peer) -> anyhow::Result<()> {
@@ -474,11 +542,11 @@ impl ChatStore {
         let (rx, ack) = self
             .enqueue(scene, peer, req.r#type, req.player_id, text, req.expression)
             .await?;
-        let (status, msg) = rx.await??;
-        if status == 1 {
-            scene.publish_chat(peer, packet.packet_id, req.r#type, req.player_id, msg)?;
+        let saved = rx.await??;
+        if saved.status == 1 {
+            scene.publish_saved_chat(peer, packet.packet_id, req.player_id, saved)?;
         } else {
-            reject(status)?;
+            reject(saved.status)?;
         }
         let _ = ack.send(());
         Ok(true)

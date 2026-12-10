@@ -71,10 +71,12 @@ impl Scene {
         let mut view = home.clone();
         view.team = Some(team);
         let mut room = Room::default();
+        c.room_access = self.mod_revision();
         room.members.insert(
             p.player.uid,
             Member {
                 peer: p.clone(),
+                mod_generation: c.room_access,
                 restored: crate::profile::roster::restored(&p.resource_version),
                 view,
                 seat: None,
@@ -84,6 +86,9 @@ impl Scene {
         );
         c.instance = Some(Visit { did, home });
         c.location = Some((key, Arc::new(Mutex::new(room))));
+        if c.mod_consent.is_some() {
+            self.mod_access_changed();
+        }
         Ok(())
     }
     pub fn end_instance(&self, p: &Peer) -> io::Result<()> {

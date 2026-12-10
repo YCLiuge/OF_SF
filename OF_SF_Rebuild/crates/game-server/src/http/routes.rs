@@ -9,6 +9,8 @@ const ACCOUNTS: &[&str] = &[
     "change-password",
     "bind",
     "launch",
+    "mod-bind",
+    "mod-revoke",
     "claim-gift",
     "import-preview",
     "import-apply",

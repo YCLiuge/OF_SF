@@ -7,6 +7,9 @@ struct Handler{target:SocketAddr,reply:u32,permits:Semaphore}
 #[derive(Default)]
 pub struct Mods(HashMap<u32,Handler>);
 impl Mods{
+    pub(crate) fn conflicts(&self, numbers: &[u32]) -> bool {
+        self.0.iter().any(|(request, handler)| numbers.contains(request) || numbers.contains(&handler.reply))
+    }
     pub fn load(path:Option<&Path>)->anyhow::Result<Self>{
         let mut handlers=Self::default();
         let Some(path)=path else{return Ok(handlers)};

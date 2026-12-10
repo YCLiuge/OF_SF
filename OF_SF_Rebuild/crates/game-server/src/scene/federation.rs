@@ -66,7 +66,7 @@ impl Scene {
                         if local.over_limit() {
                             break;
                         }
-                        if !member.peer.is_disconnected() {
+                        if !member.peer.is_disconnected() && member.peer.room_team() == 0 {
                             local.observe(key, &member.view);
                         }
                     }
@@ -122,14 +122,14 @@ impl Scene {
                 }
                 let fallback;
                 let frames = if same(room.remote.as_ref(), before) {
-                    prepared.as_deref().unwrap_or_default()
+                    prepared.as_ref()
                 } else {
                     fallback = projection::frames(room.remote.as_deref(), after.map(Arc::as_ref));
-                    &fallback
+                    Some(&fallback)
                 };
-                for frame in frames {
-                    for member in room.members.values() {
-                        frame.offer(&member.peer);
+                if let Some(frames) = frames {
+                    for member in room.members.values().filter(|m| m.peer.room_team() == 0) {
+                        frames.offer(&member.peer, member.restored);
                     }
                 }
                 room.remote = after.cloned();

@@ -94,6 +94,10 @@ impl Scene {
         }
         if cursor.world != channel {
             self.unsubscribe(peer, cursor.world, true);
+            cursor.world_access = self.mod_revision();
+            if cursor.mod_consent.is_some() {
+                self.mod_access_changed();
+            }
         }
         cursor.world = channel;
         let world = self.chat_channel(channel, true);
@@ -109,60 +113,88 @@ impl Scene {
         )?;
         emit_history(peer, 1, &world.history)
     }
+    #[cfg(test)]
     pub(super) fn publish_chat(
         &self,
         peer: &Peer,
         packet_id: u32,
         kind: i32,
         target_uid: u32,
-        mut msg: pb::ChatMsgData,
+        message: pb::ChatMsgData,
     ) -> io::Result<()> {
-        let e = self.entry(peer)?;
-        let cursor = e.cursor.lock().unwrap();
+        let stream = store::ChatStore::stream(self, peer, kind, target_uid)?;
+        self.publish_saved_chat(peer, packet_id, target_uid, store::Saved {
+            stream, status: 1, seq: None, message,
+        })
+    }
+    pub(super) fn publish_public(
+        &self,
+        peer: &Peer,
+        stream: store::Stream,
+        seq: Option<u64>,
+        mut msg: pb::ChatMsgData,
+        origin: String,
+    ) -> io::Result<String> {
         emotes::display(&mut msg);
         let text = msg.text.clone();
         let notice = crate::network::Broadcast::new(1936, wire(pb::ChatMsgNotice {
             status: 1,
-            r#type: kind,
+            r#type: stream.kind,
             msg: Some(msg.clone()),
         }))?;
-        match kind {
-            0 | 1 => {
-                let channel = if kind == 0 {
-                    cursor.location.as_ref().ok_or_else(gone)?.0 .1
-                } else {
-                    cursor.world
-                };
-                let group = self.chat_channel(channel, kind == 1);
-                let mut group = group.lock().unwrap();
-                remember(&mut group.history, msg);
-                let mut recipients = 0;
-                for other in group.members.values() {
-                    if other.player.uid != peer.player.uid {
-                        notice.offer(other);
-                        recipients += 1;
-                    }
-                }
-                crate::telemetry::room_fanout(peer.player.uid, 1936, recipients);
-            }
-            _ => {
-                // Do not take two cursor locks. Opposite DMs can run concurrently.
-                drop(cursor);
-                let target = self.players[target_uid as usize % 64]
-                    .lock()
-                    .unwrap()
-                    .get(&target_uid)
-                    .cloned();
-                if let Some(target) = target {
-                    let dest = target.cursor.lock().unwrap();
-                    if let Some((_, room)) = &dest.location {
-                        if let Some(other) = room.lock().unwrap().members.get(&target_uid) {
-                            notice.offer(&other.peer);
-                        }
-                    }
-                }
+        let group = self.chat_channel(stream.room as u32, stream.kind == 1);
+        let mut group = group.lock().unwrap();
+        if let (Some(journal), Some(seq)) = (&mut group.mod_journal, seq) {
+            journal.push(mod_view::committed(stream, seq, &msg, origin));
+            self.mod_changed();
+        }
+        remember(&mut group.history, msg);
+        let mut recipients = 0;
+        for other in group.members.values() {
+            if other.player.uid != peer.player.uid {
+                notice.offer(other);
+                recipients += 1;
             }
         }
+        crate::telemetry::room_fanout(peer.player.uid, 1936, recipients);
+        Ok(text)
+    }
+    pub(super) fn publish_saved_chat(
+        &self,
+        peer: &Peer,
+        packet_id: u32,
+        target_uid: u32,
+        saved: store::Saved,
+    ) -> io::Result<()> {
+        let mut msg = saved.message;
+        let kind = saved.stream.kind;
+        let text = if kind != 2 {
+            self.publish_public(peer, saved.stream, saved.seq, msg, String::new())?
+        } else {
+            self.entry(peer)?;
+            emotes::display(&mut msg);
+            let text = msg.text.clone();
+            let notice = crate::network::Broadcast::new(1936, wire(pb::ChatMsgNotice {
+                status: 1,
+                r#type: kind,
+                msg: Some(msg),
+            }))?;
+            // Do not take two cursor locks. Opposite DMs can run concurrently.
+            let target = self.players[target_uid as usize % 64]
+                .lock()
+                .unwrap()
+                .get(&target_uid)
+                .cloned();
+            if let Some(target) = target {
+                let dest = target.cursor.lock().unwrap();
+                if let Some((_, room)) = &dest.location {
+                    if let Some(other) = room.lock().unwrap().members.get(&target_uid) {
+                        notice.offer(&other.peer);
+                    }
+                }
+            }
+            text
+        };
         peer.send(
             1934,
             packet_id,

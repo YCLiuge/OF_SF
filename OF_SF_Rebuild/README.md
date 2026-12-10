@@ -4,6 +4,12 @@
 
 开放服接受自定义客户端版本和 Mod。玩家用账号或角色票据登录，无须上报安装包指纹或提交 Mod 清单。原启动器可继续发现区服、取票和重连。跨节点公开场景可与旧版 WORLD/1 节点互通。
 
+## 可选 Mod 服务与角色显示
+
+玩家使用受管 Mod 时，Launcher 可从所选区服下载签名发布代，在独立游戏目录载入宿主。区服用同一套 Rust 程序分别运行实时服务和只读文件服务，既有 Mod 的频道与文件端口保留原协议。玩家在 Alt+9 主动绑定后，主服按当前角色和在线会话处理公开聊天。私人房间和私聊沿用各自边界。[服务与协议](crates/mod-service/README.md) · [内容发布](crates/mod-service/PUBLISHING.md) · [Windows 部署与回退](tools/windows/MOD-SERVICES.md)
+
+同房玩家的进场、移动和重连使用一致的角色映射。历史队长离开现有角色列表时，主服从有效角色构造显示快照。旧客户端遇到多个隐藏角色时，每名队友使用不同的兼容模型。[可见性回归](tests/rust_scene_visibility.py)
+
 ## 源码构建
 
 在本目录执行下面的命令。Windows x64 需要 Rust stable、MSVC C++ 工具链及 Windows SDK。

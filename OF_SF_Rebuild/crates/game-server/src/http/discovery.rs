@@ -3,6 +3,7 @@ use crate::accounts::REALM;
 use anyhow::{anyhow, ensure, Context, Result};
 use serde_json::{json, Value};
 use sqlx::{PgConnection, PgPool};
+use std::io::Read;
 use std::{
     collections::HashSet,
     env,
@@ -82,9 +83,110 @@ fn lines<T: Eq + std::hash::Hash + Clone>(
     Ok(values)
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ModContent {
+    origin: String,
+    realm: String,
+    channel: String,
+    public_key: String,
+    #[serde(default)]
+    same_origin: bool,
+    module: Option<String>,
+}
+
+/// Only these public fields are advertised. The operator config is read once at startup.
+fn mod_content(reader: impl Read) -> Result<Value> {
+    let mut bytes = Vec::new();
+    reader.take(8193).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= 8192, "content discovery exceeds 8 KiB");
+    let config: ModContent = serde_json::from_slice(&bytes)?;
+    for name in [&config.realm, &config.channel].into_iter().chain(config.module.iter()) {
+        ensure!(
+            !name.is_empty() && name.len() <= 128 && name != "." && name != ".."
+                && name.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.')),
+            "invalid public content path segment"
+        );
+    }
+    let key = hex::decode(config.public_key)?;
+    ensure!(key.len() == 65 && key[0] == 4, "expected an uncompressed P-256 public key");
+    let origin = origin(&config.origin)?;
+    let mut public = json!({
+        "origin": origin,
+        "realm": config.realm,
+        "channel": config.channel,
+        "publicKey": hex::encode(key)
+    });
+    if config.same_origin {
+        public["sameOrigin"] = true.into();
+    }
+    if let Some(module) = config.module {
+        public["module"] = module.into();
+        if config.same_origin {
+            public["sessionSameOrigin"] = true.into();
+        } else {
+            public["sessionUrl"] = format!("wss://{}/mod/v1/session", &origin["https://".len()..]).into();
+        }
+    }
+    Ok(public)
+}
+
 pub(super) struct Discovery {
     pub document: Value,
     hosts: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> Value {
+        json!({
+            "realm":"ofsf", "channel":"stable", "origin":"https://MOD.example/",
+            "publicKey":format!("04{}", "ac".repeat(64)), "operatorNote":"private"
+        })
+    }
+
+    #[test]
+    fn only_public_content_fields_enter_discovery() {
+        let raw = config();
+        let public = mod_content(raw.to_string().as_bytes()).unwrap();
+        assert_eq!(public["origin"], "https://mod.example:443");
+        assert_eq!(public["publicKey"], raw["publicKey"]);
+        assert_eq!(public.as_object().unwrap().len(), 4);
+        assert!(public.get("operatorNote").is_none());
+    }
+
+    #[test]
+    fn rejects_incoherent_optional_content_config() {
+        for (key, value) in [
+            ("realm", ".."),
+            ("channel", "stable/next"),
+            ("origin", "https://example.com/admin"),
+            ("origin", "http://example.com"),
+            ("publicKey", "04abcdef"),
+        ] {
+            let mut raw = config();
+            raw[key] = value.into();
+            assert!(mod_content(raw.to_string().as_bytes()).is_err());
+        }
+        assert!(mod_content(vec![b' '; 8193].as_slice()).is_err());
+    }
+
+    #[test]
+    fn multi_line_players_can_reuse_the_verified_realm_for_both_transports() {
+        let mut raw = config();
+        raw["sameOrigin"] = true.into();
+        raw["module"] = "logic_main".into();
+        let public = mod_content(raw.to_string().as_bytes()).unwrap();
+        assert_eq!(public["module"], "logic_main");
+        assert_eq!(public["sameOrigin"], true);
+        assert_eq!(public["sessionSameOrigin"], true);
+        assert!(public.get("sessionUrl").is_none());
+        raw["sameOrigin"] = false.into();
+        let independent = mod_content(raw.to_string().as_bytes()).unwrap();
+        assert_eq!(independent["sessionUrl"], "wss://mod.example:443/mod/v1/session");
+    }
 }
 
 impl Discovery {
@@ -124,6 +226,12 @@ impl Discovery {
             "game_protocol":"overfield-packethead-protobuf","client_version":"1.1.12",
             "account_features":["captcha_lookup_v1","password_change_v1","first_launch_wait_v1","nickname_check_v1"],
             "save_import_features":["pets","field_progress","public_uid_label","fishing_rods","profile_sign","badge_tree","profile_birthday","achievement_history","map_achievement_history","home_furniture","appearance_selection"]});
+        if let Some(path) = env::var_os("OFSF_MOD_CONTENT_CONFIG") {
+            match std::fs::File::open(path).map_err(anyhow::Error::from).and_then(mod_content) {
+                Ok(public) => document["modContent"] = public,
+                Err(error) => eprintln!("Optional Mod content discovery disabled: {error}"),
+            }
+        }
         if !ports.is_empty() || !endpoints.is_empty() {
             let mut tx = pool.begin().await?;
             let fresh: [u8; 16] = rand::random();

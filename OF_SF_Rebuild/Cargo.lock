@@ -893,6 +893,7 @@ dependencies = [
  "jpeg-decoder",
  "lz4_flex",
  "md-5",
+ "of-mod-protocol",
  "percent-encoding",
  "png",
  "prost",
@@ -915,6 +916,32 @@ dependencies = [
  "url",
  "windows-sys 0.61.2",
  "zip",
+]
+
+[[package]]
+name = "of-mod-protocol"
+version = "0.1.0"
+dependencies = [
+ "prost",
+]
+
+[[package]]
+name = "of-mod-service"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "hex",
+ "of-mod-protocol",
+ "prost",
+ "rand",
+ "ring",
+ "serde",
+ "serde_json",
+ "sha2",
+ "time",
+ "tokio",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

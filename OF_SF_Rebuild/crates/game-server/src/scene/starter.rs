@@ -215,14 +215,20 @@ impl Scene {
             (starter.char_id == id).then(|| starter.clone())
         };
         let pet=items.iter().filter_map(|d|d.main_item.as_ref()?.item.as_ref()).find_map(|i|match i{Item::Pet(p) if main.pet_instance_id!=0&&p.instance_id==main.pet_instance_id=>Some(p),_=>None});
+        let mut team = pb::SceneTeam {
+            char1: member(if team.char1 == 0 { 101001 } else { team.char1 }),
+            char2: member(team.char2),
+            char3: member(team.char3),
+        };
+        if team.char1.is_none() {
+            team.char1 = team.char2.take().or_else(|| team.char3.take())
+                .or_else(|| member(101001))
+                .or_else(|| main.characters.iter().find(|c| c.character_id != 0).map(|c| equipped(c, &gear)));
+        }
         pb::ScenePlayer {
             pet_item_id:pet.map_or(0,|p|p.item_id),pet_name:pet.map_or_else(String::new,|p|p.name.clone()),
             player_name: main.player_name.clone(),
-            team: Some(pb::SceneTeam {
-                char1: member(if team.char1 == 0 { 101001 } else { team.char1 }),
-                char2: member(team.char2),
-                char3: member(team.char3),
-            }),
+            team: Some(team),
             phone_case: main.phone_case,
             avatar_frame: main.appearance.as_ref().map_or(0, |a| a.avatar_frame),
             ..Default::default()

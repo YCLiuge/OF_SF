@@ -40,7 +40,14 @@ def run(path,internal=False,legacy=None):
                 dest=stage/p
                 dest.parent.mkdir(parents=True,exist_ok=True)
                 dest.write_bytes(raw)
-        if {p.name for p in stage.rglob("*.exe")}!={"of-game-server.exe"} or list(stage.rglob("*.py")):
+        declared = json.loads((stage/"NATIVE-COVERAGE.json").read_bytes()).get("mod_executables")
+        allowed = {"of-game-server.exe"}
+        if declared is not None:
+            expected = {"of-mod-service.exe", "rebuild-mod-ingress.exe"}
+            if set(declared) != expected or any(sums.get(name) != declared[name] for name in expected):
+                raise ValueError("Invalid packaged Mod service executables")
+            allowed.update(expected)
+        if {p.relative_to(stage).as_posix() for p in stage.rglob("*.exe")}!=allowed or list(stage.rglob("*.py")):
             raise ValueError("Found an unexpected runtime or script")
         for required in ("of-game-server.exe","vcruntime140.dll","RUST_SERVER.md","resources/data/Item.json"):
             assert (stage/required).is_file(), required

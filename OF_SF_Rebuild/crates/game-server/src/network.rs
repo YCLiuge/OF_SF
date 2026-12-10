@@ -175,7 +175,7 @@ pub(crate) async fn acquire_owner(
     }
 }
 pub fn kick_through(uid: u32, epoch: i64) -> bool {
-    current_peer(uid).is_some_and(|p| p.player.epoch <= epoch && !p.closed.send_replace(true))
+    current_peer(uid).is_some_and(|p| p.player.epoch <= epoch && p.mark_closed())
 }
 
 struct Outbound {
@@ -236,6 +236,7 @@ pub struct Peer {
     pub(crate) referral_dirty: Arc<std::sync::atomic::AtomicBool>,
     queue: mpsc::Sender<Outbound>,
     closed: watch::Sender<bool>,
+    mod_authority: Arc<std::sync::OnceLock<Arc<crate::scene::ModAuthority>>>,
     draining: Arc<AtomicBool>,
     bytes: Arc<Semaphore>,
     total: Arc<OutputBudget>,
@@ -248,6 +249,24 @@ fn fingerprint(text: &str) -> Option<(usize, [u8; 32])> {
         .then(|| (text.len(), Sha256::digest(text.as_bytes()).into()))
 }
 impl Peer {
+    pub(crate) fn mod_session_active(&self) -> bool {
+        !*self.closed.borrow() && !self.draining.load(Ordering::Acquire)
+    }
+    pub(crate) fn attach_mod_authority(&self, authority: &Arc<crate::scene::ModAuthority>) {
+        self.mod_authority.get_or_init(|| authority.clone());
+    }
+    fn invalidate_mod_authority(&self) {
+        if let Some(authority) = self.mod_authority.get() {
+            authority.invalidate();
+        }
+    }
+    fn mark_closed(&self) -> bool {
+        if self.closed.send_replace(true) {
+            return false;
+        }
+        self.invalidate_mod_authority();
+        true
+    }
     pub(crate) fn permits_profile_text(&self, value: &str) -> bool {
         use sha2::{Digest, Sha256};
         if !self.player.slot.is_empty() && value.contains(&self.player.slot) {
@@ -312,6 +331,7 @@ impl Peer {
                 referral_dirty: Arc::default(),
                 queue,
                 closed,
+                mod_authority: Arc::default(),
                 draining: Arc::new(AtomicBool::new(false)),
                 bytes: Arc::new(Semaphore::new(PEER_BYTES)),
                 total,
@@ -339,8 +359,11 @@ impl Peer {
         if self.draining.load(Ordering::Acquire) {
             return Ok(false);
         }
-        if msg_id == 1010 && self.draining.swap(true, Ordering::AcqRel) {
-            return Ok(false);
+        if msg_id == 1010 {
+            if self.draining.swap(true, Ordering::AcqRel) {
+                return Ok(false);
+            }
+            self.invalidate_mod_authority();
         }
         let weight = (body.len() + 32) as u32;
         let queued = (|| {
@@ -377,7 +400,7 @@ impl Peer {
             if msg_id != 1010 && self.draining.load(Ordering::Acquire) {
                 return Ok(false);
             }
-            if !self.closed.send_replace(true) {
+            if self.mark_closed() {
                 PRESSURE_CLOSES.fetch_add(1, Ordering::Relaxed);
             }
             return Err(io::ErrorKind::WouldBlock.into());
@@ -386,7 +409,7 @@ impl Peer {
     }
 
     pub fn disconnect(&self) {
-        self.closed.send_replace(true);
+        self.mark_closed();
     }
 
     pub(crate) fn is_disconnected(&self) -> bool {
@@ -852,10 +875,15 @@ async fn connection<
         old.disconnect();
     }
     let writer_close = peer.closed.clone();
+    let writer_authority = peer.mod_authority.clone();
     let close = writer_close.subscribe();
     let pump = tokio::spawn(async move {
         let result = writer(w, outgoing, close, WRITE_TIMEOUT).await;
-        writer_close.send_replace(true);
+        if !writer_close.send_replace(true) {
+            if let Some(authority) = writer_authority.get() {
+                authority.invalidate();
+            }
+        }
         result
     });
     let verified = peer.send(

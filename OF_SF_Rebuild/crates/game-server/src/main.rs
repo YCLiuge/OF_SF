@@ -11,6 +11,7 @@ mod import;
 mod identities;
 mod management;
 mod message_ids;
+mod mod_extension;
 mod mods;
 mod multiplayer;
 mod network;
@@ -98,6 +99,16 @@ async fn run(settings:settings::Settings,workers:settings::Workers) -> Result<()
     let game_socket = TcpListener::bind(game).await?;
     let http_socket = TcpListener::bind(api).await?;
     let (stop, watch) = watch::channel(false);
+    let mod_task = runtime.mod_extension.as_ref().map(|_| {
+        let runtime = runtime.clone();
+        let stop = watch.clone();
+        tokio::spawn(async move {
+            tokio::join!(
+                mod_extension::Extension::run(runtime.clone(), stop.clone()),
+                runtime.chat.maintain_receipts(stop),
+            );
+        })
+    });
     let world_tasks=scene::federation::start(runtime.clone(),watch.clone()).await?;
     let admin_stop=Arc::new(tokio::sync::Notify::new());
     let admin_listener=management::prepare(runtime.clone(),admissions.clone(),admin_stop.clone(),
@@ -151,6 +162,7 @@ async fn run(settings:settings::Settings,workers:settings::Workers) -> Result<()
     m?;
     rounds_task.await?;
     snapshot_task.await?;
+    if let Some(task) = mod_task { task.await?; }
     for task in world_tasks {task.await??;}
     anyhow::ensure!(!lost_owner,"lost PostgreSQL realm ownership");
     Ok(())

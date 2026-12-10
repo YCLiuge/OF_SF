@@ -53,6 +53,125 @@ fn request(msg: u32, data: impl Message) -> Packet {
 }
 
 #[test]
+fn extension_room_watch_has_individual_access_and_common_membership() {
+    use of_mod_protocol::extension::{member_changed::Kind, stream_event::Body, Capability, ErrorCode, PublicChatKind};
+    let scene = Scene::new();
+    scene.enable_mod_view();
+    let (a, _a_out) = peer(1000001, 1, 1);
+    let (b, _b_out) = peer(1000002, 2, 1);
+    let (c, _c_out) = peer(1000003, 3, 2);
+    scene.join(&a).unwrap();
+    scene.join(&b).unwrap();
+    scene.join(&c).unwrap();
+    let cap = Capability::SceneMembersWatch;
+    let access = |who: &Peer| {
+        let consent = scene.mod_consent(who, 1 << cap as u8).unwrap();
+        let scope = scene.with_mod_role(who, consent, cap, |role| {
+            Ok(role.scope(cap, PublicChatKind::Unspecified).unwrap())
+        }).unwrap();
+        (consent, scope)
+    };
+    let (a_consent, a_scope) = access(&a);
+    let (b_consent, b_scope) = access(&b);
+    let (c_consent, c_scope) = access(&c);
+    assert_eq!(a_scope.key, b_scope.key);
+    assert_ne!(a_scope.access, b_scope.access);
+    assert_ne!(b_scope.key, c_scope.key);
+    let (feed, snapshot) = scene.mod_room_feed(&a, a_consent, a_scope, None, true).unwrap();
+    let (same, _) = scene.mod_room_feed(&b, b_consent, b_scope, None, false).unwrap();
+    assert_eq!(feed.generation, same.generation);
+    let snapshot = snapshot.unwrap();
+    assert_eq!(snapshot.iter().map(|m| m.role_uid).collect::<Vec<_>>(), [a.player.uid, b.player.uid]);
+    let wrong_room = scene.mod_room_feed(&c, c_consent, a_scope, None, true).err().unwrap();
+    assert_eq!(wrong_room.code, ErrorCode::ScopeChanged as i32);
+    scene.transfer_selected(&a, 5, (9999, 2), 1, 0).unwrap();
+    let denied = scene.mod_room_feed(&a, a_consent, a_scope, None, false).err().unwrap();
+    assert_eq!(denied.code, ErrorCode::ScopeChanged as i32);
+    let (next, _) = scene.mod_room_feed(&b, b_consent, b_scope, Some((feed.generation, feed.sequence)), false).unwrap();
+    let [(_, Body::MemberChanged(left))] = next.updates.as_slice() else { panic!("expected one member departure") };
+    assert_eq!(left.kind, Kind::Left as i32);
+    assert_eq!(left.member, Some(snapshot[0]));
+    scene.mod_consent(&b, 0).unwrap();
+    let revoked = scene.mod_room_feed(&b, b_consent, b_scope, None, false).err().unwrap();
+    assert_eq!(revoked.code, ErrorCode::BindRequired as i32);
+}
+
+#[tokio::test]
+#[ignore = "Requires OFSF_DATABASE_URL with CREATE SCHEMA"]
+async fn postgres_extension_receipts_survive_reply_loss_and_scope_changes() -> anyhow::Result<()> {
+    use of_mod_protocol::extension::{Capability, ErrorCode, PublicChatKind, SendPublicChat};
+    use sqlx::{postgres::{PgConnectOptions, PgPoolOptions}, PgPool};
+    use std::str::FromStr;
+    let url = std::env::var("OFSF_DATABASE_URL")?;
+    let admin = PgPool::connect(&url).await?;
+    let schema = format!("mod_chat_test_{:032x}", rand::random::<u128>());
+    sqlx::query(&format!("CREATE SCHEMA {schema}")).execute(&admin).await?;
+    let opts = PgConnectOptions::from_str(&url)?.options([("search_path", schema.as_str())]);
+    let pool = PgPoolOptions::new().max_connections(3).connect_with(opts).await?;
+    sqlx::raw_sql(include_str!("../schema.sql")).execute(&pool).await?;
+    for slot in ["1", "2", "3"] {
+        sqlx::query("INSERT INTO of_native_players(slot,username,name,name_key,salt,verifier,epoch) VALUES($1,$1,$1,$1,'a','b',1)")
+            .bind(slot).execute(&pool).await?;
+    }
+    let scene = Arc::new(Scene::new());
+    scene.enable_mod_view();
+    let chat = ChatStore::open(pool.clone()).await?;
+    let (a, mut sender) = peer(1000001, 1, 1);
+    let (b, mut observer) = peer(1000002, 2, 1);
+    let (c, mut outside) = peer(1000003, 3, 2);
+    scene.join(&a)?;
+    scene.join(&b)?;
+    scene.join(&c)?;
+    for output in [&mut sender, &mut observer, &mut outside] { drain(output); }
+    let cap = Capability::ChatPublicSend;
+    let grant = scene.mod_consent(&a, 1 << cap as u8).unwrap();
+    let scope = scene.with_mod_role(&a, grant, cap, |role| Ok(role.scopes()[0])).unwrap();
+    assert_eq!(scope.stream.unwrap().kind, PublicChatKind::Nearby as i32);
+    let command = |time: i64, low: u8| {
+        let mut id = [0; 16];
+        id[..6].copy_from_slice(&time.to_be_bytes()[2..]);
+        id[6] = 0x70;
+        id[8] = 0x80;
+        id[15] = low;
+        id.to_vec()
+    };
+    let req = SendPublicChat {
+        binding_id: 90, expected_stream: scope.stream,
+        expected_access_generation: scope.access_generation,
+        command_id: command(millis(), 1), text: "公开聊天".into(),
+    };
+    let submit = |req| chat.submit_extension(scene.clone(), &a, grant, "realm", "mod", req);
+    let lost_reply = submit(req.clone()).unwrap();
+    drop(lost_reply);
+    let receipt = submit(req.clone()).unwrap().await?.unwrap();
+    let notice = observer.try_recv()?;
+    assert_eq!(notice.msg_id, 1936);
+    assert_eq!(pb::ChatMsgNotice::decode(notice.body)?.msg.unwrap().text, "公开聊天");
+    assert!(observer.try_recv().is_err() && sender.try_recv().is_err() && outside.try_recv().is_err());
+    let (stored, origin): (i64, String) = sqlx::query_as("SELECT seq,origin_module FROM of_native_messages")
+        .fetch_one(&pool).await?;
+    assert_eq!((stored as u64, origin.as_str()), (receipt.message_id, "mod"));
+    scene.transfer_selected(&a, 10, (9999, 2), 1, 0)?;
+    assert_eq!(submit(req.clone()).unwrap().await?.unwrap(), receipt);
+    let altered = SendPublicChat { text: "different".into(), ..req.clone() };
+    assert_eq!(submit(altered).unwrap().await?.unwrap_err().code, ErrorCode::CommandConflict as i32);
+    let stale = SendPublicChat { command_id: command(millis(), 2), ..req.clone() };
+    assert_eq!(submit(stale).unwrap().await?.unwrap_err().code, ErrorCode::ScopeChanged as i32);
+    let expired = SendPublicChat { command_id: command(millis() - 6 * 60 * 1000, 3), ..req.clone() };
+    assert_eq!(submit(expired.clone()).unwrap().await?.unwrap_err().code, ErrorCode::CommandExpired as i32);
+    let watermarks: i64 = sqlx::query_scalar("SELECT count(*) FROM of_mod_chat_receipt_watermarks").fetch_one(&pool).await?;
+    assert_eq!(watermarks, 1);
+    assert_eq!(submit(expired).unwrap().await?.unwrap_err().code, ErrorCode::CommandExpired as i32);
+    scene.mod_consent(&a, 0).unwrap();
+    assert_eq!(submit(req).err().unwrap().code, ErrorCode::BindRequired as i32);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM of_native_messages").fetch_one(&pool).await?, 1);
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT count(*) FROM of_mod_chat_receipts").fetch_one(&pool).await?, 1);
+    pool.close().await;
+    sqlx::query(&format!("DROP SCHEMA {schema} CASCADE")).execute(&admin).await?;
+    Ok(())
+}
+
+#[test]
 fn snapshot_movement_transfer_and_old_disconnect() {
     let scene = Scene::new();
     let (a, mut a_out) = peer(1000001, 1, 1);
@@ -179,6 +298,93 @@ fn snapshot_movement_transfer_and_old_disconnect() {
     scene.join(&replacement).unwrap();
     scene.leave(&a);
     assert_eq!(scene.location(&replacement), Some((9999, 2)));
+}
+
+#[test]
+fn public_room_visibility_follows_round_entry_exit_and_movement() {
+    let scene = Scene::new();
+    let (round, mut round_out) = peer(1000001, 1, 1);
+    let (public, mut public_out) = peer(1000002, 2, 1);
+    scene.join(&round).unwrap();
+    scene.join(&public).unwrap();
+    drain(&mut round_out);
+    drain(&mut public_out);
+    scene.set_round_room(&round, 37);
+    let change = public_out.try_recv().unwrap();
+    let left = pb::ServerSceneSyncDataNotice::decode(change.body).unwrap();
+    assert_eq!(left.data[0].player_id, round.player.uid);
+    assert_eq!(left.data[0].server_data[0].action_type, pb::SceneActionType::Leave as i32);
+
+    let (joining_public, mut public_join) = peer(1000003, 3, 1);
+    scene.join(&joining_public).unwrap();
+    let roster = pb::SceneDataNotice::decode(public_join.try_recv().unwrap().body).unwrap().data.unwrap();
+    assert_eq!(roster.players.iter().map(|p| p.player_id).collect::<Vec<_>>(), [joining_public.player.uid, public.player.uid]);
+    assert!(drain(&mut round_out).is_empty());
+    let (joining_round, mut round_join) = peer(1000004, 4, 1);
+    scene.set_round_room(&joining_round, 37);
+    scene.join(&joining_round).unwrap();
+    let roster = pb::SceneDataNotice::decode(round_join.try_recv().unwrap().body).unwrap().data.unwrap();
+    assert_eq!(roster.players.iter().map(|p| p.player_id).collect::<Vec<_>>(), [joining_round.player.uid, round.player.uid]);
+    for out in [&mut round_out, &mut public_out, &mut public_join, &mut round_join] { drain(out); }
+    let move_packet = request(1203, messages::RecordReq {
+        data: wire(pb::PlayerRecorderData {
+            char_recorder_data_lst: vec![pb::CharacterRecorderData {
+                char_id: 101001,
+                pos: Some(pb::Vector3 { x: 123, ..Default::default() }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        }),
+    });
+    scene.handle(&round, &move_packet).unwrap();
+    assert_eq!(round_join.try_recv().unwrap().msg_id, 1206);
+    assert!(public_out.try_recv().is_err() && public_join.try_recv().is_err());
+    scene.set_round_room(&round, 0);
+    for out in [&mut public_out, &mut public_join] {
+        let entered = pb::ServerSceneSyncDataNotice::decode(out.try_recv().unwrap().body).unwrap();
+        assert_eq!(entered.data[0].player_id, round.player.uid);
+        let data = &entered.data[0].server_data[0];
+        assert_eq!(data.action_type, pb::SceneActionType::Enter as i32);
+        assert_eq!(data.player.as_ref().unwrap().team.as_ref().unwrap().char1.as_ref().unwrap().pos.unwrap().x, 123);
+    }
+}
+
+#[test]
+fn legacy_team_donors_are_unique_in_scene_and_movement() {
+    let scene = Scene::new();
+    let (mut source, mut source_out) = peer(1000001, 1, 1);
+    source.resource_version = Arc::from("5000-01-01-00-00-00");
+    let (legacy, mut legacy_out) = peer(1000002, 2, 1);
+    scene.join(&legacy).unwrap();
+    drain(&mut legacy_out);
+    let member = |char_id| Some(pb::SceneCharacter { char_id, ..Default::default() });
+    let actor = pb::ScenePlayer {
+        team: Some(pb::SceneTeam {
+            char1: member(202003), char2: member(202004), char3: member(101001),
+        }),
+        ..Default::default()
+    };
+    scene.join_actor_in_world(&source, actor, None, 1, 1).unwrap();
+    let entered = pb::ServerSceneSyncDataNotice::decode(legacy_out.try_recv().unwrap().body).unwrap();
+    let team = entered.data[0].server_data[0].player.as_ref().unwrap().team.as_ref().unwrap();
+    assert_eq!((team.char1.as_ref().unwrap().char_id, team.char2.as_ref().unwrap().char_id), (202001, 202002));
+    assert_eq!(team.char2.as_ref().unwrap().outfit_preset.as_ref().unwrap().clothes, 4022023);
+    drain(&mut source_out);
+    let record = |ids: [u32; 2]| {
+        let mut encoded = pb::PlayerRecorderData {
+            char_recorder_data_lst: ids.into_iter().map(|char_id| pb::CharacterRecorderData {
+                char_id, ..Default::default()
+            }).collect(),
+            ..Default::default()
+        }.encode_to_vec();
+        encoded.extend_from_slice(&[0xa8, 0x06, 0x2b]);
+        Bytes::from(encoded)
+    };
+    scene.handle(&source, &request(1203, messages::RecordReq { data: record([202003, 202004]) })).unwrap();
+    for (out, ids) in [(&mut source_out, [202003, 202004]), (&mut legacy_out, [202001, 202002])] {
+        let msg = messages::MovementNotice::decode(out.try_recv().unwrap().body).unwrap();
+        assert_eq!(msg.data.unwrap().data, record(ids));
+    }
 }
 
 #[test]
@@ -552,8 +758,8 @@ async fn postgres_offline_chat_restarts_with_unread_and_pair_isolation() -> anyh
     // Hold the FIRST broadcast permission. The second SQL commit must be visible
     // before releasing it, and neither its native delivery nor receipt may pass it.
     let (one, ack1) = chat.enqueue(&scene, &a, 1, 0, "first".into(), 0).await?;
-    let (status, one) = one.await??;
-    assert_eq!(status, 1);
+    let one = one.await??;
+    assert_eq!(one.status, 1);
     let (mut two, ack2) = chat.enqueue(&scene, &b, 1, 0, "second".into(), 0).await?;
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
@@ -574,11 +780,11 @@ async fn postgres_offline_chat_restarts_with_unread_and_pair_isolation() -> anyh
         Err(tokio::sync::oneshot::error::TryRecvError::Empty)
     ));
     assert!(drain(&mut third).is_empty());
-    scene.publish_chat(&a, 8, 1, 0, one)?;
+    scene.publish_saved_chat(&a, 8, 0, one)?;
     drop(ack1);
-    let (status, two) = two.await??;
-    assert_eq!(status, 1);
-    scene.publish_chat(&b, 9, 1, 0, two)?;
+    let two = two.await??;
+    assert_eq!(two.status, 1);
+    scene.publish_saved_chat(&b, 9, 0, two)?;
     drop(ack2);
     for expected in ["first", "second"] {
         let item = third.try_recv()?;

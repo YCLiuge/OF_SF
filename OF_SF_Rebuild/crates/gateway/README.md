@@ -13,6 +13,32 @@ cargo build --release -p rebuild-gateway
 .\target\release\rebuild-gateway.exe --listen 0.0.0.0:18443 --game 127.0.0.1:11033 --http 127.0.0.1:18881 --state D:\realm-data --cert D:\certs\public.pem --key D:\certs\private.pem
 ```
 
+## 选配 Mod 公网入口
+
+在运行玩家 TLS 监听的进程设置以下变量。地址为 `of-mod-service` 两个独立的本机入口，内容进程对应 `--http-listen`，实时进程对应 `--ws-listen`。`of-game-server.exe --tls-listen` 和独立 `rebuild-gateway.exe` 使用相同配置。省略变量或设为空时关闭对应路由。
+
+| 进程环境变量 | 示例 | 玩家入口 |
+|---|---|---|
+| `OFSF_MOD_PUBLIC_CONTENT_TARGET` | `127.0.0.1:19001` | `GET` / `HEAD /mod/v1/realms/{realm}/channels/{channel}/current`，`GET` / `HEAD /mod/v1/objects/{sha256}` |
+| `OFSF_MOD_PUBLIC_REALTIME_TARGET` | `127.0.0.1:19002` | `wss://<玩家入口>/mod/v1/session`，子协议 `ofsf.mod.player.v1` |
+
+网关按固定路由重建内部请求。内容保留 Range 和缓存条件字段，实时入口保留协议握手字段。请求的 Cookie、Authorization、转发地址和 WebSocket 扩展字段在入口丢弃，WebSocket 另拒绝浏览器 Origin。托管实时连接在 TLS 升级后的首个二进制消息提交角色票据。
+
+内容最多 32 条并发，实时最多 64 条并发，达到各自上限时返回 HTTP 429。两类流量在 TLS 握手分类后释放公共准入位，各自管理连接和时限。内容连接空闲上限 45 秒，单次传送最多 10 分钟，实时连接双向空闲上限 90 秒。目标端口必须属于明确配置的回环地址，并与公共 TLS、账号端口和另一 Mod 服务入口分开。配置错误会记录日志并关闭相应 Mod 路由，既有游戏和账号路由继续运行。
+
+```powershell
+cargo build -p rebuild-gateway -p of-mod-service
+python -B crates/gateway/tests/mod_public_tls.py --gateway target/debug/rebuild-gateway.exe --mod-service target/debug/of-mod-service.exe --openssl C:\Tools\openssl.exe
+```
+
+现有入口由 Python `player_gateway.py` 终结 TLS 时，将两个目标变量放入独立的 `rebuild-mod-ingress.exe --listen 127.0.0.1:19003` 进程。用 `compat/mod-ingress/stage_player_gateway.py` 按现有源文件 SHA-256 生成一份补丁副本，再将该副本、`player_gateway_mod.py` 与内容为 `{"port":19003}` 的 `mod-public-ingress.json` 放到对应发行的 Python `app` 目录。也可在 Python 网关进程设置 `OFSF_MOD_PUBLIC_INGRESS=127.0.0.1:19003`。原来的四个玩家入口继续处理 TLS、来源识别、账户和游戏，只有允许的 Mod 路由进入回环代理。禁用时将 `OFSF_MOD_PUBLIC_INGRESS` 设为空，或移除配置文件并重启相应 Python 入口。
+
+```powershell
+cargo build --release -p rebuild-gateway --bin rebuild-mod-ingress --no-default-features
+```
+
+## 游戏与账号协议回归
+
 网关默认接受 16,384 个连接。真实可用人数还取决于后端的准入、线程模型及业务处理能力。运行原版协议回归需要已补齐依赖及资源的旧服目录和本机 OpenSSL。测试会在临时目录中签发 CA、启动独立的旧区服和新的 Rust 进程，通过客户端原有协议完成登录、续连与进图。
 
 ```powershell

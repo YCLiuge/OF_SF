@@ -31,7 +31,7 @@ from realm_resource_versions import PLAN, BASE, CODE_BUNDLES
 GET = {PLAN, *(BASE + r for r in CODE_BUNDLES), "/local/v1/region", "/private/plaza", "/private/gifts", "/private/maintenance"} | of_contracts.ROUTES
 IMPORT_PREVIEW = "/local/v1/accounts/import-preview"
 POST = {"/local/v1/accounts/"+action for action in ("challenge","lookup","check-nickname","register","login","change-password","bind","launch","claim-gift",
-                                                   "import-preview", "import-apply", "import-undo")}
+                                                   "import-preview", "import-apply", "import-undo", "mod-bind", "mod-revoke")}
 ATTACHMENT = re.compile(r"/private/(?:releases|notice-images)/[0-9a-f]{64}\Z")
 
 

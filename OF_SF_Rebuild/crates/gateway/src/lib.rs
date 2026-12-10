@@ -3,6 +3,8 @@ mod admission;
 pub use admission::Admission;
 mod game;
 pub use game::native_ticket;
+mod mod_public;
+pub use mod_public::serve_loopback as serve_mod_loopback;
 mod transport;
 
 use std::{fs::File, future::Future, io::{self,BufReader as FileReader},net::SocketAddr,path::Path,sync::Arc,time::Duration};
@@ -37,6 +39,8 @@ async fn connection<F, Fut>(
     peer: SocketAddr,
     acceptor: TlsAcceptor,
     accounts: Arc<account::Accounts>,
+    mods: Arc<mod_public::PublicMods>,
+    permit: admission::ConnectionSlot,
     game: F,
     mut drain: tokio::sync::watch::Receiver<bool>,
 ) -> io::Result<()>
@@ -54,6 +58,11 @@ where F: FnOnce(GameRead,GameWrite)->Fut, Fut: Future<Output=io::Result<()>> {
         accounts
             .serve(&mut reader, &mut writer, peer.ip(), None)
             .await
+    } else if let Some(request) = mod_public::Request::from_line(&route) {
+        // Once classified, Mod connections use separate budgets for the entire request or session.
+        drop(permit);
+        until_stop(&mut drain, mods.serve(request, &mut reader, &mut writer))
+            .await.unwrap_or(Ok(()))
     } else if route.ends_with(b" HTTP/1.1\r\n") || route.ends_with(b" HTTP/1.0\r\n") {
         accounts
             .serve(&mut reader, &mut writer, peer.ip(), Some(route))
@@ -84,7 +93,9 @@ pub async fn serve_with_admission(listener:TcpListener,acceptor:TlsAcceptor,http
 pub async fn serve_with_game<F, Fut>(listener:TcpListener,acceptor:TlsAcceptor,http:SocketAddr,key:[u8;32],admissions:Arc<Admission>,shutdown:impl Future,game:F) -> io::Result<()>
 where F: Fn(GameRead,GameWrite)->Fut + Clone + Send + 'static, Fut:Future<Output=io::Result<()>>+Send+'static {
     let accounts=Arc::new(account::Accounts::new(http,key,admissions.usage().0));
-    println!("Gateway listening on {}", listener.local_addr()?);
+    let address = listener.local_addr()?;
+    let mods = Arc::new(mod_public::PublicMods::configured(&[address.port(), http.port()]));
+    println!("Gateway listening on {address}");
     tokio::pin!(shutdown);
     let mut clients = tokio::task::JoinSet::new();
     let (stop,drain)=tokio::sync::watch::channel(false);
@@ -108,11 +119,11 @@ where F: Fn(GameRead,GameWrite)->Fut + Clone + Send + 'static, Fut:Future<Output
         };
         let tls = acceptor.clone();
         let accounts = accounts.clone();
+        let mods = mods.clone();
         let game = game.clone();
         let drain=drain.clone();
         clients.spawn(async move {
-            let _permit = permit;
-            let _ = connection(socket, address, tls, accounts, game,drain).await;
+            let _ = connection(socket, address, tls, accounts, mods, permit, game, drain).await;
         });
     }
     stop.send_replace(true);

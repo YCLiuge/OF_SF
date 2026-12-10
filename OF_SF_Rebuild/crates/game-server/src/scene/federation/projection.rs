@@ -1,9 +1,9 @@
 //! Share unchanged per-source room slices between polls and local scene resets.
 use super::{
-    actor::{Actor, Updates, View},
+    actor::{Actor, Frames, Updates, View},
     Key,
 };
-use crate::network::{Broadcast, Peer};
+use crate::network::Peer;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, OnceLock},
@@ -95,18 +95,17 @@ impl Group {
 
 pub(in crate::scene) struct RemoteView {
     sources: BTreeMap<String, Arc<View>>,
-    enters: OnceLock<Vec<Broadcast>>,
+    enters: OnceLock<Frames>,
 }
 
 impl RemoteView {
     pub(in crate::scene) fn enter(&self, peer: &Peer) {
-        for frame in self.enters.get_or_init(|| frames(None, Some(self))) {
-            frame.offer(peer);
-        }
+        self.enters.get_or_init(|| frames(None, Some(self)))
+            .offer(peer, crate::profile::roster::restored(&peer.resource_version));
     }
 }
 
-pub(super) fn frames(before: Option<&RemoteView>, after: Option<&RemoteView>) -> Vec<Broadcast> {
+pub(super) fn frames(before: Option<&RemoteView>, after: Option<&RemoteView>) -> Frames {
     let mut changes = Updates::default();
     let empty = View::new();
     if let Some(before) = before {

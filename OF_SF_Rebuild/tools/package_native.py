@@ -13,13 +13,16 @@ from protocol_coverage import audit
 from http_coverage import verify_evidence
 
 
-def native_notices():
+def native_notices(include_mod_service=False):
     raw = subprocess.check_output(["cargo", "metadata", "--locked", "--offline", "--format-version", "1",
                                    "--filter-platform", "x86_64-pc-windows-msvc"], cwd=ROOT)
     metadata = json.loads(raw)
     packages = {p["id"]: p for p in metadata["packages"]}
     nodes = {n["id"]: n for n in metadata["resolve"]["nodes"]}
-    pending = [next(p["id"] for p in packages.values() if p["name"] == "of-game-server")]
+    roots = {"of-game-server"}
+    if include_mod_service:
+        roots.update(("of-mod-service", "rebuild-gateway"))
+    pending = [p["id"] for p in packages.values() if p["name"] in roots and not p["source"]]
     visited = set()
     while pending:
         key = pending.pop()
@@ -53,12 +56,24 @@ def native_notices():
     return "\n".join(full).encode("utf-8")
 
 
-def files(legacy,build):
-    binary = read_under(build,"of-game-server.exe")
+def windows_x64(binary, name):
     off, = struct.unpack_from("<I", binary, 0x3c)
     if binary[:2] != b"MZ" or binary[off:off+6] != b"PE\0\0\x64\x86" or struct.unpack_from("<H",binary,off+24)[0] != 0x20b:
-        raise ValueError("Expected a Windows x64 of-game-server.exe")
-    yield "of-game-server.exe", binary
+        raise ValueError(f"Expected a Windows x64 {name}")
+    return binary
+
+
+def files(legacy, build, mod_service=False):
+    name = "of-game-server.exe"
+    yield name, windows_x64(read_under(build, name), name)
+    if mod_service:
+        for name in ("of-mod-service.exe", "rebuild-mod-ingress.exe"):
+            yield name, windows_x64(read_under(build, name), name)
+        for name in ("crates/mod-service/README.md", "crates/mod-service/PUBLISHING.md",
+                     "crates/gateway/README.md", "compat/managed-mod/README.md",
+                     "tools/windows/Manage-ModServices.ps1", "tools/windows/MOD-SERVICES.md",
+                     "tools/windows/mod-services.example.json", "tools/windows/Get-GameModTaskSid.ps1"):
+            yield name, read_under(ROOT, name)
     registry = (ROOT/"crates/game-server/content/feature-assets.json").read_bytes()
     yield "feature-assets/catalog.json",registry
     features = json.loads(registry)
@@ -76,7 +91,7 @@ def files(legacy,build):
         yield guide, read_under(ROOT, guide)
     yield "LICENSE", read_under(ROOT,"LICENSE")
     yield "LICENSE-of-ps.txt", read_under(ROOT,"LICENSE-of-ps.txt")
-    yield "RUST-NOTICES.txt", native_notices()
+    yield "RUST-NOTICES.txt", native_notices(mod_service)
     observed = {p.relative_to(legacy).as_posix() for p in (legacy/"resources/data").rglob("*") if p.is_file() and p.suffix.lower()==".json"}
     catalog = set()
     dependencies = {"runtime-win64/vcruntime140.dll":"vcruntime140.dll",
@@ -108,7 +123,7 @@ def files(legacy,build):
         raise ValueError("Resource catalog or Microsoft runtime missing from original manifest")
 
 
-def package(output, legacy, build, expected=None, internal=False,http_evidence=None):
+def package(output, legacy, build, expected=None, internal=False,http_evidence=None, mod_service=False):
     output=output.resolve()
     if internal and not output.is_relative_to((ROOT/".local").resolve()):
         raise ValueError("Internal candidates must be written under OF_SF_Rebuild/.local")
@@ -123,9 +138,14 @@ def package(output, legacy, build, expected=None, internal=False,http_evidence=N
         raise ValueError(f"Release blocked: {missing_game} original game, {len(missing_admin)} management and {len(result['missing_http'])} HTTP entries have no native route")
     metadata={"status":"internal-candidate" if internal else "release",
               "executable_sha256":validated, "protocol":result}
+    if mod_service:
+        metadata["mod_executables"] = {
+            name: sha256(read_under(build, name)).hexdigest()
+            for name in ("of-mod-service.exe", "rebuild-mod-ingress.exe")
+        }
     if not internal:metadata["http_verification"]=verify_evidence(http_evidence,binary,result["http_routes"])
     def pinned(legacy,build):
-        for name,data in files(legacy,build):
+        for name,data in files(legacy,build,mod_service):
             if name=="of-game-server.exe" and sha256(data).hexdigest()!=validated:
                 raise ValueError("Executable changed during the route audit")
             yield name,data
@@ -140,6 +160,7 @@ if __name__ == "__main__":
     parser.add_argument("--legacy",type=Path,default=ROOT.parent/"OverField-Server")
     parser.add_argument("--expect-exe-sha256",help="Pin packaging to the validated release binary")
     parser.add_argument("--http-evidence",type=Path,help="Verification output from tools/verify_native_http.py for the same binary")
+    parser.add_argument("--with-mod-service",action="store_true",help="Include the independent Windows realtime, content and loopback ingress services")
     parser.add_argument("--internal-candidate",action="store_true",help="Create an explicitly marked internal test ZIP under .local even if routes remain missing")
     args=parser.parse_args()
-    package(args.output,args.legacy.resolve(strict=True),args.build_dir.resolve(strict=True),args.expect_exe_sha256,args.internal_candidate,args.http_evidence)
+    package(args.output,args.legacy.resolve(strict=True),args.build_dir.resolve(strict=True),args.expect_exe_sha256,args.internal_candidate,args.http_evidence,args.with_mod_service)

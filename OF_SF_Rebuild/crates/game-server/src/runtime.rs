@@ -4,12 +4,12 @@ mod dispatch;
 
 use crate::{accounts::Accounts,auth::Player,economy,mods::Mods,network::{GameRuntime,Peer},profile::Profiles,scene::{ChatStore,Scene},wire::Packet};
 use sqlx::{PgPool,Row};
-use std::{io,path::{Path,PathBuf},sync::atomic::{AtomicU64,Ordering}};
+use std::{io,path::{Path,PathBuf},sync::{Arc, atomic::{AtomicU64,Ordering}}};
 
 pub struct Runtime {
     pub accounts:Accounts,
     pub catalog:crate::catalog::Catalog,
-    pub(crate) scene:Scene,
+    pub(crate) scene:Arc<Scene>,
     pub(crate) chat:ChatStore,
     profiles:Profiles,
     housing:crate::housing::Housing,
@@ -17,6 +17,7 @@ pub struct Runtime {
     social:crate::social::SocialRules,
     training:crate::training::Training,
     mods:Mods,
+    pub(crate) mod_extension:Option<crate::mod_extension::Extension>,
     pub(crate) telemetry:crate::telemetry::Telemetry,
     pose_seq:AtomicU64,
 }
@@ -47,10 +48,18 @@ impl Runtime{
         let housing=crate::housing::Housing::open(&db,resources).await?;
         let chat=ChatStore::open(db.clone()).await?;
         let mods=Mods::load(std::env::var_os("OFSF_MODS").map(PathBuf::from).as_deref())?;
+        let mod_extension = crate::mod_extension::Extension::open(&mods).unwrap_or_else(|e| {
+            eprintln!("Mod extension disabled: {e}");
+            None
+        });
+        let scene = Arc::new(Scene::new());
+        if mod_extension.is_some() {
+            scene.enable_mod_view();
+        }
         // A stopped process cannot hold a live login. Limit resumed tickets to their reconnect grace.
         sqlx::query("UPDATE of_native_tickets SET epoch=NULL,reconnect_until=least(expires,now()+interval '15 minutes') WHERE kind='resume' AND epoch>0").execute(&db).await?;
         let catalog=crate::catalog::Catalog::open(&db).await?;
-        Ok(Self{accounts:Accounts::new(db)?,catalog,scene:Scene::new(),chat,profiles,housing,dungeon:crate::dungeon::Catalog::load(resources)?,social:crate::social::SocialRules::load(resources)?,training:crate::training::Training::load(resources)?,mods,telemetry:crate::telemetry::Telemetry::new(),pose_seq:AtomicU64::new(1)})
+        Ok(Self{accounts:Accounts::new(db)?,catalog,scene,chat,profiles,housing,dungeon:crate::dungeon::Catalog::load(resources)?,social:crate::social::SocialRules::load(resources)?,training:crate::training::Training::load(resources)?,mods,mod_extension,telemetry:crate::telemetry::Telemetry::new(),pose_seq:AtomicU64::new(1)})
     }
     pub async fn refresh_abyss(&self)->anyhow::Result<()> {self.dungeon.refresh_titles(&self.accounts.pool,&self.scene).await}
     pub fn requests(&self)->u64{self.telemetry.requests()}

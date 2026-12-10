@@ -7,6 +7,11 @@ use std::io;
 impl Runtime {
     pub(super) async fn handle_packet(&self, peer: &Peer, req: Packet) -> io::Result<()> {
         use crate::routes::{domain, Domain};
+        if let Some(extension) = &self.mod_extension {
+            if extension.game_control(&self.scene, peer, &req)? {
+                return Ok(());
+            }
+        }
         if crate::dungeon::challenge::intercepted(peer, &req)? {
             return Ok(());
         }

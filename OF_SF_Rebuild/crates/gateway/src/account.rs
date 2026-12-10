@@ -76,6 +76,8 @@ fn allowed(method: &str, path: &str) -> bool {
                     | "change-password"
                     | "bind"
                     | "launch"
+                    | "mod-bind"
+                    | "mod-revoke"
                     | "claim-gift"
                     | "import-preview"
                     | "import-apply"
@@ -357,5 +359,19 @@ mod tests {
         assert!(request(contract, true).is_ok());
         assert!(matches!(request(region, true), Err(404)));
         assert!(request(region, false).is_ok());
+    }
+
+    #[test]
+    fn launcher_mod_controls_are_exact_account_posts() {
+        for path in ["/local/v1/accounts/mod-bind", "/local/v1/accounts/mod-revoke"] {
+            let head = format!(
+                "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n"
+            );
+            assert!(request(head.as_bytes(), false).is_ok());
+            assert!(matches!(request(head.as_bytes(), true), Err(404)));
+            assert!(!allowed("GET", path));
+            assert!(!allowed("POST", &format!("{path}/")));
+        }
+        assert!(!allowed("POST", "/local/v1/accounts/mod-other"));
     }
 }

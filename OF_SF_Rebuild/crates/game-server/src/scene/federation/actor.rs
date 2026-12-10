@@ -1,5 +1,5 @@
 use super::super::Key;
-use crate::{network::Broadcast, proto as pb};
+use crate::{network::{Broadcast, Peer}, profile::roster, proto as pb};
 use anyhow::{ensure, Result};
 use prost::Message;
 use serde::{Deserialize, Serialize, Serializer};
@@ -182,6 +182,29 @@ pub(super) struct Updates {
     movement: Vec<pb::SceneSyncData>,
 }
 
+pub(super) struct Frames {
+    original: Vec<Broadcast>,
+    legacy: Option<Vec<Broadcast>>,
+}
+
+impl Frames {
+    pub(super) fn offer(&self, peer: &Peer, restored: bool) {
+        let frames = if restored {
+            &self.original
+        } else {
+            self.legacy.as_ref().unwrap_or(&self.original)
+        };
+        for frame in frames {
+            frame.offer(peer);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.original.len()
+    }
+}
+
 impl Updates {
     pub fn compare(&mut self, previous: &View, next: &View) {
         let Self { changes, movement } = self;
@@ -213,7 +236,26 @@ impl Updates {
         }
     }
 
-    pub fn frames(self) -> Vec<Broadcast> {
+    pub fn frames(mut self) -> Frames {
+        let original = self.encode();
+        let mut changed = false;
+        for change in self.changes.iter_mut().flat_map(|row| &mut row.server_data) {
+            if let Some(player) = &mut change.player {
+                changed |= roster::scene_player(player);
+            }
+        }
+        for character in self.movement.iter_mut().flat_map(|actor| &mut actor.data)
+            .flat_map(|record| &mut record.char_recorder_data_lst)
+        {
+            let retail = roster::retail_id(character.char_id);
+            changed |= retail != character.char_id;
+            character.char_id = retail;
+        }
+        let legacy = changed.then(|| self.encode());
+        Frames { original, legacy }
+    }
+
+    fn encode(&self) -> Vec<Broadcast> {
         let mut out = Vec::new();
         for chunk in self.changes.chunks(128) {
             let body = pb::ServerSceneSyncDataNotice {
@@ -232,5 +274,57 @@ impl Updates {
             out.push(Broadcast::from_wire_ids(1206, body.into()));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::Player;
+
+    #[test]
+    fn world_presence_and_motion_use_the_same_recipient_model() {
+        let player = |uid| Player {
+            uid,
+            slot: uid.to_string(),
+            name: format!("viewer-{uid}"),
+            registered_at: 1,
+            epoch: 1,
+            timezone: 0,
+            scene: 9999,
+            channel: 1,
+        };
+        let (legacy, mut old) = Peer::for_test(player(1000001), 1);
+        let (restored, mut current) = Peer::for_test(player(1000002), 2);
+        let uid = 2000001;
+        let lead = pb::SceneCharacter { char_id: 202004, ..Default::default() };
+        let actor = Actor::capture(uid, (9999, 1), "arriving", &lead);
+        let previous = [(uid, actor)].into();
+        let mut entered = Updates::default();
+        entered.compare(&View::default(), &previous);
+        let entered = entered.frames();
+        entered.offer(&legacy, false);
+        entered.offer(&restored, true);
+        let costume = |packet: crate::wire::Packet| {
+            let msg = pb::ServerSceneSyncDataNotice::decode(packet.body).unwrap();
+            msg.data[0].server_data[0].player.as_ref().unwrap().team.as_ref().unwrap().char1.clone().unwrap()
+        };
+        let old_model = costume(old.try_recv().unwrap());
+        assert_eq!(old_model.char_id, 202001);
+        assert_eq!(old_model.outfit_preset.unwrap().clothes, 4022013);
+        assert_eq!(costume(current.try_recv().unwrap()).char_id, 202004);
+
+        let mut next = previous.clone();
+        next.get_mut(&uid).unwrap().position[0] = 405;
+        let mut moved = Updates::default();
+        moved.compare(&previous, &next);
+        let moved = moved.frames();
+        moved.offer(&legacy, false);
+        moved.offer(&restored, true);
+        for (out, expected) in [(&mut old, 202001), (&mut current, 202004)] {
+            let notice = pb::PlayerSceneSyncDataNotice::decode(out.try_recv().unwrap().body).unwrap();
+            let record = &notice.data[0].data[0].char_recorder_data_lst[0];
+            assert_eq!((record.char_id, record.pos.unwrap().x), (expected, 405));
+        }
     }
 }
