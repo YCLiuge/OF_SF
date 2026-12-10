@@ -1,10 +1,22 @@
 use super::*;
 use crate::{
+    dungeon::loot::{self, WeaponAffinity},
     economy::{equipment, recruit},
     proto::{ItemUseReq, ItemUseRsp, PackNotice},
 };
 use rand::{rngs::OsRng, seq::SliceRandom, Rng};
 use sqlx::Acquire;
+
+pub(super) fn equipment_placeholder(id: u32) -> Option<(i32, u32)> {
+    // These Boss Rush rows all point at Reward item pool 111
+    // (1,000 gold). The item labels and qualities still describe gear boxes.
+    match id {
+        6022000 | 6022040 => Some((3, 3)),
+        6022020 | 6022060 => Some((2, 3)),
+        6022030 | 6022070 => Some((2, 4)),
+        _ => None,
+    }
+}
 
 fn poster(id: u32) -> bool {
     matches!(
@@ -240,30 +252,45 @@ pub(super) async fn handle(
     let c = context(&mut nested, uid).await?;
     let cfg = rules()?;
     let boss = matches!(q.item_id, 6022010 | 6022050);
-    let Some(amounts) = pick(cfg, &c, q.item_id, i64::from(q.num), q.choose_item_id) else {
-        return Ok(fail(
-            if boss
-                && q.choose_item_id == 0
-                && cfg
-                    .bags
-                    .get(&q.item_id)
-                    .is_some_and(|r| c.level >= n(r, "player_lv", 1))
-            {
-                12
-            } else {
-                3
-            },
-        ));
+    let mut reply = ItemUseRsp {
+        status: OK,
+        ..Default::default()
+    };
+    let eligible = || cfg.bags.get(&q.item_id).is_some_and(|r| c.level >= n(r, "player_lv", 1));
+    let amounts = if let Some(category) = equipment_placeholder(q.item_id) {
+        if q.choose_item_id != 0 || !eligible() {
+            return Ok(fail(3));
+        }
+        let affinity = if category.0 == 2 {
+            WeaponAffinity::load(&mut nested, uid)
+                .await
+                .map_err(|err| invalid(&err.to_string()))?
+        } else {
+            WeaponAffinity::default()
+        };
+        let Some(rolls) = loot::get().map_err(|err| invalid(&err.to_string()))?
+            .equipment_box(category, c.level, c.world, q.num as usize, affinity)
+        else {
+            return Ok(fail(12));
+        };
+        for (id, level) in rolls {
+            match payment.grant(id, Some(level)) {
+                Ok(item) => reply.items.push(item),
+                Err(status) => return Ok(fail(status)),
+            }
+        }
+        Vec::new()
+    } else {
+        let Some(amounts) = pick(cfg, &c, q.item_id, i64::from(q.num), q.choose_item_id) else {
+            return Ok(fail(if boss && q.choose_item_id == 0 && eligible() { 12 } else { 3 }));
+        };
+        amounts
     };
     if let Err(s) = payment.change(q.item_id, -i64::from(q.num)) {
         return Ok(fail(s));
     }
     let mut pack = payment.save(&mut nested, uid).await?;
-    let mut reply = ItemUseRsp {
-        status: OK,
-        ..Default::default()
-    };
-    let mut size = 0usize;
+    let mut size = reply.encoded_len();
     let tier = cfg
         .monster_levels
         .last_key_value()

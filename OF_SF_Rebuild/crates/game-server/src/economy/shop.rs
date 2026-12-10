@@ -377,7 +377,7 @@ fn view(board: u32, grid: &Value, g: &Value, bought: u32) -> ShopGrid {
     }
 }
 fn inventory_gift(cfg: &Catalog, id: u32) -> bool {
-    matches!(
+    boxes::equipment_placeholder(id).is_some() || matches!(
         id,
         6000040
             | 6000090

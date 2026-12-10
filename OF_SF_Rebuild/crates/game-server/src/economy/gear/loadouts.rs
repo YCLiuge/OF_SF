@@ -31,11 +31,26 @@ fn wearer(item:&mut pb::ItemDetail)->Option<&mut u32>{
         Item::Weapon(w)=>Some(&mut w.wearer_id),Item::Armor(a)=>Some(&mut a.wearer_id),Item::Poster(p)=>Some(&mut p.wearer_id),_=>None
     }
 }
+fn clear_preset(p: &mut pb::EquipmentPreset, keys: &BTreeSet<u32>) {
+    if keys.contains(&p.weapon) { p.weapon = 0; }
+    for armor in &mut p.armors {
+        if keys.contains(&armor.armor_id) { armor.armor_id = 0; }
+    }
+    for poster in &mut p.posters {
+        if keys.contains(&poster.poster_id) { poster.poster_id = 0; }
+    }
+}
 fn clear(c:&mut pb::Character,keys:&BTreeSet<u32>){
-    for p in &mut c.equipment_presets{
-        if keys.contains(&p.weapon){p.weapon=0}
-        for a in &mut p.armors{if keys.contains(&a.armor_id){a.armor_id=0}}
-        for o in &mut p.posters{if keys.contains(&o.poster_id){o.poster_id=0}}
+    for preset in &mut c.equipment_presets {
+        clear_preset(preset, keys);
+    }
+}
+fn same_slot(old: &pb::EquipmentPreset, new: &pb::EquipmentPreset, id: u32, tag: i32) -> bool {
+    match tag {
+        2 => old.weapon == id && new.weapon == id,
+        3 => old.armors.iter().zip(&new.armors).any(|(a, b)| a.armor_id == id && b.armor_id == id),
+        5 => old.posters.iter().zip(&new.posters).any(|(a, b)| a.poster_id == id && b.poster_id == id),
+        _ => false,
     }
 }
 pub(super) enum Request{Edit(Option<pb::EquipmentPreset>),Switch(u32)}
@@ -47,23 +62,34 @@ pub(super) async fn update(tx:&mut Tx<'_>,uid:i64,cid:u32,fresh:bool,req:Request
     if canonical(&mut actor).is_none(){return Ok(failure())}
     let active=actor.in_use_equipment_preset_index;
     let previous:BTreeMap<_,_>=slots(&actor.equipment_presets[active as usize]).collect();
-    let index=match req{
-        Request::Switch(index) if index<3=>index,
-        Request::Edit(Some(p))=>{
-            let Some(p)=normalize(&p) else{return Ok(failure())};
-            let index=p.preset_index;actor.equipment_presets[index as usize]=p;index
+    let (index, edited) = match req {
+        Request::Switch(index) if index<3 => (index, None),
+        Request::Edit(Some(p)) => {
+            let Some(p) = normalize(&p) else { return Ok(failure()) };
+            (p.preset_index, Some(p))
         }
         _=>return Ok(failure())
     };
-    let dest=&actor.equipment_presets[index as usize];
-    let expected:Vec<_>=slots(dest).collect();
-    let keys:BTreeSet<_>=expected.iter().map(|(id,_)|*id).collect();
+    let stored = &actor.equipment_presets[index as usize];
+    let mut dest = edited.unwrap_or_else(|| stored.clone());
+    let mut expected:Vec<_>=slots(&dest).collect();
+    let mut keys:BTreeSet<_>=expected.iter().map(|(id,_)|*id).collect();
     if keys.len()!=expected.len(){return Ok(failure())}
     let all_keys=keys.iter().copied().chain(previous.keys().copied()).collect();
     let mut bag=items(tx,uid,true,&all_keys).await?;
     let catalog=equipment::get()?;
+    let mut obsolete = BTreeSet::new();
     for &(id,k) in &expected{
-        let Some(info)=bag.get(&id).and_then(|v|v.main_item.as_ref()) else{return Ok(failure())};
+        let Some(info) = bag.get(&id).and_then(|v| v.main_item.as_ref()) else {
+            // The wire sends the complete preset back when changing one slot.
+            // A removed instance in the very same stored slot must not block
+            // another slot's change or restore an item that no longer exists.
+            if same_slot(stored, &dest, id, k) {
+                obsolete.insert(id);
+                continue;
+            }
+            return Ok(failure());
+        };
         let Some((_,actual,template))=info.item.as_ref().map(|v|match v{
             Item::Weapon(w)=>(w.instance_id,2,w.weapon_id),Item::Armor(a)=>(a.instance_id,3,a.armor_id),
             Item::Poster(p)=>(p.instance_id,5,p.poster_id),_=>(0,0,0)
@@ -71,6 +97,10 @@ pub(super) async fn update(tx:&mut Tx<'_>,uid:i64,cid:u32,fresh:bool,req:Request
         let slot=dest.armors.iter().find(|s|s.armor_id==id).map_or(0,|s|s.equip_type);
         if actual!=k || !catalog.instance_matches(k,info.item_id,template) || !catalog.compatible(cid,k,template,slot){return Ok(failure())}
     }
+    clear_preset(&mut dest, &obsolete);
+    expected.retain(|(id, _)| !obsolete.contains(id));
+    keys.retain(|id| !obsolete.contains(id));
+    actor.equipment_presets[index as usize] = dest;
     if !switch && active!=index{
         save_actor(tx,uid,&actor).await?;
         return Ok(ResultFrame::new(1,pb::CharacterEquipUpdateRsp{character:vec![actor],..Default::default()}))
@@ -109,8 +139,8 @@ pub(super) async fn update(tx:&mut Tx<'_>,uid:i64,cid:u32,fresh:bool,req:Request
         let list=expected.iter().map(|(id,_)|*id).chain(changed_items.iter().copied().filter(|v|!keys.contains(v)))
             .map(|id|bag[&id].clone()).collect();
         let mut reply=ResultFrame::new(1,pb::CharacterEquipPresetSwitchRsp{preset_index:index,items:list,..Default::default()});
-        if changes.len()>1{
-            let cards=changes.into_iter().skip(1).map(|c|pb::ItemDetail{main_item:Some(pb::ItemInfo{
+        if changes.len()>1 || !obsolete.is_empty(){
+            let cards=changes.into_iter().skip(usize::from(obsolete.is_empty())).map(|c|pb::ItemDetail{main_item:Some(pb::ItemInfo{
                 item_id:c.character_id,item_tag:pb::EBagItemTag::Card as i32,item:Some(Item::Character(c)),..Default::default()}),..Default::default()}).collect();
             reply.pack=Some(pb::PackNotice{status:1,items:cards,..Default::default()});
         }

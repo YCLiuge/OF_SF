@@ -401,8 +401,9 @@ impl Catalog {
             }
         }
         if !c.gear.is_empty() {
+            let affinity = loot::WeaponAffinity::load(tx, uid).await?;
             let Some(pool) =
-                loot::get()?.sweep_gear(&c.gear, c.monster, world, c.rolls * n as usize)
+                loot::get()?.sweep_gear(&c.gear, c.monster, world, c.rolls * n as usize, affinity)
             else {
                 return Ok(fail_body(12));
             };

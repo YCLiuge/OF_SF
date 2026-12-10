@@ -39,6 +39,9 @@ pub(crate) use shop::{offer_login_peer,sign_heartbeat};
 use shop::staged_login;
 mod equipment;
 pub(crate) use equipment::wearable_system;
+pub(crate) fn preferred_weapon_type(actor: u32) -> Option<u32> {
+    equipment::get().ok()?.preferred_weapon_type(actor)
+}
 pub(crate) mod gear;
 pub(crate) fn gathering_tool(template: u32) -> bool {
     template != 0

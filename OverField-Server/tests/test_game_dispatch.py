@@ -345,7 +345,7 @@ class MountedClient(unittest.TestCase):
 
     def test_item_icon_paths_from_stock_package(self):
         from copy import copy
-        from plaza_assets import ABYSS_SHEETS, ITEM_ICON_SHEETS, _fields, item_icon_replacements
+        from plaza_assets import ABYSS_SHEETS, ITEM_ICON_SHEETS, STEAM_BUNDLE, STEAM_NOVEMBER_BUNDLE, _fields, item_icon_replacements
         from hidden_character_assets import _parts, _role_values, text_asset
         from hidden_characters import BODY_DONORS, ROLES, artwork, supports_roster
         from test_native_blessing_calendar import inspect_bundle
@@ -364,7 +364,7 @@ class MountedClient(unittest.TestCase):
         files = assets.plaza_versions[version]
         updated = inspect_bundle(next(data for name, data in files.items() if name.endswith(".bundle")))
         start, size = ITEM_ICON_SHEETS[digest]
-        abyss_sheets = ABYSS_SHEETS.get(digest, ())
+        abyss_sheets = ABYSS_SHEETS[digest]
         untouched = 0
         limit_row = b"\x08\x0b\x12\x13Player_Friend_Count\x1a\x03"
         limit_at = original.index(limit_row) + len(limit_row)
@@ -398,7 +398,8 @@ class MountedClient(unittest.TestCase):
             return [{n: v if stop is None else data[v:stop] for n,v,stop in _fields(data,a,b)}
                     for field,a,b in _fields(data,*group) if field==1]
 
-        for span, field, count in zip(abyss_sheets, (2, 7), (141, 48)):
+        unlocked_dungeons = 144 if digest in (STEAM_BUNDLE, STEAM_NOVEMBER_BUNDLE) else 141
+        for span, field, count in zip(abyss_sheets, (2, 7), (unlocked_dungeons, 48)):
             before, after = records(original,span), records(updated,span)
             self.assertEqual(len(before),len(after))
             changed = [(old,new) for old,new in zip(before,after) if old != new]

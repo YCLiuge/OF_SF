@@ -37,10 +37,11 @@ pub(super) struct Authority {
 }
 fn all() -> Vec<String> {
     registry::all().map(|(name, _)| name.to_owned())
-        .chain(std::iter::once(delegation::CREATE.to_owned())).collect()
+        .chain([delegation::CREATE.to_owned(), delegation::DELETE.to_owned()]).collect()
 }
 fn grantable(name: &str) -> bool {
-    name == delegation::CREATE || registry::get(name).is_some_and(|op| op.access.grantable())
+    matches!(name, delegation::CREATE | delegation::DELETE)
+        || registry::get(name).is_some_and(|op| op.access.grantable())
 }
 fn spelling(name: &str) -> Result<String, Fault> {
     let normalized: String = name.nfkc().collect();
@@ -136,6 +137,7 @@ impl Authority {
                 ALTER TABLE of_manager_operators ADD COLUMN IF NOT EXISTS created_by text;
                 ALTER TABLE of_manager_operators ADD COLUMN IF NOT EXISTS delegated_by text;
                 ALTER TABLE of_manager_operators ADD COLUMN IF NOT EXISTS direct_permissions text[] NOT NULL DEFAULT '{}';
+                CREATE SEQUENCE IF NOT EXISTS of_manager_operator_revision START WITH 1000000000 MAXVALUE 9007199254740991;
                 CREATE INDEX IF NOT EXISTS of_manager_delegates ON of_manager_operators(delegated_by) WHERE delegated_by IS NOT NULL;
                 CREATE INDEX IF NOT EXISTS of_manager_creators ON of_manager_operators(created_by) WHERE created_by IS NOT NULL;").execute(&db).await?;
             if let Ok(pwd) = std::env::var("OFSF_ADMIN_INITIAL_PASSWORD") {
@@ -258,9 +260,14 @@ impl Authority {
     pub async fn operators(&self, actor: &Principal) -> Result<Value, Fault> {
         let rows=sqlx::query("SELECT username,is_root,permissions,revision,created_by,delegated_by,direct_permissions FROM of_manager_operators
             WHERE $1 OR created_by=$2 ORDER BY username").bind(actor.root).bind(&actor.name).fetch_all(self.db()?).await?;
-        let accounts: Vec<_> = rows.iter().map(operator_summary).collect();
+        let accounts: Vec<_> = rows.iter().map(|r| {
+            let mut account = operator_summary(r);
+            account["can_delete"] = json!(can_delete(actor, r));
+            account
+        }).collect();
         Ok(
-            json!({"accounts":accounts,"grantable_operations":all().into_iter().filter(|s|grantable(s) && actor.can(s)).collect::<Vec<_>>()}),
+            json!({"accounts":accounts,"can_create":actor.can(delegation::CREATE),
+                "grantable_operations":all().into_iter().filter(|s|grantable(s) && actor.can(s)).collect::<Vec<_>>()}),
         )
     }
     pub async fn edit(&self, actor: &Principal, create: bool, v: &Value) -> Result<Value, Fault> {
@@ -273,8 +280,8 @@ impl Authority {
             },
         )?;
         let name = spelling(actions::text(v, "username", 40)?)?;
-        if create && name == "root" {
-            return Err(Fault(409, "already_exists"));
+        if name == "root" {
+            return Err(if create { Fault(409, "already_exists") } else { Fault(403, "forbidden") });
         }
         let ops = permissions(&v["operations"])?;
         if !actor.root && (!create || !actor.can(delegation::CREATE) || !ops.iter().all(|p| actor.can(p))) {
@@ -298,7 +305,8 @@ impl Authority {
         let mut impact = None;
         if let Some((salt, h)) = credentials {
             delegation::check_creator(&mut tx, actor, &ops).await?;
-            let count=sqlx::query("INSERT INTO of_manager_operators(username,salt,verifier,permissions,created_by,delegated_by) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING")
+            let count=sqlx::query("INSERT INTO of_manager_operators(username,salt,verifier,permissions,created_by,delegated_by,revision)
+                VALUES($1,$2,$3,$4,$5,$6,nextval('of_manager_operator_revision')) ON CONFLICT DO NOTHING")
                 .bind(&name).bind(salt).bind(h).bind(&ops).bind(&actor.name)
                 .bind((!actor.root).then_some(&actor.name)).execute(&mut *tx).await?.rows_affected();
             if count != 1 {
@@ -333,10 +341,62 @@ impl Authority {
             .await?;
         tx.commit().await?;
         let mut result=operator_summary(&r);
+        result["can_delete"] = json!(can_delete(actor, &r));
         if let Some((descendants,sessions))=impact {
             result["affected_descendants"]=json!(descendants);
             result["expired_sessions"]=json!(sessions);
         }
         Ok(result)
     }
+
+    pub async fn delete(&self, actor: &Principal, body: &Value) -> Result<Value, Fault> {
+        actions::only(body, &["username", "revision"])?;
+        let name = spelling(actions::text(body, "username", 40)?)?;
+        let revision = body["revision"].as_i64().ok_or(Fault::bad())?;
+        if name == "root" || name == actor.name || !actor.can(delegation::DELETE) {
+            return Err(Fault(403, "forbidden"));
+        }
+        let mut tx = self.db()?.begin().await?;
+        delegation::lock(&mut tx).await?;
+        delegation::check_grant(&mut tx, actor, delegation::DELETE, &[]).await?;
+        let target = sqlx::query(
+            "SELECT username,is_root,created_by,permissions,revision FROM of_manager_operators
+             WHERE username=$1 AND ($2 OR created_by=$3) FOR UPDATE",
+        )
+        .bind(&name)
+        .bind(actor.root)
+        .bind(&actor.name)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(if actor.root { Fault(404, "not_found") } else { Fault(403, "forbidden") })?;
+        if !can_delete(actor, &target) {
+            return Err(Fault(403, "forbidden"));
+        }
+        if target.get::<i64, _>("revision") != revision {
+            return Err(Fault(409, "revision_conflict"));
+        }
+        let previous: Vec<String> = target.get("permissions");
+        let (descendants, expired_sessions) = delegation::replace(&mut tx, &name, &previous, &[]).await?;
+        // The audit retains the former creator. Freeing a login name must not
+        // transfer ownership or delegation links to a future account with that name.
+        sqlx::query("UPDATE of_manager_operators SET
+            created_by=CASE WHEN created_by=$1 THEN NULL ELSE created_by END,
+            delegated_by=CASE WHEN delegated_by=$1 THEN NULL ELSE delegated_by END
+            WHERE created_by=$1 OR delegated_by=$1")
+            .bind(&name).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM of_manager_operators WHERE username=$1")
+            .bind(&name).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO of_manager_identity_audit(actor,action,target) VALUES($1,$2,$3)")
+            .bind(&actor.name).bind(delegation::DELETE).bind(&name).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(json!({"username":name,"deleted":true,"affected_descendants":descendants,"expired_sessions":expired_sessions}))
+    }
+}
+
+fn can_delete(actor: &Principal, row: &sqlx::postgres::PgRow) -> bool {
+    let username: &str = row.get("username");
+    let created_by: Option<&str> = row.get("created_by");
+    username != "root" && username != actor.name && !row.get::<bool, _>("is_root")
+        && actor.can(delegation::DELETE)
+        && (actor.root || created_by == Some(actor.name.as_str()))
 }

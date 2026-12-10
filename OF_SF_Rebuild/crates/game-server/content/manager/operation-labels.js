@@ -2,6 +2,7 @@
 export const operationTitles = {
   'accounts.life.max':'一键满生活等级',
   'operators.create':'创建管理员账号',
+  'operators.delete':'删除自己创建的管理员账号',
   'resources.features.reload':'发布区服特色资源',
   'banner.list':'查看游戏横幅记录', 'banner.publish':'立即或定时发送游戏横幅', 'banner.cancel':'撤销待发游戏横幅',
   'accounts.ban':'封禁玩家', 'accounts.bans':'查看封禁名单', 'accounts.delete':'删除玩家账号',

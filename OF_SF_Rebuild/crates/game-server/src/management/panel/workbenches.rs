@@ -125,7 +125,7 @@ const WORKBENCHES: &[Workbench] = &[
         "管理员权限",
         OPERATIONS,
         "管理运维账号及授权",
-        Operations(&[super::super::identity::delegation::CREATE]),
+        Any(&[super::super::identity::delegation::CREATE, super::super::identity::delegation::DELETE]),
     ),
     view(
         "granted",

@@ -1,4 +1,5 @@
 use super::{Principal, MAX_BODY};
+use crate::management::identity::delegation::{CREATE, DELETE};
 use crate::management::registry;
 use serde_json::{json, Value};
 
@@ -34,14 +35,24 @@ pub(super) fn document(user: &Principal, cookie_name: &str) -> Value {
     this["responses"]["200"]["content"]["application/json"]["schema"] = json!({"type":"object"});
     paths["/admin/v1/openapi.json"]["get"] = this;
     let permissions = json!({"type":"array","items":{"type":"string"},"uniqueItems":true});
-    if user.can(crate::management::identity::delegation::CREATE) {
+    if user.can(CREATE) || user.can(DELETE) {
+        paths["/admin/v1/operators"]["get"] = entry("listOperators");
+    }
+    if user.can(CREATE) {
         let mut create = entry("createOperator");
         let mut fields = credentials;
         fields["required"] = json!(["username", "password", "operations"]);
         fields["properties"]["operations"] = permissions.clone();
         create["requestBody"] = input(fields);
         paths["/admin/v1/operators"]["post"] = create;
-        paths["/admin/v1/operators"]["get"] = entry("listOperators");
+    }
+    if user.can(DELETE) {
+        let mut delete = entry("deleteOperator");
+        delete["requestBody"] = input(
+            json!({"type":"object","required":["username","revision"],
+                "properties":{"username":{"type":"string"},"revision":{"type":"integer"}}}),
+        );
+        paths["/admin/v1/operators/delete"]["post"] = delete;
     }
     if user.root {
         let mut edit = entry("setOperatorPermissions");

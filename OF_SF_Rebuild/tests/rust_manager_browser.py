@@ -131,6 +131,21 @@ def verify_duty_and_delegation(page, manager, token, password, login):
         return response["result"]
     page.click("#operations [data-nav=settings]")
     page.route("settings")
+    js("""(()=>{
+      const limit=document.querySelector('[aria-label="公共频道默认家具承载力（点）"]');
+      limit.value='8000';limit.dispatchEvent(new Event('input'));
+      const channel=document.querySelector('[aria-label="频道编号"]');
+      channel.closest('details').open=true;
+      channel.value='1';
+      document.querySelector('[aria-label="公共地图"]').value='1000';
+      document.querySelector('[aria-label="覆盖承载力"]').value='9000';
+      channel.form.requestSubmit();
+    })()""")
+    wait(lambda: js("document.querySelector('[aria-label=\"移除地图 1000 频道 1 的覆盖\"]') !== null"))
+    page.click("#workbench button","保存下次启动参数 (2 项变更)")
+    wait(lambda: request_op("GET","/admin/v1/operations/rules.get")["public_furniture_point_overrides"].get("1000",{}).get("1")==9000)
+    wait(lambda: js("document.querySelector('[aria-label=\"公共频道默认家具承载力（点）\"]')?.value==='8000'"))
+    assert request_op("GET","/admin/v1/operations/rules.get")["public_furniture_point_limit"]==8000
     assets=request_op("GET","/admin/v1/operations/resources.catalog")["feature_assets"]
     assert assets["available"] and assets["file_count"]>=8
     assert js("document.querySelectorAll('.feature-assets .asset-pack ul').length")==len(assets["packs"])
@@ -148,7 +163,7 @@ def verify_duty_and_delegation(page, manager, token, password, login):
     delegated_password=secrets.token_urlsafe(20)
     child_password=secrets.token_urlsafe(20)
     request_op("POST","/admin/v1/operators",{"username":"dispatch-lead","password":delegated_password,
-                                              "operations":["operators.create","realm.status"]})
+                                              "operations":["operators.create","operators.delete","realm.status"]})
     page.click("#logout")
     wait(lambda: js("document.getElementById('workspace').hidden"))
     login("dispatch-lead",delegated_password)
@@ -158,22 +173,30 @@ def verify_duty_and_delegation(page, manager, token, password, login):
     assert js("document.querySelector('.operator-create').open && document.querySelector('.operator-choice').hidden")
     page.click(".initial-grants summary")
     page.click('.initial-grants [data-permission="realm.status"]')
-    assert js("document.querySelectorAll('.initial-grants [data-permission]').length===2")
+    assert js("document.querySelectorAll('.initial-grants [data-permission]').length===3")
+    assert js("document.querySelector('.initial-grants [data-permission=\"operators.delete\"]').innerText.includes('删除自己创建')")
     for sel,value in (("username","dispatch-child"),("password",child_password)):
         page.click(f".operator-create [name={sel}]")
         page.command("Input.insertText",{"text":value})
     page.click(".operator-create [type=submit]")
     wait(lambda: js("document.querySelector('.operator-choice select')?.value==='dispatch-child'"))
-    assert js("document.querySelectorAll('.operator-choice option').length===1 && !document.querySelector('.operator-editor button')")
+    assert js("document.querySelectorAll('.operator-choice option').length===1 && !document.querySelector('.operator-editor .solid-btn')")
     accounts=request_op("GET","/admin/v1/operators")["accounts"]
     assert next(a for a in accounts if a["username"]=="dispatch-child")["operations"]==["realm.status"]
+    page.click(".operator-editor button","删除管理员")
+    wait(lambda: js("document.querySelector('.operator-choice').hidden"))
+    assert all(a["username"]!="dispatch-child" for a in request_op("GET","/admin/v1/operators")["accounts"])
     page.click("#logout")
     wait(lambda: js("document.getElementById('workspace').hidden"))
     login("root",password)
     wait(lambda: js("document.querySelector('[data-nav=overview]') !== null"))
+    page.click("#operations [data-nav=operators]")
+    page.route("operators")
+    js("(()=>{const choice=document.querySelector('.operator-choice select');choice.value='root';choice.dispatchEvent(new Event('change'));})()")
+    assert js("!document.querySelector('.operator-editor button')")
     page.click("#operations [data-nav=overview]")
     page.route("overview")
-    print("PASS duty workbench action context and delegated creation using a scoped real Edge session")
+    print("PASS workbench action context, delegated creation and deletion, and root protection in Edge")
 
 
 def verify_subpages(js, get):

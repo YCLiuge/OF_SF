@@ -369,7 +369,7 @@ def exercise(args,dsn,operators,restore_dsn,temp):
             assert kicked[0]==200 and kicked[1]["result"]["kicked"]
             player.stream.settimeout(4);assert not player.stream.recv(1)
         assert not op("accounts.kick",{"account_ref":slot},cookie=worker)[1]["result"]["kicked"]
-        permitted={"username":"caseworker","revision":1,"operations":["accounts.find","accounts.ban","accounts.unban"]}
+        permitted={"username":"caseworker","revision":created[1]["result"]["revision"],"operations":["accounts.find","accounts.ban","accounts.unban"]}
         assert api("/admin/v1/operators/permissions",permitted,token=owner)[0]==200
         assert api("/admin/v1/operators/permissions",permitted,token=owner)[0]==409
         assert api("/admin/v1/auth/session",cookie=worker)[0]==401

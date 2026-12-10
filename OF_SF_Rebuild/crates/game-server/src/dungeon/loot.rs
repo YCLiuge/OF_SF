@@ -6,13 +6,29 @@ use pb::item_info::Item;
 use rand::{seq::SliceRandom, Rng};
 use std::sync::OnceLock;
 use std::collections::BTreeSet;
+mod affinity;
+pub(crate) use affinity::WeaponAffinity;
+
 struct Gear {
     id: u32,
     tag: i32,
+    weapon_type: Option<u32>,
+    combat_weapon: bool,
     quality: u32,
     levels: Vec<u32>,
 }
-type Candidate<'a> = (u32, u32, &'a [u32]);
+#[derive(Clone, Copy)]
+struct Candidate<'a> {
+    gear: &'a Gear,
+    levels: &'a [u32],
+}
+impl Gear {
+    fn in_band(&self, (low, high): (u32, u32)) -> Option<Candidate<'_>> {
+        let start = self.levels.partition_point(|&level| level < low);
+        let end = self.levels.partition_point(|&level| level <= high);
+        (end > start).then(|| Candidate { gear: self, levels: &self.levels[start..end] })
+    }
+}
 pub(crate) struct Rules {
     gear: Vec<Gear>,
     material:Vec<u32>,
@@ -84,6 +100,8 @@ pub(super) fn init(root: &Path) -> Result<()> {
                     gear.push(Gear {
                         id,
                         tag,
+                        weapon_type: (tag == 2).then(|| num(&r, "new_weapon_type")),
+                        combat_weapon: tag == 2 && matches!(num(&r, "new_weapon_system_type"), 1..=4),
                         quality: quality as u32,
                         levels: ls.clone(),
                     })
@@ -91,6 +109,7 @@ pub(super) fn init(root: &Path) -> Result<()> {
             }
         }
     }
+    gear.sort_unstable_by_key(|entry| entry.id);
     let base = rows(root, "GlobalConfig", "config")?
         .into_iter()
         .find(|v| v["key"] == "Player_BattleBag_Max_Count")
@@ -177,36 +196,70 @@ pub(super) fn init(root: &Path) -> Result<()> {
     Ok(())
 }
 impl Rules {
+    /// An equipment-only box guarantees its advertised category and quality.
+    /// Use the same released templates, level bands and party preference as
+    /// field gear, without rolling a different category or rarity first.
+    pub(crate) fn equipment_box(
+        &self,
+        (tag, quality): (i32, u32),
+        level: u32,
+        selected: u32,
+        count: usize,
+        affinity: WeaponAffinity,
+    ) -> Option<Vec<(u32, u32)>> {
+        let (&tier, &cap) = self.world.range(..=selected).next_back()?;
+        let band = if tier == 0 {
+            (level.max(1), level.max(1))
+        } else {
+            (cap.saturating_sub(10).max(1), cap)
+        };
+        let choices: Vec<_> = self
+            .gear
+            .iter()
+            .filter(|g| g.tag == tag && g.quality == quality && (tag != 2 || g.combat_weapon))
+            .filter_map(|g| g.in_band(band))
+            .collect();
+        let mut rng = rand::thread_rng();
+        (0..count)
+            .map(|_| {
+                let initial = *choices.choose(&mut rng)?;
+                let picked = affinity.choose(initial, choices.iter().copied(), &mut rng);
+                Some((picked.gear.id, *picked.levels.choose(&mut rng)?))
+            })
+            .collect()
+    }
+
     fn candidates(&self,tag:i32,grade:Option<u32>,band:(u32,u32))->Vec<Candidate<'_>>{
         self.gear.iter().filter_map(|g|{
             if g.tag!=tag || grade.is_some_and(|cap|g.quality>cap){return None}
-            let lo=g.levels.partition_point(|&lv|lv<band.0);let hi=g.levels.partition_point(|&lv|lv<=band.1);
-            (hi>lo).then(||(g.id,g.quality,&g.levels[lo..hi]))
+            g.in_band(band)
         }).collect()
     }
-    pub(crate) fn field_pick(&self,tag:i32,tier:u32,band:(u32,u32))->Option<(u32,u32)>{
+    pub(crate) fn field_pick(&self,tag:i32,tier:u32,band:(u32,u32), affinity: WeaponAffinity)->Option<(u32,u32)>{
         let available=self.candidates(tag,None,band);
-        self.field_pick_candidates(tag, tier, &available, &mut rand::thread_rng())
+        self.field_pick_candidates(tag, tier, &available, affinity, &mut rand::thread_rng())
     }
     fn field_pick_candidates(
         &self,
         tag: i32,
         tier: u32,
         available: &[Candidate<'_>],
+        affinity: WeaponAffinity,
         rng: &mut impl Rng,
     ) -> Option<(u32, u32)> {
         let &(total, rare_count) = self.rarity.get(&tag)?;
-        let rare = available.iter().filter(|v| v.1 >= 4).count();
+        let rare = available.iter().filter(|v| v.gear.quality >= 4).count();
         let common = available.len().saturating_sub(rare);
         let boost = [0, 19, 36, 52, 67, 80][tier.min(5) as usize];
         let prefer_rare = common == 0 || (rare > 0 && rng.gen_range(0..total * 100) < rare_count * (100 + boost));
         let count = if prefer_rare { rare } else { common };
         if count == 0 { return None; }
-        let &(id, _, levels) = available.iter().filter(|v| (v.1 >= 4) == prefer_rare)
+        let &initial = available.iter().filter(|v| (v.gear.quality >= 4) == prefer_rare)
             .nth(rng.gen_range(0..count))?;
-        Some((id, *levels.choose(rng)?))
+        let picked = affinity.choose(initial, available.iter().copied(), rng);
+        Some((picked.gear.id, *picked.levels.choose(rng)?))
     }
-    pub(crate) async fn ground(&self,tx:&mut Tx<'_>,uid:i64,level:u32,selected:u32,encounter:bool)->Result<Vec<pb::ItemDetail>>{
+    pub(crate) async fn ground(&self,tx:&mut Tx<'_>,uid:i64,level:u32,selected:u32,encounter:bool,affinity:WeaponAffinity)->Result<Vec<pb::ItemDetail>>{
         let (&tier,&cap)=self.world.range(..=selected).next_back().or_else(||self.world.first_key_value()).context("empty world levels")?;
         let max=if tier==0&&!encounter{level.max(1).min(cap)}else{cap};let band=((if tier==0{level.min(max)}else{max}).saturating_sub(10).max(1),max);
         let grade=(!encounter).then_some(tier+1);let weapon=self.candidates(2,grade,band);let armor=self.candidates(3,grade,band);
@@ -215,10 +268,11 @@ impl Rules {
             let tag=*categories.choose(&mut rng)?;if tag==8{Some((*self.material.choose(&mut rng)?,None,rng.gen_range(1..=3)))}else{
                 let candidates = if tag == 2 { &weapon } else { &armor };
                 let (id, lvl) = if encounter {
-                    self.field_pick_candidates(tag, tier, candidates, &mut rng)?
+                    self.field_pick_candidates(tag, tier, candidates, affinity, &mut rng)?
                 } else {
-                    let &(id, _, levels) = candidates.choose(&mut rng)?;
-                    (id, *levels.choose(&mut rng)?)
+                    let initial = *candidates.choose(&mut rng)?;
+                    let picked = affinity.choose(initial, candidates.iter().copied(), &mut rng);
+                    (picked.gear.id, *picked.levels.choose(&mut rng)?)
                 };
                 Some((id,Some(lvl),1))}
         }).collect::<Vec<_>>()};
@@ -226,19 +280,24 @@ impl Rules {
         let mut reserved=crate::economy::reserve_gear(tx,uid,&gear).await?.map_err(|s|anyhow::anyhow!("gear allocation returned {s}"))?.into_iter();
         rolls.into_iter().map(|(id,lv,n)|{let mut d=if lv.is_some(){reserved.next().context("reserved gear missing")?}else{self.preview(id,n)?};d.pack_type=2;Ok(d)}).collect()
     }
-    pub(super) fn sweep_gear(&self, pool:&[u32], level:u32, selected:u32, count:usize)->Option<Vec<(u32,u32)>> {
+    pub(super) fn sweep_gear(&self, pool:&[u32], level:u32, selected:u32, count:usize, affinity:WeaponAffinity)->Option<Vec<(u32,u32)>> {
         let (&tier,&cap)=self.world.range(..=selected).next_back().or_else(||self.world.first_key_value())?;
         let lo=cap.saturating_sub(10).max(1);
         let mut choices=Vec::new();
         for &id in pool {
-            if tier==0{choices.push((id,&[][..]));continue}
-            if let Some(g)=self.gear.iter().find(|g|g.id==id){
-                let levels=&g.levels[g.levels.partition_point(|&s|s<lo)..g.levels.partition_point(|&s|s<=cap)];
-                if !levels.is_empty(){choices.push((id,levels));}
+            let Some(g) = self.gear.binary_search_by_key(&id, |g| g.id).ok().map(|i| &self.gear[i]) else { continue };
+            if tier == 0 {
+                choices.push(Candidate { gear: g, levels: &[] });
+            } else if let Some(pick) = g.in_band((lo, cap)) {
+                choices.push(pick);
             }
         }
         let mut rng=rand::thread_rng();
-        (0..count).map(|_|{let(id,levels)=choices.choose(&mut rng)?;Some((*id,levels.choose(&mut rng).copied().unwrap_or(level)))}).collect()
+        (0..count).map(|_| {
+            let initial = *choices.choose(&mut rng)?;
+            let picked = affinity.choose(initial, choices.iter().copied(), &mut rng);
+            Some((picked.gear.id, picked.levels.choose(&mut rng).copied().unwrap_or(level)))
+        }).collect()
     }
     pub fn stack(&self, id: u32) -> i64 {
         self.items.get(&id).map_or(1, |x| x.2)
@@ -275,7 +334,7 @@ impl Rules {
             ..Default::default()
         })
     }
-    fn choose(&self, level: u32, selected: u32) -> Vec<(u32, Option<u32>)> {
+    fn choose(&self, level: u32, selected: u32, affinity: WeaponAffinity) -> Vec<(u32, Option<u32>)> {
         let mut rng = rand::thread_rng();
         let (&tier, &cap) = self
             .world
@@ -288,20 +347,22 @@ impl Rules {
         } else {
             (cap.saturating_sub(10).max(1), cap)
         };
-        let eligible: Vec<_> = self
+        let mut eligible: Vec<_> = self
             .gear
             .iter()
             .filter_map(|g| {
-                let ls = &g.levels
-                    [g.levels.partition_point(|&l| l < lo)..g.levels.partition_point(|&l| l <= hi)];
-                ((1..=tier + 1).contains(&g.quality) && !ls.is_empty()).then_some((g.id, ls))
+                ((1..=tier + 1).contains(&g.quality)).then(|| g.in_band((lo, hi))).flatten()
             })
             .collect();
-        let n = rng.gen_range(1..=2);
-        eligible
-            .choose_multiple(&mut rng, n)
-            .map(|(id, ls)| (*id, ls.choose(&mut rand::thread_rng()).copied()))
-            .collect()
+        let count = rng.gen_range(1..=2).min(eligible.len());
+        let mut picks = Vec::with_capacity(count);
+        for _ in 0..count {
+            let initial = eligible[rng.gen_range(0..eligible.len())];
+            let picked = affinity.choose(initial, eligible.iter().copied(), &mut rng);
+            picks.push((picked.gear.id, picked.levels.choose(&mut rng).copied()));
+            eligible.retain(|entry| entry.gear.id != picked.gear.id);
+        }
+        picks
     }
     pub async fn roll(
         &self,
@@ -324,7 +385,7 @@ impl Rules {
             return Ok(vec![self.preview(id, q)?]);
         }
         let mut out = vec![self.preview(101, 10)?];
-        let picks = self.choose(level, selected);
+        let picks = self.choose(level, selected, WeaponAffinity::load(tx, uid).await?);
         for mut d in crate::economy::reserve_gear(tx, uid, &picks)
             .await?
             .map_err(|code| anyhow::anyhow!("gear roll returned {code}"))?
@@ -353,11 +414,11 @@ mod tests {
         let band = (90, 100);
         assert_eq!(rules.world.get(&5), Some(&100));
         assert!(authored.levels.contains(&94));
-        assert!(rules.candidates(2, Some(1), band).iter().any(|gear| gear.0 == authored.id));
-        let sweep = rules.sweep_gear(&[authored.id], 25, 5, 32).unwrap();
+        assert!(rules.candidates(2, Some(1), band).iter().any(|pick| pick.gear.id == authored.id));
+        let sweep = rules.sweep_gear(&[authored.id], 25, 5, 32, WeaponAffinity::default()).unwrap();
         assert!(sweep.into_iter().all(|(id, level)| id == authored.id && (90..=100).contains(&level)));
         for _ in 0..32 {
-            assert!(rules.choose(37, 5).iter().all(|(id, lv)| {
+            assert!(rules.choose(37, 5, WeaponAffinity::default()).iter().all(|(id, lv)| {
                 rules.items[id].1 > 0 && lv.is_some_and(|lv| (90..=100).contains(&lv))
             }));
         }

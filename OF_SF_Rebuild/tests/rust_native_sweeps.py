@@ -1,5 +1,9 @@
 """Exercise native sweep payments and paid/unpaid material-chest state across visits."""
-def verify(a,uid,ask,sql):
+import json
+from collections import Counter
+
+
+def verify(a,uid,ask,sql,legacy):
     from test_game_realm import pb
     from test_native_gacha import call
     def stock(i,n):
@@ -67,3 +71,62 @@ def verify(a,uid,ask,sql):
     assert amt(10)==30 and source.main_item.armor.instance_id in {v.armor.instance_id for v in ask(a,"TempPackSort").temp_pack.item_infos}
     ask(a,"DungeonExit")
     print("PASS native item/dungeon sweep, typed reward quantities, shared preference A/B, source payment split, paid partial chest across visits and failed debit rollback")
+
+    source = json.loads((legacy / "resources/data/Weapon.json").read_bytes())
+    kinds = {row["i_d"]: row.get("new_weapon_type", 0) for row in source["weapon"]["datas"]}
+    weapon_dungeon = 220101
+    rifle_user, second_rifle_user, scout, gauntlet_user = 302002, 302003, 101001, 201001
+    # The rifle specialist holds a gauntlet to distinguish authored aptitude
+    # from equipped weapon. A duplicate rifle specialist must not stack odds.
+    gauntlet = next(w for w in ask(a, "GetWeapon").weapons if w.weapon_id == 1201101)
+    ask(a, "CharacterEquipUpdate", char_id=rifle_user,
+        equipment_preset=pb.EquipmentPreset(weapon=gauntlet.instance_id))
+
+    def sample_sweep(first, second=0, third=0, dungeon=weapon_dungeon):
+        stock(10, 120 * 90)
+        ask(a, "UpdateTeam", char1=first, char2=second, char3=third)
+        ask(a, "GenericGameB", generic_msg_id=2,
+            params=[{"int_value": dungeon}, {"int_value": 3}])
+        counts = Counter()
+        for _ in range(120):
+            roll = ask(a, "DungeonSweep", dungeon_id=dungeon)
+            weapons = [kinds[r.main_item.weapon.weapon_id] for r in roll.rewards
+                       if r.main_item.HasField("weapon")]
+            assert len(weapons) == 3, roll
+            counts.update(weapons)
+        return counts
+
+    neutral = sample_sweep(scout)
+    single = sample_sweep(rifle_user)
+    duplicate = sample_sweep(rifle_user, second_rifle_user)
+    def near_forty(counts, preferred, label):
+        share = sum(counts[weapon] for weapon in preferred) / sum(counts.values())
+        assert 0.28 < share < 0.52, (label, share, dict(counts))
+        return round(share * 100, 1)
+
+    assert neutral[16] / sum(neutral.values()) < 0.24, neutral
+    solo_percent = near_forty(single, [16], "rifle specialist")
+    duplicate_percent = near_forty(duplicate, [16], "duplicate rifle specialists")
+    ask(a, "UpdateTeam", char1=rifle_user, char2=gauntlet_user)
+    ask(a, "DungeonEnter", dungeon_id=weapon_dungeon, char1=scout)
+    opened = Counter()
+    for index in range(120):
+        if index:
+            ask(a, "DungeonRepeatEnter", char1=scout)
+        ask(a, "DungeonFinish")
+        roll = open_box()
+        picked = [kinds[r.main_item.weapon.weapon_id] for r in roll.items
+                  if r.main_item.HasField("weapon")]
+        assert len(picked) == 3, roll
+        opened.update(picked)
+    chest_percent = near_forty(opened, [11, 16], "overworld mixture, different dungeon party")
+    ask(a, "DungeonExit")
+    # The narrow pool here already assigns 10 of 16 eligible templates to
+    # these three types at each quality. The preference must not dilute it.
+    narrow = sample_sweep(101002, gauntlet_user, 402002, dungeon=330701)
+    narrow_share = sum(narrow[t] for t in (1, 11, 17)) / sum(narrow.values())
+    assert 0.52 < narrow_share < 0.73, ("higher authored share", narrow_share, dict(narrow))
+    ask(a, "UpdateTeam", char1=scout)
+    print(f"PASS real weapon rewards (360 each): neutral rifle {neutral[16]/3.6:.1f}%, "
+          f"solo {solo_percent}%, same aptitude twice {duplicate_percent}%, "
+          f"mixed weapon chest {chest_percent}%, higher authored share {narrow_share:.1%}")

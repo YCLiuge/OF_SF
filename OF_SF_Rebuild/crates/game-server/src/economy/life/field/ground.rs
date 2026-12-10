@@ -194,17 +194,16 @@ pub(super) async fn kill(
     if !rand::thread_rng().gen_ratio(pct, 100) {
         return Ok(OK);
     }
-    let (level,selected,base):(i32,Option<i32>,Option<Vec<u8>>)=sqlx::query_as("SELECT level,world_selected,CASE WHEN world_selected IS NULL THEN main_snapshot END FROM of_native_players WHERE uid=$1").bind(uid).fetch_one(&mut **tx).await?;
-    let world = match selected {
-        Some(w) => w as u32,
-        None => base
-            .as_deref()
-            .map(decode::<pb::PlayerMainDataRsp>)
-            .transpose()?
-            .map_or(0, |s| s.world_level),
-    };
+    let (level, selected, party, base): (i32, Option<i32>, Option<Vec<u8>>, Option<Vec<u8>>) =
+        sqlx::query_as("SELECT level,world_selected,party,
+            CASE WHEN world_selected IS NULL OR party IS NULL THEN main_snapshot END
+            FROM of_native_players WHERE uid=$1")
+            .bind(uid).fetch_one(&mut **tx).await?;
+    let snapshot = base.as_deref().map(decode::<pb::PlayerMainDataRsp>).transpose()?;
+    let world = selected.map_or_else(|| snapshot.as_ref().map_or(0, |s| s.world_level), |w| w as u32);
+    let affinity = loot::WeaponAffinity::from_saved(party.as_deref(), snapshot.and_then(|s| s.team))?;
     let items = loot::get()?
-        .ground(tx, uid, level as u32, world, cycle.is_some())
+        .ground(tx, uid, level as u32, world, cycle.is_some(), affinity)
         .await?;
     if !items.is_empty() {
         let high:i64=sqlx::query_scalar("INSERT INTO of_native_ground_sequence VALUES($1,1) ON CONFLICT(uid) DO UPDATE SET high=of_native_ground_sequence.high+1 RETURNING high").bind(uid).fetch_one(&mut **tx).await?;

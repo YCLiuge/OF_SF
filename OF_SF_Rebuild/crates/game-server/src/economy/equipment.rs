@@ -17,7 +17,7 @@ struct Equipment {
     kind: &'static str,
 }
 pub(super) struct Catalog {
-    actor_systems:BTreeMap<u32,u32>,
+    actor_weapons: BTreeMap<u32, (u32, u32)>,
     posters:std::collections::BTreeSet<u32>,
     pub poster_stars:BTreeMap<u32,std::collections::BTreeSet<u32>>,
     pub illustrations:BTreeMap<u32,Vec<u32>>,
@@ -104,7 +104,10 @@ pub(super) fn load(resources: &Path) -> Result<(), sqlx::Error> {
     }
     RULES
         .set(Catalog {
-            actor_systems:list(&data("Character")?["character"]["datas"]).iter().map(|r|(n(&r["i_d"]),n(&r["new_weapon_system_type"]))).collect(),
+            actor_weapons: list(&data("Character")?["character"]["datas"])
+                .iter()
+                .map(|r| (n(&r["i_d"]), (n(&r["new_weapon_system_type"]), n(&r["new_weapon_type"]))))
+                .collect(),
             posters:list(&poster["poster"]["datas"]).iter().map(|r|n(&r["i_d"])).collect(),
             poster_stars,illustrations,
             inscription_costs:list(&data("Inscription")?["inscription"]["datas"]).iter().filter_map(|r|{
@@ -150,10 +153,15 @@ impl Catalog {
                 && self.weapon.rows.get(&template).is_some_and(|row| n(&row["item_i_d"]) == item))
     }
     pub(super) fn compatible(&self,actor:u32,kind:i32,id:u32,slot:i32)->bool{
-        let Some(system)=self.actor_systems.get(&actor) else{return false};
+        let Some((system,_))=self.actor_weapons.get(&actor) else{return false};
         if kind==5{return self.posters.contains(&id)}
         let base=if kind==2{&self.weapon}else{&self.armor};
         base.rows.get(&id).is_some_and(|r|wearable_system(*system,n(&r["new_weapon_system_type"])) && (kind!=3||n(&r["new_equip_type"]) as i32==slot))
+    }
+    pub(super) fn preferred_weapon_type(&self, actor: u32) -> Option<u32> {
+        let &(system, weapon) = self.actor_weapons.get(&actor)?;
+        // Weapon type 0 is an axe, while 15 is the all-weapon preference.
+        (matches!(system, 1..=4) && weapon != 15).then_some(weapon)
     }
     pub(super) fn inscription_cost(&self,id:u32)->Option<&BTreeMap<u32,i64>>{self.inscription_costs.get(&id)}
     fn property_group(&self, weapon:bool, template:u32, level:u32, index:u32) -> Result<(&Equipment,&Value),i32> {

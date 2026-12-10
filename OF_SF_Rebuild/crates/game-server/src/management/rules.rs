@@ -4,10 +4,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{Connection, PgConnection, PgPool, Postgres, Transaction};
 use std::{
+    collections::BTreeMap,
     io::Read,
     path::Path,
     sync::{LazyLock, OnceLock},
 };
+
+const MAX_FURNITURE_POINTS: u32 = i32::MAX as u32;
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -19,6 +22,10 @@ pub(crate) struct Rules {
     pub visitor_furniture_limit: u32,
     pub public_furniture_limit: u32,
     pub public_furniture_scope: String,
+    #[serde(default)]
+    pub public_furniture_point_limit: u32,
+    #[serde(default)]
+    pub public_furniture_point_overrides: BTreeMap<u32, BTreeMap<u32, u32>>,
     pub world_min: u32,
     pub world_max: u32,
     pub mp_team_members: u32,
@@ -44,6 +51,8 @@ impl Default for Rules {
             visitor_furniture_limit: 1,
             public_furniture_limit: 1,
             public_furniture_scope: "channel".into(),
+            public_furniture_point_limit: 0,
+            public_furniture_point_overrides: BTreeMap::new(),
             world_min: 1,
             world_max: 9999,
             mp_team_members: 16,
@@ -59,6 +68,22 @@ impl Default for Rules {
             dungeon_star_reward_id: 0,
             enable_collapse_rooms: 0,
         }
+    }
+}
+impl Rules {
+    pub(crate) fn public_furniture_budget(&self, (scene, channel): (u32, u32)) -> Option<u32> {
+        if !crate::housing::furniture_scene(scene)
+            || !(self.public_min..=self.public_max).contains(&channel)
+        {
+            return None;
+        }
+        let limit = self
+            .public_furniture_point_overrides
+            .get(&scene)
+            .and_then(|room| room.get(&channel))
+            .copied()
+            .unwrap_or(self.public_furniture_point_limit);
+        (limit != 0).then_some(limit)
     }
 }
 static CONFIG: OnceLock<Rules> = OnceLock::new();
@@ -86,6 +111,14 @@ pub(super) fn valid(r: &Rules) -> bool {
         && (2..=16).contains(&r.mp_team_members)
         && (1..=20).contains(&r.mp_team_name_length)
         && matches!(r.public_furniture_scope.as_str(), "channel" | "realm")
+        && r.public_furniture_point_limit <= MAX_FURNITURE_POINTS
+        && r.public_furniture_point_overrides.iter().all(|(&scene, rooms)| {
+            crate::housing::furniture_scene(scene)
+                && rooms.iter().all(|(&channel, &points)| {
+                    (r.public_min..=r.public_max).contains(&channel)
+                        && points <= MAX_FURNITURE_POINTS
+                })
+        })
         && json!(r)
             .as_object()
             .unwrap()
@@ -144,6 +177,7 @@ pub(super) async fn change(
     if !valid(&updated) {
         return Err(Fault::bad());
     }
+    let combined = json!(updated);
     if updated.uid_start != old.uid_start {
         let issued: bool = sqlx::query_scalar("SELECT EXISTS(SELECT FROM of_native_players)")
             .fetch_one(&mut **tx)
@@ -198,4 +232,47 @@ pub(super) async fn offline(path: &Path) -> anyhow::Result<()> {
         json!({"apiVersion":"overfield.admin/v1","ok":true,"result":result})
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_rules_keep_public_point_budgets_disabled() {
+        let mut legacy = json!(Rules::default());
+        let fields = legacy.as_object_mut().unwrap();
+        fields.remove("public_furniture_point_limit");
+        fields.remove("public_furniture_point_overrides");
+        let native = decode(Some(legacy.to_string())).unwrap();
+        assert!(valid(&native));
+        assert_eq!(native.public_furniture_limit, 1);
+        assert_eq!(native.public_furniture_budget((9999, 1)), None);
+    }
+
+    #[test]
+    fn public_point_overrides_are_scoped_to_map_and_channel() {
+        let mut settings = Rules {
+            public_furniture_point_limit: 9000,
+            public_furniture_point_overrides: [
+                (9999, [(1, 4800), (2, 0)].into()),
+                (1000, [(1, 2595)].into()),
+            ]
+            .into(),
+            ..Rules::default()
+        };
+        assert!(valid(&settings));
+        assert_eq!(settings.public_furniture_budget((9999, 1)), Some(4800));
+        assert_eq!(settings.public_furniture_budget((9999, 2)), None);
+        assert_eq!(settings.public_furniture_budget((9999, 3)), Some(9000));
+        assert_eq!(settings.public_furniture_budget((1000, 1)), Some(2595));
+        assert_eq!(settings.public_furniture_budget((9999, 1_000_001)), None);
+        assert_eq!(settings.public_furniture_budget((100, 1)), None);
+        settings
+            .public_furniture_point_overrides
+            .get_mut(&1000)
+            .unwrap()
+            .insert(1_000_001, 100);
+        assert!(!valid(&settings));
+    }
 }

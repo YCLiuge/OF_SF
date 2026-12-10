@@ -15,9 +15,12 @@ impl Housing {
                 .fetch_optional(&mut **tx)
                 .await?
                 .unwrap_or((0, 0, true));
-        let (n, limit) = if furniture_scene(key.0) && !private(key.1) {
+        let rules = crate::management::rules::active();
+        let (n, limit) = if let Some(limit) = rules.public_furniture_budget(key) {
+            (furniture::room_points(tx, key).await?, limit)
+        } else if furniture_scene(key.0) && !private(key.1) {
             let n = furniture::public_count(tx, uid, key).await?;
-            (n, crate::management::rules::active().public_furniture_limit)
+            (n, rules.public_furniture_limit)
         } else {
             let ch = if key.0 == PLAZA {
                 i64::from(key.1)

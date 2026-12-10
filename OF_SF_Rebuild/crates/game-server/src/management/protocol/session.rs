@@ -1,7 +1,7 @@
 use super::{openapi, Fault, Principal, Reply, Service};
 use crate::management::actions;
 use crate::management::endpoint::Endpoint;
-use crate::management::identity::delegation::CREATE;
+use crate::management::identity::delegation::{CREATE, DELETE};
 use serde_json::{json, Value};
 
 fn set_cookie(endpoint: &Endpoint, token: &str, age: u32) -> String {
@@ -27,8 +27,16 @@ pub(super) async fn route(
     path: &str,
     body: &Value,
 ) -> Result<Reply, Fault> {
-    if path.starts_with("operators") && !(user.root || (path == "operators" && user.can(CREATE))) {
-        return Err(Fault(403, "forbidden"));
+    if path.starts_with("operators") {
+        let authorized = match (method, path) {
+            ("GET", "operators") => user.can(CREATE) || user.can(DELETE),
+            ("POST", "operators") => user.can(CREATE),
+            ("POST", "operators/delete") => user.can(DELETE),
+            _ => user.root,
+        };
+        if !authorized {
+            return Err(Fault(403, "forbidden"));
+        }
     }
     match (method, path) {
         ("GET", "workbenches") => Ok(Reply::new(super::super::panel::workbenches(user))),
@@ -49,6 +57,7 @@ pub(super) async fn route(
             })
         }
         ("GET", "operators") => Ok(Reply::new(s.identity.operators(user).await?)),
+        ("POST", "operators/delete") => Ok(Reply::new(s.identity.delete(user, body).await?)),
         ("POST", "operators" | "operators/permissions") => Ok(Reply::new(
             s.identity
                 .edit(user, path == "operators", body)

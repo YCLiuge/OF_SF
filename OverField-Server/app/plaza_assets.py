@@ -28,10 +28,13 @@ KNOWN_BUNDLES = {STOCK_BUNDLE:(SHEETS,b"39ae3d4a",0xb04965e4), NOVEMBER_BUNDLE:(
 ITEM_ICON_SHEETS = {STOCK_BUNDLE: (5437228, 1140537), NOVEMBER_BUNDLE: (5437484, 1140537),
                     EVENING_BUNDLE: (5511884, 1144065),
                     STEAM_BUNDLE: (12229092, 1103433), STEAM_NOVEMBER_BUNDLE: (12362988, 1105738)}
-# Dungeon and Abyss TextAssets in each verified national PC package.
+# Original Dungeon and Abyss TextAssets for the supported resource editions.
 ABYSS_SHEETS = {
     STOCK_BUNDLE: ((7668024, 50396), (8056280, 18080)),
+    NOVEMBER_BUNDLE: ((7669792, 50396), (8058096, 18080)),
     EVENING_BUNDLE: ((7750832, 50396), (8139136, 18080)),
+    STEAM_BUNDLE: ((14373304, 49079), (18955096, 18245)),
+    STEAM_NOVEMBER_BUNDLE: ((14512176, 49079), (19118560, 18245)),
 }
 _GIFT = b"Texture/Item/Item/Libao/"
 _CHEST = b"Texture/Item/Item/item_baoxiang_03"

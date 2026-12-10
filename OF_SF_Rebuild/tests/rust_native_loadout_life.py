@@ -85,6 +85,43 @@ def exercise(op, owner, worker, player, slot, old, other, entered, pb, receive, 
     assert update(0, 900095).status == pb.StatusCode_BAD_REQ
     print("PASS level-94 spear, absent wearer, snapshot-only character, empty slots and unchanged native ranks")
 
+    families = [
+        (201001, 1201102, 2),
+        (301002, 1302103, 3),
+        (401001, 1401102, 4),
+    ]
+    award = op("accounts.items.mutate", {"action": "grant", "account_ref": slot, "items": [
+        {"item": item, "quantity": 1} for _, item, _ in families
+    ]}, token=owner)
+    assert award[0] == 200, award[:2]
+    historical = []
+    for role_id, _, system in families:
+        missing_armor = pb.ArmorInfo(armor_id=990394 + system, equip_type=1)
+        historical.append(pb.Character(character_id=role_id, equipment_presets=[
+            pb.EquipmentPreset(weapon=71 if system == 2 else 0, armors=[missing_armor]),
+        ]))
+    imported = pb.PlayerMainDataRsp(characters=[current, *historical], team=pb.Team(char1=actor))
+    with connection(dsn) as sql:
+        sql(f"UPDATE of_native_players SET main_snapshot=decode('{imported.SerializeToString().hex()}','hex') WHERE uid={uid}")
+    for role, (_, template, system) in zip(historical, families):
+        weapon = next(w for w in request("GetWeapon", weapon_system_type=system).weapons
+                      if w.weapon_id == template)
+        preset = pb.EquipmentPreset(weapon=weapon.instance_id, armors=role.equipment_presets[0].armors)
+        fitted = request("CharacterEquipUpdate", char_id=role.character_id, equipment_preset=preset)
+        assert fitted.status == pb.StatusCode_OK, (role.character_id, template, fitted)
+        roles = {c.character_id: c for c in fitted.character}
+        active = roles[role.character_id].equipment_presets[0]
+        assert active.weapon == weapon.instance_id and not any(a.armor_id for a in active.armors)
+        assert next(i.main_item.weapon.wearer_id for i in fitted.items
+                    if i.main_item.weapon.instance_id == weapon.instance_id) == role.character_id
+        empty = request("CharacterEquipUpdate", char_id=role.character_id, equipment_preset=pb.EquipmentPreset())
+        assert empty.status == pb.StatusCode_OK and not empty.character[0].equipment_presets[0].weapon
+        preset.ClearField("armors")
+        assert request("CharacterEquipUpdate", char_id=role.character_id, equipment_preset=preset).status == pb.StatusCode_OK
+        preset.armors.add(armor_id=990999, equip_type=1)
+        assert request("CharacterEquipUpdate", char_id=role.character_id, equipment_preset=preset).status == pb.StatusCode_BAD_REQ
+    print("PASS strike, ranged and magic weapon filters, historical stale armor, empty and already-equipped slots")
+
     def maximize(account, **credentials):
         return op("accounts.life.max", {"account_ref": account}, **credentials)
     assert maximize(slot, cookie=worker)[0] == 403

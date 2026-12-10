@@ -76,7 +76,58 @@ def exercise(args):
             assert admin('auth/session',cookie=restricted)[0] == 401 and player('login',player_pwd) == 200
             assert operator_query("SELECT count(*) FROM of_manager_identity_audit WHERE actor='root' AND target='domain-test'") == ['3']
             assert game_query("SELECT count(*) FROM of_native_players WHERE username='domain-test'") == ['1']
-    print('PASS root creates only an operator, independent same-name player and operator logins, zero grants, one delegated read, denied delegation, revoked sessions, independent game login and root audit')
+            CREATE, DELETE, STATUS = "operators.create", "operators.delete", "realm.status"
+            def add(owner, name, grants):
+                code, response, _ = admin('operators', dict(user, username=name, operations=grants), owner)
+                assert code == 200, response
+                return response['result']
+            def delete(actor, row, expected):
+                code, response, _ = admin('operators/delete', {
+                    'username':row['username'], 'revision':row['revision'],
+                }, actor)
+                assert code == expected, response
+                return response.get('result')
+            directory = admin('operators', cookie=root)[1]['result']
+            assert DELETE in directory['grantable_operations']
+            core = next(o for o in directory['accounts'] if o['username'] == 'root')
+            assert not core['can_delete']
+            delete(root, dict(core, username='ＲＯＯＴ'), 403)
+            assert admin('operators/permissions',dict(edit,username='root',revision=core['revision']),root)[0] == 403
+            creator = add(root, 'branch-ops', [CREATE, DELETE, STATUS])
+            peer = add(root, 'peer-ops', [DELETE])
+            branch = sign_in(creator['username'], staff_pwd)[2]
+            independent = sign_in(peer['username'], staff_pwd)[2]
+            assert admin('operators',cookie=independent)[1]['result']['can_create'] is False
+            assert admin('operators',dict(user,username='blocked'),independent)[0] == 403
+            child = add(branch, 'child-ops', [CREATE, STATUS])
+            child_session = sign_in(child['username'], staff_pwd)[2]
+            leaf = add(child_session, 'leaf-ops', [STATUS])
+            assert admin('operators/permissions',dict(username=leaf['username'],revision=leaf['revision'],
+                operations=[STATUS,'accounts.find']),root)[0] == 200
+            leaf_session = sign_in(leaf['username'], staff_pwd)[2]
+            delete(branch, peer, 403)
+            delete(branch, creator, 403)
+            delete(independent, child, 403)
+            assert 'post' in admin('openapi.json',cookie=branch)[1]['paths']['/admin/v1/operators/delete']
+            assert admin('operators',cookie=branch)[1]['result']['accounts'][0]['can_delete']
+            stale_child = dict(child)
+            removed = delete(branch, child, 200)
+            assert removed['affected_descendants'] == 1
+            assert admin('auth/session',cookie=child_session)[0] == 401
+            assert admin('auth/session',cookie=leaf_session)[0] == 401
+            assert sign_in(leaf['username'],staff_pwd)[1]['result']['operations'] == ['accounts.find']
+            assert operator_query("SELECT count(*) FROM of_manager_operators WHERE username='leaf-ops' AND created_by IS NULL AND delegated_by IS NULL") == ['1']
+            child = add(branch, 'child-ops', [STATUS])
+            assert child['revision'] != stale_child['revision']
+            delete(branch, stale_child, 409)
+            assert admin('operators',cookie=branch)[1]['result']['accounts'][0]['username'] == 'child-ops'
+            staff_row = next(o for o in admin('operators',cookie=root)[1]['result']['accounts'] if o['username'] == staff)
+            staff_session = sign_in(staff,staff_pwd)[2]
+            delete(root, staff_row, 200)
+            assert admin('auth/session',cookie=staff_session)[0] == 401
+            assert player('login', player_pwd) == 200
+            assert operator_query("SELECT count(*) FROM of_manager_identity_audit WHERE action='operators.delete'") == ['2']
+    print('PASS root and ordinary operator boundaries, administrator deletion and session invalidation, retained direct root grants, stale revision and independent same-name game account')
 
 
 if __name__ == '__main__':

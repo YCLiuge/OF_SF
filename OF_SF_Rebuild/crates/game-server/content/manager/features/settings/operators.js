@@ -61,7 +61,7 @@ function permissions(names, initial, onChange, direct = []) {
 
 export async function renderOperators(mount, ctx, opts = {}) {
   const root = state.identity?.role === 'root';
-  const { accounts, grantable_operations: grantable } = await ctx.api('/admin/v1/operators');
+  const { accounts, can_create: canCreate, grantable_operations: grantable } = await ctx.api('/admin/v1/operators');
   const choice = h('select', { 'aria-label': '选择管理员' }, ...accounts.map(account => h('option', { value: account.username },
     account.username + (account.role === 'root' ? ' · 核心管理员' : ''))));
   const picker = h('label', 'operator-choice', root ? '管理账号' : '我创建的账号', choice);
@@ -93,8 +93,9 @@ export async function renderOperators(mount, ctx, opts = {}) {
     finally { submit.disabled = false; }
   };
   createBox.append(h('summary', null, '新建管理员'), create);
-  createBox.open = !!opts.create || !accounts.length;
+  createBox.open = canCreate && (!!opts.create || !accounts.length);
   let displayed;
+  let deleting = false;
   function draw() {
     displayed = choice.value;
     picker.hidden = !accounts.length;
@@ -102,14 +103,43 @@ export async function renderOperators(mount, ctx, opts = {}) {
     editor.replaceChildren();
     if (!account) return;
     if (account.role === 'root') { editor.append(h('p', null, '核心管理员拥有全部区服管理权限。')); return; }
+    const deleteButton = account.can_delete && h('button', {
+      type: 'button', class: 'danger-btn', onClick: async () => {
+        if (deleting || choice.disabled || submit.disabled || !ctx.confirmLeave() ||
+            !window.confirm('删除管理员「' + account.username + '」？其登录会话将失效，下级会失去从该账号继承的权限。')) return;
+        ctx.setDirty(false);
+        deleting = deleteButton.disabled = choice.disabled = submit.disabled = true;
+        try {
+          const result = await api('/admin/v1/operators/delete', { username: account.username, revision: account.revision });
+          if (!mount.isConnected) return;
+          const selectedIndex = choice.selectedIndex;
+          accounts.splice(accounts.indexOf(account), 1);
+          choice.remove(selectedIndex);
+          notify('已删除管理员 ' + account.username + '。' + (result.affected_descendants
+            ? '已收回 ' + result.affected_descendants + ' 个下级账号继承的权限。' : ''));
+          if (root) {
+            const fresh = await ctx.api('/admin/v1/operators');
+            for (const updated of fresh.accounts) {
+              const old = accounts.find(a => a.username === updated.username);
+              if (old) Object.assign(old, updated);
+            }
+          }
+        } catch (err) { notify(err.message); }
+        finally {
+          deleting = deleteButton.disabled = choice.disabled = submit.disabled = false;
+          if (mount.isConnected) draw();
+        }
+      }
+    }, '删除管理员');
     if (!root) {
       editor.append(account.operations.length
         ? h('ul', 'permission-summary', ...account.operations.map(name => h('li', null, operationTitle(name))))
         : h('p', 'muted-note', '此账号尚未分配操作权限。'));
+      if (deleteButton) editor.append(h('div', 'op-submit', deleteButton));
       return;
     }
     async function save() {
-      if (apply.disabled) return;
+      if (apply.disabled || deleting) return;
       apply.disabled = choice.disabled = true;
       try {
         const next = await api('/admin/v1/operators/permissions', {
@@ -141,15 +171,17 @@ export async function renderOperators(mount, ctx, opts = {}) {
     }, account.direct_permissions);
     editor.append(h('h2', null, account.username + ' 的权限'));
     if (account.delegated_by) editor.append(h('p', 'muted-note', '授权上级为 ' + account.delegated_by + '。超出上级范围的单项权限由 root 直接授予。'));
-    editor.append(perms.node, preview, h('div', 'op-submit', apply));
+    editor.append(perms.node, preview, h('div', 'op-submit', deleteButton || null, apply));
   }
   choice.onchange = () => { if (!ctx.confirmLeave()) { choice.value = displayed; return; } draw(); };
   createBox.addEventListener('toggle', () => {
     if (createBox.open && !ctx.confirmLeave()) createBox.open = false;
     else if (createBox.open && displayed) draw();
   });
-  mount.replaceChildren(h('h1', 'wb-title', '管理员权限'), h('section', 'panel panel-body', createBox, picker, editor));
+  mount.replaceChildren(h('h1', 'wb-title', '管理员权限'), h('section', 'panel panel-body',
+    canCreate ? createBox : null, picker, editor,
+    !canCreate && !accounts.length ? h('p', 'muted-note', '没有你创建的管理员账号。') : null));
   draw();
-  if (opts.create) username.focus();
+  if (opts.create && canCreate) username.focus();
 }
 

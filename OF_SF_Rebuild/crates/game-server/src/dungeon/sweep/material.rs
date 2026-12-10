@@ -161,8 +161,9 @@ impl Catalog {
             .map(|(&id, &qty)| loot::get()?.preview(id, qty * mult))
             .collect::<Result<Vec<_>>>()?;
         if !c.gear.is_empty() {
+            let affinity = loot::WeaponAffinity::load(tx, uid).await?;
             let Some(pool) =
-                loot::get()?.sweep_gear(&c.gear, c.monster, world, c.rolls * mult as usize)
+                loot::get()?.sweep_gear(&c.gear, c.monster, world, c.rolls * mult as usize, affinity)
             else {
                 return Ok(Err(12));
             };

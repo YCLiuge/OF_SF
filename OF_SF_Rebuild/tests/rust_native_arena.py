@@ -40,7 +40,7 @@ def verify(character,sql,legacy,serving):
         with serving(res),ExitStack() as stack:
             a,uid,_=character(0,True);stack.enter_context(a);b,friend,_=character(1,True);stack.enter_context(b)
             from rust_native_sweeps import verify as sweeps
-            sweeps(a,uid,req,sql)
+            sweeps(a,uid,req,sql,legacy)
             req(a,"ChangeSceneChannel",scene_id=1,channel_label=1)
             req(b,"ChangeSceneChannel",scene_id=1,channel_label=1)
             attempt(a,1,5000,471);attempt(a,0,point=23456789,code=12);attempt(a,0);attempt(a,0,point=100002,code=1711)

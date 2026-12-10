@@ -28,7 +28,8 @@ export function installCommands(router) {
       if (item && router.canTab(route, tab)) commands.push({group: '高频运维动作', label,
         hint: item.title, keywords, run: () => router.open(route, {tab})});
     }
-    if (routes.some(item => item.id === 'operators')) {
+    if (routes.some(item => item.id === 'operators') &&
+        (state.identity?.role === 'root' || state.identity?.operations?.includes('operators.create'))) {
       commands.push({group:'高频运维动作',label:'创建管理员账号',hint:'管理员权限',keywords:'新建管理员 委派授权 operators.create',
         run:()=>router.open('operators',{create:true})});
     }

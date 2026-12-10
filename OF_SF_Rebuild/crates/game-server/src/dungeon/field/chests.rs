@@ -117,6 +117,7 @@ impl Boxes {
         };
         let anchor = if tier > 0 { cap } else { cap.min(level) };
         let band = (anchor.saturating_sub(10).max(1), cap);
+        let affinity = loot::WeaponAffinity::load(tx, uid).await?;
         let (coins, gear, extra) = {
             let mut rng = rand::thread_rng();
             let coins = i64::from(num(self.curve(1000001, tier, level)?, "item_max_count"));
@@ -129,8 +130,8 @@ impl Boxes {
             for _ in 0..rng.gen_range(1..=2) {
                 let tag = if rng.gen_bool(0.5) { 2 } else { 3 };
                 if let Some((template, level)) = policy
-                    .field_pick(tag, tier, band)
-                    .or_else(|| policy.field_pick(5 - tag, tier, band))
+                    .field_pick(tag, tier, band, affinity)
+                    .or_else(|| policy.field_pick(5 - tag, tier, band, affinity))
                 {
                     picks.push((template, Some(level)));
                 }

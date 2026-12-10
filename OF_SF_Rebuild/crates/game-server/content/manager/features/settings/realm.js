@@ -23,6 +23,7 @@ export async function renderRealmSettings(host, ctx) {
   const current = rulesSnap.data || {};
   const changes = {};
   let dirty = false;
+  let furnitureLimitInput;
 
   /* Section 1: Live Capacity & Lifecycle */
   const limits = capacityEditorRange();
@@ -153,6 +154,7 @@ export async function renderRealmSettings(host, ctx) {
 
   async function saveRules() {
     if (!Object.keys(changes).length) return;
+    if (furnitureLimitInput && !furnitureLimitInput.reportValidity()) return;
     saveRulesBtn.disabled = true;
     try {
       await api('rules.schedule', changes, { tag: rulesSnap.tag });
@@ -171,6 +173,7 @@ export async function renderRealmSettings(host, ctx) {
       ['visitor_furniture_limit', 'int', 0, 10000],
       ['public_furniture_scope', 'enum', [['channel', '按每个频道独立计算'], ['realm', '全区服共享额度']]],
       ['public_furniture_limit', 'int', 0, 10000],
+      ['public_furniture_point_limit', 'int', 0, 2147483647],
     ]],
     ['多人组队、钓鱼与探索开关', [
       ['mp_team_members', 'int', 2, 16],
@@ -219,9 +222,22 @@ export async function renderRealmSettings(host, ctx) {
         control.oninput = () => {
           if (control.value !== '') setVal(Number(control.value));
         };
+        if (key === 'public_furniture_point_limit') {
+          furnitureLimitInput = control;
+          control.required = true;
+          box.append(h('p', 'muted-note', '每个公共地图的每条频道独立累计家具点数。0 表示不限。'));
+        }
       }
       box.append(h('span', null, RULE_LABELS[key], diffBadge), control);
       grid.append(box);
+    }
+
+    if (specs.some(([key]) => key === 'public_furniture_point_limit')) {
+      grid.append(furnitureOverrides(current, value => {
+        if (value === undefined) delete changes.public_furniture_point_overrides;
+        else changes.public_furniture_point_overrides = value;
+        syncDirty();
+      }));
     }
 
     if (groupTitle.includes('掉落')) {
@@ -285,4 +301,55 @@ export async function renderRealmSettings(host, ctx) {
     ...(resourceCatalog ? [featureAssets(resourceCatalog,ctx)] : []),
     cardsContainer
   );
+}
+
+function furnitureOverrides(current, change) {
+  const initial = current.public_furniture_point_overrides || {};
+  const draft = structuredClone(initial);
+  const rows = h('div');
+  const maps = { 9999: '公共广场', 1000: '舞台' };
+  const field = (title, min, max) => h('input', {
+    type: 'number', min, max, step: 1, required: true, 'aria-label': title,
+  });
+  const scene = h('select', { 'aria-label': '公共地图' },
+    ...Object.entries(maps).map(([id, title]) => h('option', { value: id }, title + '（' + id + '）')));
+  const channel = field('频道编号', current.public_min ?? 1, current.public_max ?? 4294967295);
+  const limit = field('覆盖承载力', 0, 2147483647);
+  const action = h('form', 'op-fields',
+    h('label', null, '公共地图', scene), h('label', null, '频道编号', channel),
+    h('label', null, '覆盖承载力（点）', limit),
+    h('div', 'op-submit', h('button', { type: 'submit', class: 'ghost-btn' }, '添加或替换')));
+  const numeric = object => Object.entries(object).sort(([a], [b]) => Number(a) - Number(b));
+  function update() {
+    draw();
+    change(JSON.stringify(draft) === JSON.stringify(initial) ? undefined : draft);
+  }
+  function draw() {
+    const body = h('tbody', null, ...numeric(draft).flatMap(([map, entries]) =>
+      numeric(entries).map(([room, points]) => h('tr', null,
+        h('td', null, maps[map] || map), h('td', null, room), h('td', null, points || '不限'),
+        h('td', null, h('button', {
+          type: 'button', class: 'ghost-btn xs',
+          'aria-label': '移除地图 ' + map + ' 频道 ' + room + ' 的覆盖',
+          onClick: () => {
+            delete draft[map][room];
+            if (!Object.keys(draft[map]).length) delete draft[map];
+            update();
+          },
+        }, '恢复默认'))))));
+    rows.replaceChildren(body.childElementCount ? h('div', 'table-wrap', h('table', null,
+      h('thead', null, h('tr', null, ...['公共地图', '频道', '承载力（点）', '操作'].map(s => h('th', { scope: 'col' }, s)))),
+      body)) : h('p', 'muted-note', '各频道正在使用默认承载力。'));
+  }
+  action.onsubmit = event => {
+    event.preventDefault();
+    const map = scene.value, room = channel.valueAsNumber;
+    (draft[map] ??= {})[room] = limit.valueAsNumber;
+    update();
+  };
+  draw();
+  return h('details', { class: 'span-2', open: Object.keys(initial).length > 0 },
+    h('summary', null, '按地图与频道设置承载力'),
+    h('p', 'muted-note', '覆盖只对指定地图和频道生效。填写 0 可取消该频道的承载力上限。'),
+    rows, action);
 }

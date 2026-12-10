@@ -63,7 +63,7 @@ def run(args):
             assert response.status in expected, (action,response.status)
             return json.load(response)
 
-    def call(client, method, packet, **fields):
+    def call(client, method, packet, *, wire_notices=False, **fields):
         message = getattr(pb,method+"Req")(**fields)
         client.sendall(encode(getattr(MsgId,method+"Req"),message.SerializeToString(),packet))
         notices=[]
@@ -71,7 +71,7 @@ def run(args):
             head,raw=receive(client)
             if head.msg_id==getattr(MsgId,method+"Rsp") and head.packet_id==packet:
                 return getattr(pb,method+"Rsp").FromString(raw),notices
-            notices.append(head.msg_id)
+            notices.append((head.msg_id, raw) if wire_notices else head.msg_id)
         raise AssertionError(method)
 
     user={"username":"wire-economy","password":secrets.token_urlsafe(24)}
@@ -103,6 +103,11 @@ def run(args):
         with serve():
             slot,access=new_ticket("register")
             stream,uid=entered(access["ticket"])
+            if args.equipment_boxes:
+                from rust_native_equipment_boxes import verify
+                with closing(stream):
+                    verify(pb, MsgId, stream, uid, call, query, amount, args.legacy / "resources")
+                return
             with closing(stream):
                 letter=pb.MailBriefData(mail_id=2)
                 letter.items.add(item_id=104,num=40)
@@ -327,4 +332,5 @@ if __name__=="__main__":
     parser=ArgumentParser(description=__doc__)
     parser.add_argument("--legacy",type=Path,default=ROOT.parent/"OverField-Server")
     parser.add_argument("--server",type=Path,default=ROOT/"target"/"debug"/("of-game-server.exe" if os.name=="nt" else "of-game-server"))
+    parser.add_argument("--equipment-boxes", action="store_true", help="Run the isolated ItemUse equipment-box regression")
     run(parser.parse_args())

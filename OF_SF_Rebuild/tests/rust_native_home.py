@@ -104,6 +104,20 @@ def run(args):
         try:
             with connection(dsn) as query:
                 from native_stage_furniture_actions import exercise as stage_furniture
+                if args.public_capacity:
+                    from native_public_furniture_capacity import exercise as public_capacity
+                    def write_rules(settings, expect_success=True):
+                        with TemporaryDirectory() as tmp:
+                            path = Path(tmp) / "housing-rules.json"
+                            path.write_text(json.dumps(settings), encoding="utf-8")
+                            result = subprocess.run(
+                                [str(args.server), "--offline-operation", "rules.set", "--settings", str(path)],
+                                env=env, capture_output=True, timeout=30,
+                            )
+                            assert (result.returncode == 0) == expect_success, result.stderr.decode(errors="replace")
+                        return json.loads(result.stdout)["result"] if expect_success else None
+                    public_capacity(serving, character, query, stock, count, pb, MsgId, write_rules)
+                    return
                 if args.stage_only:
                     with serving():
                         stage_furniture(character,query,stock,count,pb,MsgId)
@@ -231,4 +245,5 @@ if __name__=="__main__":
     cli.add_argument("--legacy",type=Path,default=ROOT.parent/"OverField-Server")
     cli.add_argument("--server",type=Path,default=ROOT/"target/debug/of-game-server.exe")
     cli.add_argument("--stage-only",action="store_true")
+    cli.add_argument("--public-capacity", action="store_true")
     run(cli.parse_args())

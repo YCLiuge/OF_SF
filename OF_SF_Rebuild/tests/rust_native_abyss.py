@@ -124,3 +124,76 @@ def exercise(a,other,uid,call,sql,legacy,notices):
     assert not ask("DungeonEnter",dungeon_id=training,char1=101001).team.char1.is_dead
     ask("DungeonExit")
     print("PASS native Abyss timers, star notices and one-time claims, mode deduplication, authored lower-half poses on floors 9–12, private leaderboard and revival limits")
+    rotating(a, other, uid, call, sql, legacy)
+
+
+def rotating(player, viewer, uid, call, sql, legacy):
+    """Check completion, current run time and best rank through the stock wire."""
+    info = call(player, "AbyssInfo")
+    season_id = info.in_progress_season_id
+    if not season_id:
+        print("SKIP rotating Abyss checks during a gap between configured seasons")
+        return
+
+    catalog = json.loads((legacy / "resources/data/Abyss.json").read_bytes())
+    season = next(row for row in catalog["abyss_season"]["datas"] if row.get("i_d") == season_id)
+    group = next(row for row in catalog["abyss_stage"]["datas"] if row.get("i_d") == season["season_stage"])
+    stages = group["abyss_stage_group_info"]
+    normal = [stage for stage in stages if not stage.get("is_challenge_dungeon")]
+    challenges = [stage for stage in stages if stage.get("is_challenge_dungeon")]
+
+    def clear(stage, mode, delay=0):
+        did = stage["dungeon_i_d"]
+        call(player, "AbyssTeamUpdate", dungeon_id=did, bonus_type=mode, abyss_team={"char1": 101001})
+        if stage.get("is_double_team"):
+            call(player, "AbyssTeamUpdate", dungeon_id=did, bonus_type=mode,
+                 team_index=1, abyss_team={"char1": 101002})
+        call(player, "DungeonEnter", dungeon_id=did, char1=101001)
+        call(player, "DungeonOperate", bonus_type=mode)
+        if delay:
+            sql(f"UPDATE of_native_dungeon_clock SET started=started-{delay} WHERE uid={uid} AND did={did}")
+        if stage.get("is_double_team"):
+            upper = call(player, "DungeonOperate", operate_type=1, bonus_type=mode)
+            assert upper.consume_time > 0 and upper.star == 0
+            second = call(player, "AbyssTeamSwitch", bonus_type=mode)
+            assert second.team.char1.char_id == 101002
+        result = call(player, "DungeonOperate", operate_type=1, bonus_type=mode)
+        assert result.consume_time >= delay and result.consume_time > 0
+        call(player, "DungeonFinish")
+        call(player, "DungeonExit")
+        return result.consume_time
+
+    def score(did):
+        record = call(player, "AbyssInfo").abyss_info.season_info[season_id]
+        return record.dungeon_info[did]
+
+    def rank(mode):
+        board = call(viewer, "AbyssAllServerRank", season_id=season_id, bonus_type=mode)
+        return {entry.player_info.player_id: entry.total_time for entry in board.rank_list}
+
+    opening = normal[0]
+    opening_id = opening["dungeon_i_d"]
+    assert uid not in rank(0)
+    first = clear(opening, 0, delay=30_000)
+    remaining = sum(clear(stage, 0) for stage in normal[1:])
+    assert score(opening_id).finish_time == first
+    assert rank(0)[uid] == first + remaining
+
+    slower = clear(opening, 0, delay=50_000)
+    assert slower > first and score(opening_id).finish_time == first
+    assert rank(0)[uid] == first + remaining
+    faster = clear(opening, 0, delay=2_000)
+    assert faster < first and score(opening_id).finish_time == faster
+    assert rank(0)[uid] == faster + remaining
+
+    if challenges:
+        assert uid not in rank(3)
+        challenge_total = 0
+        for stage in challenges:
+            elapsed = clear(stage, 3)
+            challenge = score(stage["dungeon_i_d"])
+            assert challenge.is_challenge and challenge.finish_time == elapsed
+            challenge_total += elapsed
+        assert rank(3)[uid] == challenge_total
+        assert rank(0)[uid] == faster + remaining
+    print("PASS rotating Abyss current-run time, faster-only personal and global records, and separate challenge ranking")

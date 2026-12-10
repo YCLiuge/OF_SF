@@ -6,6 +6,8 @@ export const RULE_LABELS = {
   visitor_furniture_limit: '访客家具摆放上限',
   public_furniture_scope: '公共频道家具额度范围',
   public_furniture_limit: '公共频道单人家具上限',
+  public_furniture_point_limit: '公共频道默认家具承载力（点）',
+  public_furniture_point_overrides: '按地图与频道设置家具承载力',
   mp_team_members: '多人队伍人数上限（2–16）',
   mp_team_limit: '全服队伍总数上限（0 不限）',
   mp_team_name_length: '队伍名称最长字数（1–20）',

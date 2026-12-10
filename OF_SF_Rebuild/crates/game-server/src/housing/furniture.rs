@@ -111,6 +111,13 @@ pub(super) async fn public_count(tx: &mut Tx<'_>, uid: i64, key: Key) -> Result<
     Ok(sqlx::query_scalar("SELECT count(*) FROM of_native_home_furniture WHERE player=$1 AND room=$2")
         .bind(uid).bind(furniture_room(key)).fetch_one(&mut **tx).await?)
 }
+
+pub(super) async fn room_points(tx: &mut Tx<'_>, key: Key) -> Result<i64> {
+    Ok(sqlx::query_scalar("SELECT coalesce(sum(points),0) FROM of_native_home_furniture WHERE room=$1")
+        .bind(furniture_room(key))
+        .fetch_one(&mut **tx)
+        .await?)
+}
 impl Housing {
     pub(super) async fn furniture_action(
         &self,
@@ -372,10 +379,16 @@ impl Housing {
                 };
                 if count>=i64::from(limit){return fail(1520)}
             }
-            if private(key.1) {
+            if let Some(limit) = rules.public_furniture_budget(key) {
+                // The room transaction lock held by furniture_action also
+                // covers pickup and channel-exit reclaim.
+                if room_points(tx, key).await? + i64::from(points) > i64::from(limit) {
+                    return fail(pb::StatusCode::FurnitureNumLimit as i32);
+                }
+            } else if !public {
                 let left:i64=sqlx::query_scalar("SELECT $2::bigint+coalesce((SELECT bonus_points FROM of_native_homes WHERE uid=$1),0)-coalesce(sum(points),0)::bigint FROM of_native_home_furniture WHERE room=$1").bind(ch).bind(i64::from(self.caps.0)).fetch_one(&mut **tx).await?;
                 if i64::from(points) > left {
-                    return fail(902);
+                    return fail(pb::StatusCode::FurnitureNumLimit as i32);
                 }
             }
             if let Some((_, v)) = held.filter(|(h, _)| *h == fid) {

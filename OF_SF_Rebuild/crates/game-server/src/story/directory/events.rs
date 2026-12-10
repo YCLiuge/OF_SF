@@ -56,16 +56,7 @@ fn in_entry(index: u32, map: u32, pos: pb::Vector3) -> bool {
         _ => false,
     }
 }
-fn in_field(t: &Trigger, map: u32, pos: pb::Vector3) -> bool {
-    if map
-        != if (100081..=100098).contains(&t.0) {
-            9999
-        } else {
-            1
-        }
-    {
-        return false;
-    }
+fn in_field(t: &Trigger, pos: pb::Vector3) -> bool {
     let Some([x, y, z]) = t.2 else { return true };
     let dy = f64::from(pos.y) / 100. - y;
     rotated(
@@ -516,7 +507,16 @@ pub(super) async fn talk(
         return Ok(3);
     }
     if let Some(t) = signals().mechanisms.get(&id) {
-        if !open || q.talk_type != 1 || !in_field(t, map, pos) {
+        let trigger_map = if (100081..=100098).contains(&t.0) {
+            9999
+        } else {
+            1
+        };
+        // These arrival prefabs report entry independently of the movement
+        // recorder. NpcTalkReq can arrive before the next position sample.
+        let client_arrival = matches!(id, 1000421 | 1000541 | 1000631);
+        if !open || q.talk_type != 1 || map != trigger_map || (!client_arrival && !in_field(t, pos))
+        {
             return Ok(3);
         }
         return checked(tx, p, t.0, t.1, frames).await;
