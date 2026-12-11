@@ -1,27 +1,29 @@
-# OverField Rust 服务端
+# OverField Rust 主服
 
-此分支保留仓库根目录的原版服务端。Rust 主服使用 Tokio 处理玩家接入与房间通信，使用 PostgreSQL 持久化角色和运营数据。旧服资源与迁移输入由服主在本机准备。
+`of-game-server` 处理账号、游戏协议、房间广播和管理 API。Tokio 调度连接，PostgreSQL 持久化角色和运营数据。生产由 Python 网关终结玩家 TLS。独立部署可启用主服内嵌 Rust TLS 或独立 Rust 网关。[生产接入](../README.md#生产接入) · [架构总览](../docs/architecture.md)
 
-开放服接受自定义客户端版本和 Mod。玩家用账号或角色票据登录，无须上报安装包指纹或提交 Mod 清单。原启动器可继续发现区服、取票和重连。跨节点公开场景可与旧版 WORLD/1 节点互通。
+## 构建与验证
 
-## 可选 Mod 服务与角色显示
-
-玩家使用受管 Mod 时，Launcher 可从所选区服下载签名发布代，在独立游戏目录载入宿主。区服用同一套 Rust 程序分别运行实时服务和只读文件服务，既有 Mod 的频道与文件端口保留原协议。玩家在 Alt+9 主动绑定后，主服按当前角色和在线会话处理公开聊天。私人房间和私聊沿用各自边界。[服务与协议](crates/mod-service/README.md) · [内容发布](crates/mod-service/PUBLISHING.md) · [Windows 部署与回退](tools/windows/MOD-SERVICES.md)
-
-同房玩家的进场、移动和重连使用一致的角色映射。历史队长离开现有角色列表时，主服从有效角色构造显示快照。旧客户端遇到多个隐藏角色时，每名队友使用不同的兼容模型。[可见性回归](tests/rust_scene_visibility.py)
-
-## 源码构建
-
-在本目录执行下面的命令。Windows x64 需要 Rust stable、MSVC C++ 工具链及 Windows SDK。
+在本目录执行。Windows x64 构建需要 Rust stable、MSVC C++ 工具链和 Windows SDK。
 
 ```powershell
 cargo build --release --locked -p of-game-server
-.\target\release\of-game-server.exe --workers 28 --runtime-info
+.\target\release\of-game-server.exe --runtime-info
 .\target\release\of-game-server.exe --list-routes
 ```
 
-部署时准备 PostgreSQL 数据库，并将与原服相匹配的游戏 JSON 资源目录通过 `--resources` 指定给主服。需要对照测试或转换 SQLite 冷备时，将有权使用的原版完整运行包准备在仓库根目录 `OverField-Server/`，也可通过工具的 `--legacy` 参数指定。公开仓库中的原服代码另行提供了运行资源清单。
+`--runtime-info` 查看运行时配置，`--list-routes` 列出请求路由。协议回归使用独立 PostgreSQL 数据库，涉及旧版对照和冷备转换时需准备完整原版运行包。默认目录为仓库根目录的 `OverField-Server/`，支持 `--legacy` 的工具也可指定其他路径。[源码架构](ARCHITECTURE.md) · [原生回归清单](tests/NATIVE_SUITE.md) · [角色可见性回归](tests/rust_scene_visibility.py)
 
-运行参数、TLS、管理与档案补发见 [运行说明](RUST_SERVER.md)。冷备迁移见 [迁移说明](tools/MIGRATION.md)。代码定位和扩展接口见 [架构](ARCHITECTURE.md)、[运维](OPERATIONS.md) 和 [Mod](MODS.md)。Python 用于数据转换、回归测试和旧服兼容对照。
+## 部署与维护
 
-发布包及其测试证据由每次构建单独生成。部署前应使用目标区服的冷备、网关及所需客户端版本验证。
+部署时为区服准备 PostgreSQL 数据库，并用 `--resources` 指定服务端玩法配置目录。运行说明提供新服启动、TLS 参数、健康检查、管理和备份流程。Python 用于数据转换、旧服对照和回归测试。[运行说明](RUST_SERVER.md) · [玩法资源与客户端镜像](crates/game-server/RETAIL_RESOURCES.md)
+
+- **存储与迁移** · [PostgreSQL 连接池](RUST_SERVER.md#工作线程与数据库连接) · [堆叠资产库](crates/storage/README.md) · [旧服冷备导入](tools/MIGRATION.md)
+- **管理与排查** · [管理端](crates/game-server/MANAGEMENT.md) · [Windows 管理客户端](desktop/manager/README.md) · [运维定位](OPERATIONS.md)
+- **兼容运行** · [Python 兼容服打包](PACKAGING.md) · [可选 Rust 网关](crates/gateway/README.md) · [跨节点公共场景](RUST_SERVER.md#跨节点公共场景)
+
+## Mod 接入
+
+受管 Mod 由 Launcher 从所选区服下载并验签，在独立游戏目录载入宿主。玩家通过 Alt+9 面板主动绑定后，主服按当前角色和在线会话签发公聊票。实时服务与只读内容服务各自运行，并提供旧 Mod 频道和文件协议的兼容入口。[服务与协议](crates/mod-service/README.md) · [签名发布](crates/mod-service/PUBLISHING.md) · [Windows 部署与回退](tools/windows/MOD-SERVICES.md)
+
+自定义客户端按账号或角色票据登录。开发者可为自定义游戏消息注册独立的本机扩展服务。对接时按实际客户端验证票据、扩展消息和重连。[扩展协议与 Python 插件](MODS.md)

@@ -1,10 +1,34 @@
-# OF_SF · OF 服务端
+# OF_SF · OverField 服务端
 
-适配 OF PC **1.1.12** 的跨平台独立服务端（Windows x64 / Linux x86-64），基于 Python 3.12+、原生 Protobuf（upb）与 SQLite WAL 构建，配合 [OF_SF_Launcher](https://github.com/YCLiuge/OF_SF_Launcher) 与 [OF_Contracts](https://github.com/YCLiuge/OF_Contracts) 运行。
+`rust_rebuild` 分支提供 Rust 主服，以 Tokio 处理账号、游戏会话和房间通信，以 PostgreSQL 保存角色、资产和运营数据。仓库也保留原版 Python 服务端、协议资料和迁移工具。
 
-## 快速开始
+- **玩家接入** · 使用 Launcher 选择区服线路、登录和进游戏。[生产接入](#生产接入)
+- **服主自建** · 准备 PostgreSQL 和游戏资源，按需配置公网接入。[自建 Rust 区服](#自建-rust-区服)
+- **源码开发** · 查看模块边界、构建命令和协议回归入口。[架构总览](docs/architecture.md) · [Rust 源码入口](OF_SF_Rebuild/README.md)
+- **旧版运维** · 运行 Python 服、迁移旧档或对照协议。[原版 Python 服务端](#原版-python-服务端)
 
-在解压后的 `OverField-Server` 目录执行（随包已内置便携 Python 运行时）：
+## 生产接入
+
+下载 Launcher，选用服主公布的区服地址。原版客户端由 Launcher 启动本机兼容桥处理派发和游戏接入。支持 OF-SF 原生协议的客户端可持有效游戏票据直连公网 GAME 入口。[Launcher 发行页](https://github.com/YCLiuge/OF_SF_Launcher/releases)
+
+生产玩家经 Sakura FRP 和 Python TLS 网关接入 Rust 主服。账号、游戏、受管 Mod 和独立管理入口见对应图。 [架构与链路](docs/architecture.md) · [Mod 服务](OF_SF_Rebuild/crates/mod-service/README.md) · [管理端](OF_SF_Rebuild/crates/game-server/MANAGEMENT.md)
+
+## 自建 Rust 区服
+
+为区服准备独立的 PostgreSQL 数据库，将连接串通过 `OFSF_DATABASE_URL` 提供给主服，并用 `--resources` 指定服务端玩法配置目录。开启公网入口时，可使用主服内嵌 Rust TLS（`--tls-listen`、`--cert`、`--key`）或独立 Rust 网关，账号与游戏后端继续绑定回环地址。[主服启动与健康检查](OF_SF_Rebuild/RUST_SERVER.md#新开区服) · [可选 Rust 网关](OF_SF_Rebuild/crates/gateway/README.md)
+
+- **迁移与备份** · [旧区服冷备导入](OF_SF_Rebuild/tools/MIGRATION.md) · [PostgreSQL 备份和恢复](OF_SF_Rebuild/RUST_SERVER.md#存档扩展与兼容性)
+- **管理与排查** · [Windows 管理客户端与网页](OF_SF_Rebuild/crates/game-server/MANAGEMENT.md) · [运维定位](OF_SF_Rebuild/OPERATIONS.md)
+- **Mod 与内容发布** · [扩展消息接口](OF_SF_Rebuild/MODS.md) · [受管 Mod 签名发布](OF_SF_Rebuild/crates/mod-service/PUBLISHING.md) · [Windows 部署与回退](OF_SF_Rebuild/tools/windows/MOD-SERVICES.md)
+
+## 原版 Python 服务端
+
+旧版实现位于 [`OverField-Server/`](OverField-Server/)，可用于运行原版区服、协议对照和存档迁移。原版 SQLite 存档可生成 PostgreSQL 只读报表。[原版部署](OverField-Server/部署说明.md) · [原版运维与报表](OverField-Server/docs/运维与管理接口.md)
+
+<details>
+<summary>旧版发行包命令与文档</summary>
+
+在解压后的 `OverField-Server` 目录执行以下命令。源码运行前按部署说明补齐依赖和资源。
 
 | 操作 | Windows PowerShell | Linux x86-64 |
 | --- | --- | --- |
@@ -15,27 +39,13 @@
 | 空库恢复 | `.\Start-Server.cmd restore realm.zip` | `./start.sh restore realm.zip` |
 | 全量自检 | `.\Start-Server.cmd test` | `./start.sh test` |
 
-对外向公网玩家开放时，保持游戏区服监听 `127.0.0.1`，另开终端启动 `player-gateway` 暴露单一 TLS 端口（默认 `18443`）；玩家通过 [OF_SF_Launcher](https://github.com/YCLiuge/OF_SF_Launcher) 注册、继承存档并免官服渠道直接进图。
+- [公网接入与账号](OverField-Server/docs/公网接入与账号.md) · [个人存档导入](OverField-Server/docs/存档导入.md)
+- [玩法与协议](OverField-Server/docs/玩法与协议状态.md) · [原版客户端与 Mod 扩展](OverField-Server/docs/客户端与扩展协议.md) · [OF_Contracts](https://github.com/YCLiuge/OF_Contracts)
+- [旧版架构、性能与多节点](OverField-Server/docs/架构与性能.md) · [源码依赖恢复与打包](tools/BUILD.md)
 
-## 核心功能概览
-
-| 领域 | 已支持能力 |
-| --- | --- |
-| 账号与接入 | 独立账号注册/改密（scrypt）、图形验证码、新号首次角色名与生日设置、15 分钟同角色断线续连、v1.5/v1.9 全进度存档预览/导入/撤销 |
-| 角色与养成 | 初始发放 47 种代币各 100 万及全套家具/服饰/头像/动作/表情；29 名可操作探索员、编队、升星突破、武器强化/铭文镶嵌/分解、星云树与成就 |
-| 招募与商城 | 常驻池、新手自选池及 113 个可配置 UP/复刻池（单抽/十连/大小保底/转化物）；罗塔优选时装池；兑换码邮件发奖与月卡/通行证虚拟权益 |
-| 家园与社交 | 公开频道（1–99999）与私人家园（按 UID 寻址）、三槽家具方案、负载与收纳技能、座椅互动、家园点赞、世界/附近/私聊、多人组队与信标、照片墙 |
-| 探索与活动 | 瓶中小径教学与序章完整任务链、野外遭遇礼盒与地面掉落、152 关秘境扫荡、深渊与联合演算、钓鱼/伐木/采矿/采花/捉虫/抓宠、63 期祈愿树、58 套广场舞台与节庆扭蛋 |
-| 运维与扩展 | 本机 Web 管理台、CLI / HTTP OpenAPI、游戏内 `/gm`、图文公告与版本发布、PostgreSQL 只读报表投影、`OF_Contracts` 扩展目录及 `OF-SF/WORLD/1` 多节点同屏互联 |
-
-## 文档索引
-
-- **部署与接入**：[本机与容器部署](OverField-Server/部署说明.md) · [公网接入与账号体系](OverField-Server/docs/公网接入与账号.md) · [全进度存档导入](OverField-Server/docs/存档导入.md)
-- **日常运维**：[Web 管理台、CLI 与活动配置](OverField-Server/docs/运维与管理接口.md)
-- **协议与玩法**：[玩法覆盖与故障排查](OverField-Server/docs/玩法与协议状态.md) · [三渠道客户端与 Mod 扩展协议](OverField-Server/docs/客户端与扩展协议.md)
-- **架构与构建**：[并发架构、压测基线与多节点互联](OverField-Server/docs/架构与性能.md) · [源码依赖恢复与打包](tools/BUILD.md)
+</details>
 
 ## 许可与声明
 
-- 协议定义与部分上游处理器源自 [byzp/of-ps](https://github.com/byzp/of-ps)，相关部分遵循 [AGPL-3.0](OverField-Server/LICENSE-of-ps.txt)；仓库其余代码遵循 [GPL-3.0](LICENSE)。
+- 协议定义与部分上游处理器源自 [byzp/of-ps](https://github.com/byzp/of-ps)，相关部分遵循 [AGPL-3.0](OverField-Server/LICENSE-of-ps.txt)。仓库其余代码遵循 [GPL-3.0](LICENSE)。
 - 本项目仅供技术学习与交流，使用者须自行承担一切后果。游戏素材与商标权利归原权利人所有，如有侵权请通过 [Issues](https://github.com/YCLiuge/OF_SF/issues) 联系删除。
