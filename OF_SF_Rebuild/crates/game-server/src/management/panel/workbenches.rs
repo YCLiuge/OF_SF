@@ -66,12 +66,7 @@ const WORKBENCHES: &[Workbench] = &[
         "社区内容审核",
         MONITOR,
         "处理玩家举报与照片",
-        Operations(&[
-            "reports.list",
-            "reports.resolve",
-            "photos.list",
-            "photos.withdraw",
-        ]),
+        Any(&["reports.list", "photos.list"]),
     ),
     view(
         "gacha",
@@ -103,14 +98,12 @@ const WORKBENCHES: &[Workbench] = &[
         "邮件与兑换码",
         OPERATIONS,
         "投递邮件、发行兑换码与查看记录",
-        Operations(&[
+        Any(&[
             "mail.send",
             "mail.list",
             "codes.issue",
             "codes.list",
-            "codes.withdraw",
             "rewards.catalog",
-            "accounts.find",
         ]),
     ),
     view(
@@ -118,7 +111,7 @@ const WORKBENCHES: &[Workbench] = &[
         "公告与版本分发",
         OPERATIONS,
         "管理游戏内跑马灯、公告和下载信息",
-        Any(&["maintenance.list", "banner.list", "banner.publish", "update-warning"]),
+        Any(&["maintenance.list", "notice.publish", "banner.list", "banner.publish", "update-warning"]),
     ),
     view(
         "operators",

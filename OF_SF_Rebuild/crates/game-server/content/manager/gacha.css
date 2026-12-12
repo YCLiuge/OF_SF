@@ -51,7 +51,7 @@
   margin-top:auto;padding-top:8px;
 }
 
-.gacha-inspector{position:sticky;top:68px}
+.gacha-inspector{position:sticky;top:calc(var(--bar-height) + 12px)}
 .kv-list{display:grid;gap:6px;padding:10px 0;margin:10px 0;border-top:1px solid var(--border);border-bottom:1px solid var(--border);font-size:12.5px}
 .kv-row{display:flex;align-items:baseline;justify-content:space-between;gap:10px}
 .kv-row dt{color:var(--muted)}
@@ -78,7 +78,7 @@
 .rate-sum.invalid{color:var(--danger)}
 
 @media(max-width:1020px){
-  .gacha-studio{grid-template-columns:1fr}
+  .gacha-studio{grid-template-columns:minmax(0,1fr)}
   .gacha-inspector{position:static}
 }
 @media(max-width:520px){

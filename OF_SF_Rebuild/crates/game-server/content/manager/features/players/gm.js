@@ -1,4 +1,5 @@
 import { api, state, h, fmtTime, notify } from '../../api.js';
+import { operationTitle, outcomeTitle, gmSource } from '../../operation-labels.js';
 
 export async function renderGm(body, ctx) {
   if (!body.isConnected || ctx.signal.aborted) return;
@@ -59,13 +60,16 @@ export async function renderGm(body, ctx) {
                       h('div', 'row-actions',
                         state.operations['gm.revoke'] && (a.account || a.uid) && h('button', {
                           type: 'button', class: 'danger-btn xs',
-                          onClick: async () => {
+                          onClick: async event => {
                             if (!window.confirm(`确认撤销 ${a.account || ('UID ' + a.uid)} 的 GM 权限？`)) return;
+                            const button = event.currentTarget;
+                            button.disabled = true;
                             try {
                               await api('gm.revoke', a.account ? { username: a.account } : { uid: a.uid });
                               notify('已撤销 GM 权限');
                               await renderGm(body, ctx);
                             } catch (err) { notify(err.message); }
+                            finally { button.disabled = false; }
                           },
                         }, '撤销权限')
                       )
@@ -96,8 +100,8 @@ export async function renderGm(body, ctx) {
                     h('td', 'mono muted-note', r.seq_text ?? String(r.seq)),
                     h('td', 'mono muted-note', fmtTime(r.time)),
                     h('td', 'mono', r.uid ? `UID ${r.uid_text ?? r.uid}` : '服主控制台'),
-                    h('td', 'mono', [r.source || r.actor, r.command || r.operation].filter(Boolean).join(' · ')),
-                    h('td', null, h('span', `tag ${r.outcome === 'ok' || r.outcome === 'changed' ? 'ok' : ''}`, r.outcome)),
+                    h('td', 'mono', [gmSource(r.source || r.actor), operationTitle(r.command || r.operation)].join(' · ')),
+                    h('td', null, h('span', `tag ${r.outcome === 'ok' || r.outcome === 'changed' ? 'ok' : ''}`, outcomeTitle(r.outcome))),
                     h('td', 'mono muted-note', r.detail || '—')
                   )
                 )
@@ -107,6 +111,16 @@ export async function renderGm(body, ctx) {
     );
 
     body.replaceChildren(grantPanel, auditPanel);
+    if (data.denied?.length) {
+      const rows = data.denied.map(entry => h('tr', null,
+        h('td', null, new Date(entry.utc_day * 86400000).toISOString().slice(0, 10)),
+        h('td', 'mono', entry.uid), h('td', null, gmSource(entry.source)), h('td', 'mono', entry.attempts)));
+      body.append(h('section', 'panel',
+        h('div', 'panel-head', h('h2', null, '未授权的 GM 指令请求')),
+        h('div', 'table-wrap', h('table', 'data-table',
+          h('thead', null, h('tr', null, ...['日期（UTC）','玩家 UID','来源','拒绝次数'].map(title => h('th', null, title)))),
+          h('tbody', null, ...rows)))));
+    }
   } catch (err) {
     if (!current()) return;
     body.replaceChildren(h('div', 'alert-banner danger', err.message));

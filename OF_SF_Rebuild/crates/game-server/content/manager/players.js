@@ -15,7 +15,11 @@ export async function renderPlayers(host, ctx, opts = {}) {
     return;
   }
 
+  let selected;
   function selectTab(activeTab) {
+    if (selected === activeTab) return;
+    selected = activeTab;
+    ctx.selectTab(activeTab);
     const tabs = h('div', { class: 'seg-tabs', role: 'tablist' });
     for (const [id, label] of choices) {
       tabs.append(h('button', {

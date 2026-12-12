@@ -30,8 +30,10 @@
   </div>
 
   <div class="topbar-right">
-    <button id="nav-toggle" class="ghost-btn sm" type="button" aria-expanded="false" aria-controls="workspace-rail" hidden>导航</button>
-    <button id="cmd-trigger" class="cmd-pill" type="button" hidden title="打开全局快捷指令面板 (Ctrl+K)">
+    <button id="nav-toggle" class="ghost-btn sm" type="button" aria-expanded="false" aria-controls="workspace-rail" hidden>
+      <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12"/></svg>导航
+    </button>
+    <button id="cmd-trigger" class="cmd-pill" type="button" hidden title="查找工作台或操作 (Ctrl+K)" aria-label="查找工作台或操作" aria-keyshortcuts="Control+k Meta+k" aria-haspopup="dialog" aria-controls="cmd-modal">
       <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.6"/><path d="m10.6 10.6 3.4 3.4" stroke-linecap="round"/></svg>
       <span class="cmd-pill-label">查找操作</span>
       <kbd>Ctrl K</kbd>
@@ -42,25 +44,22 @@
       <span id="live-pill-text" class="mono">—</span>
     </button>
 
-    <button id="global-refresh" class="ghost-btn sm" type="button" hidden title="重新读取当前工作台">刷新</button>
+    <button id="global-refresh" class="ghost-btn sm" type="button" hidden title="重新读取当前工作台" aria-label="刷新当前工作台">
+      <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13.5 7A5.6 5.6 0 1 0 13 11M10 7h3.5V3.5"/></svg><span>刷新</span>
+    </button>
     <details class="display-settings" id="display-settings">
-      <summary aria-label="界面外观设置">外观</summary>
+      <summary aria-label="界面外观设置" title="界面外观设置">
+        <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="5.75"/><path d="M8 2.25a5.75 5.75 0 0 1 0 11.5Z" fill="currentColor" stroke="none"/></svg><span>外观</span>
+      </summary>
       <div class="display-panel">
-      <span>主题色</span>
-      <div id="palette-bar" class="palette-capsule" role="group" aria-label="选择界面主题色系">
-      <button type="button" class="swatch-dot" data-swatch="sakura" title="樱庭粉霞 (Sakura)" aria-label="樱庭粉霞" aria-pressed="true"></button>
-      <button type="button" class="swatch-dot" data-swatch="azure" title="晴海蔚蓝 (Azure)" aria-label="晴海蔚蓝" aria-pressed="false"></button>
-      <button type="button" class="swatch-dot" data-swatch="nebula" title="星云紫晶 (Nebula)" aria-label="星云紫晶" aria-pressed="false"></button>
-      <button type="button" class="swatch-dot" data-swatch="mint" title="森屿薄荷 (Mint)" aria-label="森屿薄荷" aria-pressed="false"></button>
-      <button type="button" class="swatch-dot" data-swatch="amber" title="琥珀暖阳 (Amber)" aria-label="琥珀暖阳" aria-pressed="false"></button>
-      <button type="button" class="swatch-dot" data-swatch="slate" title="极简冷灰 (Slate)" aria-label="极简冷灰" aria-pressed="false"></button>
-    </div>
-
-    <button id="perf-toggle" class="ghost-btn sm" type="button" aria-label="切换流畅模式或毛玻璃特效">流畅</button>
-    <button id="theme-toggle" class="ghost-btn sm" type="button" aria-label="切换浅色或深色外观">深色</button>
+        <strong>主题色</strong>
+        <div id="palette-bar" class="palette-capsule" role="group" aria-label="主题色"></div>
+        <button id="theme-toggle" class="display-switch" type="button" role="switch" aria-checked="false">深色模式</button>
+        <button id="perf-toggle" class="display-switch" type="button" role="switch" aria-checked="false" aria-describedby="perf-note">毛玻璃效果</button>
+        <small id="perf-note">远程桌面下建议关闭此效果。</small>
       </div>
     </details>
-    <button id="logout" class="ghost-btn sm" type="button" hidden>退出</button>
+    <button id="logout" class="ghost-btn sm" type="button" hidden title="退出登录">退出</button>
   </div>
 </header>
 
@@ -69,25 +68,27 @@
     <div class="manager-login">
       <div class="manager-cover" aria-hidden="true">
         <img data-src="/admin/morning_e86a1c543e13.webp" alt="" width="2048" height="1447" decoding="async">
-        <span class="cover-name">开放空间</span>
+        <div class="cover-name"><span lang="en">OVERFIELD</span>开放空间</div>
       </div>
       <form id="login" class="manager-form">
         <h1>管理员登录</h1>
-        <p>使用当前区服的管理员账号和密码。</p>
+        <p>请使用当前区服的管理员账号登录。</p>
         <label for="server-address">服务器地址</label>
         <div class="input-group">
-          <input id="server-address" type="text" inputmode="url" spellcheck="false" required aria-describedby="address-note">
+          <input id="server-address" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" required aria-describedby="address-note">
           <button type="button" class="ghost-btn" id="open-server" hidden>打开区服</button>
         </div>
-        <small id="address-note">更换区服时，先打开对应的管理地址。</small>
+        <small id="address-note">切换区服请先输入新地址，再点「打开区服」。</small>
         <label for="admin-username">管理员账号</label>
-        <input id="admin-username" name="username" autocomplete="username" maxlength="64" required>
+        <input id="admin-username" name="username" autocomplete="username" autocapitalize="off" spellcheck="false" maxlength="64" required>
         <label for="admin-password">密码</label>
-        <div class="input-group">
+        <div class="input-group password-field">
           <input id="admin-password" name="password" type="password" autocomplete="current-password" required>
           <button id="toggle-password" type="button" class="ghost-btn" aria-label="显示密码">显示</button>
         </div>
-        <button type="submit" class="solid-btn full">登录管理端</button>
+        <button type="submit" class="solid-btn full">登录管理端
+          <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 8h12m-5-5 5 5-5 5"/></svg>
+        </button>
         <p id="login-status" aria-live="polite"></p>
       </form>
     </div>
@@ -96,15 +97,16 @@
   <section id="workspace" class="shell" hidden>
     <a class="skip-workbench" href="#workbench">跳到当前工作台</a>
     <aside id="workspace-rail" class="rail">
-      <div class="rail-heading">工作台</div>
+      <div class="rail-heading"><span>当前区服</span><strong id="realm-host" dir="ltr"></strong></div>
       <div class="rail-search">
         <svg class="rail-search-ico" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="7" cy="7" r="4.8"/><path d="m10.8 10.8 3.4 3.4" stroke-linecap="round"/></svg>
         <label class="sr" for="filter">跳转工作台或搜索功能</label>
-        <input id="filter" type="search" placeholder="筛选工作台或子模块…">
+        <input id="filter" type="search" placeholder="筛选工作台" aria-keyshortcuts="/" autocomplete="off">
         <kbd class="kbd-hint" aria-hidden="true">/</kbd>
       </div>
       <nav id="operations" class="rail-nav" aria-label="控制台导航"></nav>
       <div class="rail-footer">
+        <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="10" cy="10" r="8.5"/><circle cx="10" cy="8" r="3"/><path d="M4.5 16.2c1.2-5.5 9.8-5.5 11 0"/></svg>
         <span id="rail-meta"></span>
       </div>
     </aside>
@@ -120,7 +122,7 @@
           <button id="dirty-save" type="button" class="solid-btn sm">保存更改</button>
         </div>
       </div>
-      <div id="workbench" class="workbench" tabindex="-1"></div>
+      <div id="workbench" class="workbench" tabindex="-1" role="region" aria-labelledby="top-crumb"></div>
     </div>
   </section>
 

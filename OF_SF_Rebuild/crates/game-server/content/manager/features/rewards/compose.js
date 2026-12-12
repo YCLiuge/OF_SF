@@ -1,13 +1,15 @@
-import { api, state, h, notify } from '../../api.js';
+import { api, state, h, notify, readScope } from '../../api.js';
 import { rewardPicker } from '../../reward_picker.js';
 
-export function render({ body, draft, navigate, reload }) {
-  let requestId = crypto.randomUUID();
-  let submitted = false;
+export function render({ body, draft, signal, reload }) {
+  // One delivery key belongs to the draft, including after a tab switch
+  // or a response lost in transit. A new message gets a new key.
+  const requestId = draft.mail.requestId ??= crypto.randomUUID();
+  const lookup = readScope(signal);
   const picker = rewardPicker('mail', items => {
     draft.mail.rewards = items;
     syncPreview();
-  });
+  }, { signal });
 
   const scopeSelect = h('select', { name: 'scope' },
     h('option', { value: 'account' }, '指定单个玩家账号'),
@@ -22,6 +24,12 @@ export function render({ body, draft, navigate, reload }) {
   });
   const quickLookupInput = h('input', { type: 'search', class: 'grow', placeholder: '按昵称 / UID 搜索玩家填入…' });
   const lookupResults = h('div', 'preset-chips');
+  quickLookupInput.oninput = () => { lookup.cancel(); lookupResults.replaceChildren(); };
+  quickLookupInput.onkeydown = event => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    lookupDrawer.querySelector('button').click();
+  };
   const lookupDrawer = h('div', 'drawer',
     h('div', 'toolbar',
       quickLookupInput,
@@ -30,10 +38,12 @@ export function render({ body, draft, navigate, reload }) {
         onClick: async () => {
           const q = quickLookupInput.value.trim();
           if (!q) return;
+          const search = lookup.next();
           try {
             const res = state.operations['accounts.list']
-              ? await api('accounts.list', { query: q, limit: 10 })
-              : await api('accounts.find', { field: /^\d+$/.test(q) ? 'uid' : 'nickname', value: q });
+              ? await api('accounts.list', { query: q, limit: 10 }, { signal:search })
+              : await api('accounts.find', { field: /^\d+$/.test(q) ? 'uid' : 'nickname', value: q }, { signal:search });
+            if (search.aborted) return;
             const list = res.accounts || [];
             lookupResults.replaceChildren(
               ...(list.length
@@ -59,7 +69,7 @@ export function render({ body, draft, navigate, reload }) {
 
   const accountRow = h('div', 'field span-2',
     h('span', null, '收件玩家登录账号 *',
-      h('button', {
+      (state.operations['accounts.list'] || state.operations['accounts.find']) && h('button', {
         type: 'button', class: 'ghost-btn xs',
         onClick: () => { lookupDrawer.hidden = !lookupDrawer.hidden; if (!lookupDrawer.hidden) quickLookupInput.focus(); },
       }, '按昵称 / UID 查找')
@@ -107,7 +117,7 @@ export function render({ body, draft, navigate, reload }) {
   const resetBtn = h('button', {
     type: 'button', class: 'ghost-btn',
     onClick: () => {
-      draft.mail = { scope: 'existing', username: '', title: '', sender: '区服管理', body: '', days: 30, rewards: [] };
+      draft.mail = { scope: scopeSelect.value, username: '', title: '', sender: '区服管理', body: '', days: 30, rewards: [] };
       reload();
     },
   }, '清空重写');
@@ -137,7 +147,7 @@ export function render({ body, draft, navigate, reload }) {
   const formPanel = h('form', 'panel',
     h('div', 'panel-head',
       h('h2', null, '撰写游戏邮件'),
-      h('span', 'muted-note mono', `幂等批次 ${requestId.slice(0, 8)}`)
+      h('span', 'muted-note mono', `投递批次 ${requestId.slice(0, 8)}`)
     ),
     h('div', 'panel-body',
       resultBanner,
@@ -164,11 +174,11 @@ export function render({ body, draft, navigate, reload }) {
 
   formPanel.onsubmit = async e => {
     e.preventDefault();
-    if (submitted) return;
+    if (draft.busy || !picker.reportValidity()) return;
     const targetDesc = scopeSelect.value === 'account' ? `账号「${userInput.value.trim()}」` : scopeSelect.selectedOptions[0].textContent;
     const att = picker.summary();
     if (!window.confirm(`确认向 ${targetDesc} 投递邮件「${titleInput.value.trim()}」？${att ? '\n附件：' + att : '\n（无附件）'}`)) return;
-    sendBtn.disabled = true;
+    draft.busy = sendBtn.disabled = formPanel.inert = picker.host.inert = true;
     try {
       const payload = {
         request_id: requestId,
@@ -180,25 +190,26 @@ export function render({ body, draft, navigate, reload }) {
         rewards: picker.values(),
       };
       if (scopeSelect.value === 'account') payload.username = userInput.value.trim();
-      const res = await api('mail.send', payload);
-      submitted = true;
+      const res = await api('mail.send', payload, {signal});
+      if (signal.aborted) return;
+      draft.mail = { scope: payload.scope, username: '', title: '', sender: payload.sender, body: '', days: 30, rewards: [] };
       sendBtn.textContent = '已投递';
       resultBanner.replaceChildren(
         h('div', { class: 'alert-banner ok', style: undefined },
           `邮件已登记投递（批次 #${res.id}，当时覆盖 ${res.recipients_at_issue} 名玩家）。 `,
           h('button', {
             type: 'button', class: 'ghost-btn xs',
-            onClick: () => {
-              draft.mail = { scope: scopeSelect.value, username: '', title: '', sender: senderInput.value, body: '', days: 30, rewards: [] };
-              reload();
-            },
+            onClick: reload,
           }, '再写一封')
         )
       );
+      body.replaceChildren(resultBanner);
       notify(`邮件批次 #${res.id} 已投递`);
     } catch (err) {
       notify(err.message);
-      sendBtn.disabled = false;
+      sendBtn.disabled = formPanel.inert = picker.host.inert = false;
+    } finally {
+      draft.busy = false;
     }
   };
 

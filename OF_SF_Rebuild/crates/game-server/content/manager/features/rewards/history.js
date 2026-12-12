@@ -1,13 +1,16 @@
-import { api, h, fmtNum } from '../../api.js';
+import { api, h, fmtNum, state, readScope } from '../../api.js';
 
-export async function render({ body, draft, navigate, reload }) {
+export async function render({ body, draft, navigate, signal }) {
+  const reads = readScope(signal);
   let before = null;
   const hostPanel = h('section', 'panel', h('div', 'panel-body', h('p', 'muted-note', '正在加载投递记录…')));
   body.replaceChildren(hostPanel);
 
   async function load() {
+    const request = reads.next();
     try {
-      const res = await api('mail.list', { limit: 40, before: before || undefined, include_names: true });
+      const res = await api('mail.list', { limit: 40, before: before || undefined, include_names: true }, { signal:request });
+      if (request.aborted) return;
       const batches = res.batches || [];
       const names = res.item_names || {};
       const scopeMap = { existing: '当时全体玩家', ongoing: '含有效期内新玩家' };
@@ -43,7 +46,7 @@ export async function render({ body, draft, navigate, reload }) {
                 h('td', 'mono', fmtNum(b.recipients_at_issue)),
                 h('td', 'muted-note', rewardStr),
                 h('td', null,
-                  h('button', {
+                  state.operations['mail.send'] && h('button', {
                     type: 'button', class: 'ghost-btn xs',
                     onClick: () => {
                       draft.mail = {
@@ -52,8 +55,8 @@ export async function render({ body, draft, navigate, reload }) {
                         title: b.title,
                         sender: b.sender || '区服管理',
                         body: b.body,
-                        days: 30,
-                        rewards: (b.rewards || []).map(r => ({ id: r.item, name: names[r.item] || `物品 ${r.item}`, quantity: r.quantity, maximum: 1000000 })),
+                        days: Math.round((b.expires - b.issued) / 86400) || 30,
+                        rewards: (b.rewards || []).map(r => ({ id: r.item, name: names[r.item] || `物品 ${r.item}`, quantity: r.quantity })),
                       };
                       navigate('mail');
                     },
@@ -74,6 +77,7 @@ export async function render({ body, draft, navigate, reload }) {
 
       hostPanel.replaceChildren(...[head, table, foot].filter(Boolean));
     } catch (err) {
+      if (request.aborted) return;
       hostPanel.replaceChildren(h('div', 'panel-body', h('p', 'alert-banner danger', err.message)));
     }
   }

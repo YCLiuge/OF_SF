@@ -1,7 +1,9 @@
-import { api, h, fmtNum } from './api.js';
+import { api, h, fmtNum, state, readScope, notify } from './api.js';
 
 export function rewardPicker(channel, onChange = () => {}, opts = {}) {
   const selected = new Map();
+  const reads = readScope(opts.signal);
+  const hasCatalog = !!state.operations['rewards.catalog'];
   let offset = 0, pageSize = 24, generation = 0, timer = null, rows = [];
 
   const search = h('input', {
@@ -34,12 +36,12 @@ export function rewardPicker(channel, onChange = () => {}, opts = {}) {
     }
     for (const [id, row] of selected) {
       const qtyInput = h('input', {
-        type: 'number', min: '1', max: String(row.maximum), step: '1', required: true,
-        value: String(row.quantity), dataset: { count: String(id) },
+        type: 'number', min: '1', max: row.maximum, step: '1', required: true,
+        value: row.quantity, dataset: { count: String(id) },
         'aria-label': `${row.name}数量`,
       });
       qtyInput.oninput = () => {
-        row.quantity = qtyInput.valueAsNumber || 1;
+        row.quantity = qtyInput.value === '' ? '' : qtyInput.valueAsNumber;
         notifyChange();
       };
       const presets = [1, 10, 100, 1000].filter(n => n <= row.maximum);
@@ -53,7 +55,7 @@ export function rewardPicker(channel, onChange = () => {}, opts = {}) {
         row.maximum > 1 && !presets.includes(row.maximum) && h('button', {
           type: 'button', class: 'ghost-btn xs mono',
           onClick: () => { row.quantity = row.maximum; qtyInput.value = String(row.maximum); notifyChange(); },
-        }, 'MAX')
+        }, '上限')
       );
       basketList.append(
         h('div', 'basket-item',
@@ -62,13 +64,19 @@ export function rewardPicker(channel, onChange = () => {}, opts = {}) {
           qtyInput,
           h('button', {
             type: 'button', class: 'danger-btn xs', 'aria-label': `移除 ${row.name}`,
-            onClick: () => { selected.delete(id); renderBasket(); drawCards(); notifyChange(); },
+            onClick: () => { selected.delete(id); renderBasket(); syncChecks(); notifyChange(); },
           }, '移除')
         )
       );
     }
   }
 
+  function syncChecks() {
+    for (const box of cards.querySelectorAll('input[data-item]')) {
+      box.checked = selected.has(Number(box.dataset.item));
+      box.disabled = !box.checked && selected.size >= 16;
+    }
+  }
   function drawCards() {
     cards.replaceChildren();
     if (!rows.length) {
@@ -86,7 +94,7 @@ export function rewardPicker(channel, onChange = () => {}, opts = {}) {
         if (box.checked) selected.set(row.id, { ...row, quantity: 1 });
         else selected.delete(row.id);
         renderBasket();
-        drawCards();
+        syncChecks();
         notifyChange();
       };
       cards.append(
@@ -113,8 +121,8 @@ export function rewardPicker(channel, onChange = () => {}, opts = {}) {
         offset,
         group: groupSelect.value || undefined,
         query: search.value.trim() || undefined,
-      });
-      if (serial !== generation) return;
+      }, { signal: reads.next() });
+      if (serial !== generation || !host.isConnected) return;
       if (groupSelect.options.length === 1) {
         for (const g of result.groups || []) groupSelect.add(new Option(g, g));
       }
@@ -125,7 +133,7 @@ export function rewardPicker(channel, onChange = () => {}, opts = {}) {
       nextBtn.disabled = offset + rows.length >= result.total;
       drawCards();
     } catch (err) {
-      if (serial !== generation) return;
+      if (serial !== generation || !host.isConnected) return;
       pageInfo.textContent = '读取失败';
       cards.replaceChildren(h('p', 'alert-banner danger', err.message));
     }
@@ -133,10 +141,31 @@ export function rewardPicker(channel, onChange = () => {}, opts = {}) {
 
   search.oninput = () => {
     clearTimeout(timer);
+    reads.cancel();
     generation++;
-    timer = setTimeout(() => load(0), 160);
+    prevBtn.disabled = nextBtn.disabled = true;
+    timer = setTimeout(() => { if (host.isConnected) load(0); }, 160);
   };
   groupSelect.onchange = () => load(0);
+
+  // Issuing mail or codes does not imply access to the searchable catalog.
+  // Operators with only write permission can supply known IDs. The server
+  // checks eligibility and each item's channel-specific maximum at submission.
+  function manualPicker() {
+    const item = h('input', { type:'number', min:1, max:4294967295, required:true, placeholder:'物品编号', 'aria-label':'物品编号' });
+    const form = h('form', 'toolbar', item, h('button', { type:'submit', class:'ghost-btn sm' }, '添加物品'));
+    form.onsubmit = event => {
+      event.preventDefault();
+      const id = item.valueAsNumber;
+      if (selected.has(id)) { basketList.querySelector('[data-count="' + id + '"]').focus(); return; }
+      if (selected.size >= 16) { notify('最多可添加 16 种物品。'); return; }
+      selected.set(id, { id, name:'物品 ' + id, quantity:1 });
+      item.value = '';
+      renderBasket();
+      notifyChange();
+    };
+    return h('div', null, form, h('p', 'muted-note', '未获图鉴查询权限。可输入已知物品编号，提交时由服务器检查发放上限。'));
+  }
 
   const host = h('div', 'panel',
     h('div', 'panel-head',
@@ -144,19 +173,20 @@ export function rewardPicker(channel, onChange = () => {}, opts = {}) {
       pageInfo
     ),
     h('div', 'panel-body',
-      h('div', 'toolbar', search, groupSelect, prevBtn, nextBtn),
-      cards,
+      hasCatalog ? h('div', 'toolbar', search, groupSelect, prevBtn, nextBtn) : manualPicker(),
+      hasCatalog && cards,
       h('div', { style: undefined }, basketTitle, basketList)
     )
   );
 
   renderBasket();
-  load(0);
+  if (hasCatalog) load(0);
 
   return {
     host,
     values: getValues,
-    clear() { selected.clear(); renderBasket(); drawCards(); notifyChange(); },
+    reportValidity: () => [...basketList.querySelectorAll('input')].every(input => input.reportValidity()),
+    clear() { selected.clear(); renderBasket(); syncChecks(); notifyChange(); },
     setItems(items) {
       selected.clear();
       for (const it of items) {
@@ -165,12 +195,12 @@ export function rewardPicker(channel, onChange = () => {}, opts = {}) {
           id: Number(it.id),
           name: it.name || `物品 ${it.id}`,
           group: it.group || '',
-          maximum: it.maximum || 1000000,
-          quantity: Math.min(it.quantity || 1, it.maximum || 1000000),
+          maximum: it.maximum,
+          quantity: it.quantity ?? 1,
         });
       }
       renderBasket();
-      drawCards();
+      syncChecks();
       notifyChange();
     },
     addItem(row, qty = 1) {
@@ -179,7 +209,7 @@ export function rewardPicker(channel, onChange = () => {}, opts = {}) {
       const nextQty = Math.min((prev?.quantity || 0) + qty, row.maximum || 1000000);
       selected.set(row.id, { ...row, quantity: nextQty });
       renderBasket();
-      drawCards();
+      syncChecks();
       notifyChange();
       return true;
     },

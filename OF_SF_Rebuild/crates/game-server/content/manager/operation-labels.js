@@ -30,6 +30,14 @@ export const operationTitles = {
 
 export function operationTitle(name) { return operationTitles[name] || name; }
 
+const outcomes = {
+  enabled:'已开启', disabled:'已关闭', ok:'成功', requested:'已请求', denied:'无权限', granted:'已授权',
+  revoked:'已撤销', changed:'已修改', unchanged:'未变更', rejected:'已拒绝', stored:'已保存', published:'已发布',
+  withdrawn:'已撤回', issued:'已发出', complete:'已完成', cancelled:'已撤销', queued:'已排队', resolved:'已处理',
+};
+export const outcomeTitle = name => outcomes[name] || name || '—';
+export const gmSource = source => ({chat:'游戏聊天', native:'游戏指令'})[source] || source || '—';
+
 const groups = {
   accounts:'玩家账号', operators:'管理员账号', audit:'管理审计', banner:'游戏横幅', blessings:'祈愿树', capacity:'连接容量',
   codes:'兑换码', events:'活动', fireworks:'广场烟花', gacha:'招募卡池', gm:'游戏管理员',

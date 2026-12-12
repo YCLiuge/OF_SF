@@ -12,18 +12,27 @@ export function installCommands(router) {
   const modal = el('cmd-modal');
   const shortcuts = [
     ['rewards','mail','投递全服 / 个人游戏邮件','发邮件 群发 补偿 附件 mail'],
-    ['rewards','codes','签发限量或继承兑换码','礼包码 口令 兑换码 code'],
+    ['rewards','history','查看邮件投递历史','邮件 批次 mail'],
+    ['rewards','codes','签发限量或继承兑换码','礼包码 口令 兑换码 code','codes.issue'],
+    ['rewards','codes','查询已签发的兑换码','礼包码 口令 兑换码 code','codes.list'],
     ['rewards','catalog','检索全物品图鉴目录','图鉴 道具 物品 时装 家具 catalog'],
     ['players','gm','游戏内 /gm 授权与安全审计','gm 授权 管理员 审计'],
     ['world','plaza','自定义罗塔广场海上舞台','罗塔 广场 舞台 街机 主题 plaza'],
     ['world','blessings','编排祈愿树排期','祈愿树 复刻 兑换树 blessings'],
+    ['world','fireworks','查看广场烟花时段','烟花 fireworks'],
+    ['moderation','reports','查看玩家举报工单','举报 工单 reports'],
     ['moderation','photos','巡检公开照片墙作品','照片墙 截图 下架 photos'],
+    ['duty','online','查找在线玩家','在线 名单 online'],
+    ['duty','bans','打开封禁管理','封禁 解封 ban'],
+    ['duty','maintenance','查看维护开关','维护 maintenance'],
+    ['duty','audit','查看操作审计','操作 日志 audit'],
   ];
   function buildCommandCatalog() {
     const routes = router.routes();
     const commands = routes.map(item => ({ group: '导航至工作台', hint: '工作台',
       label: item.title, keywords: item.keywords, run: () => router.open(item.id) }));
-    for (const [route, tab, label, keywords] of shortcuts) {
+    for (const [route, tab, label, keywords, operation] of shortcuts) {
+      if (operation && !state.operations[operation]) continue;
       const item = routes.find(item => item.id === route);
       if (item && router.canTab(route, tab)) commands.push({group: '高频运维动作', label,
         hint: item.title, keywords, run: () => router.open(route, {tab})});

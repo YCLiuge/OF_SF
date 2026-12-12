@@ -1,9 +1,14 @@
-import { api, state, h, fmtTime, copyText, notify } from '../../api.js';
+import { api, state, h, fmtTime, copyText, notify, readScope } from '../../api.js';
 
 const REPORT_CATEGORIES = ['昵称违规', '聊天违规', '广告刷屏', '欺诈交易', '作弊外挂', '个性签名', '其他举报', '家园摆设', '照片墙作品'];
 const CHAT_CHANNELS = ['默认频道', '聊天室', '私聊', '系统', '公告', '队伍', '公会', '喇叭'];
 export async function renderModerationHub(host, ctx, opts = {}) {
-  let activeTab = opts.tab || 'reports';
+  const can = name => !!state.operations[name];
+  const tabs = [['reports', '玩家举报工单'], ['photos', '公开照片墙巡检']]
+    .filter(([tab]) => ctx.canVisit('moderation', tab));
+  if (!tabs.length) return;
+  const reads = readScope(ctx.signal);
+  let activeTab = tabs.find(([tab]) => tab === opts.tab)?.[0] || tabs[0][0];
   let reportFilter = 'pending';
   let reportBefore = null;
   let photoBefore = null;
@@ -13,35 +18,63 @@ export async function renderModerationHub(host, ctx, opts = {}) {
   host.replaceChildren(header, body);
 
   function renderHead() {
+    ctx.selectTab(activeTab);
     header.replaceChildren(
       h('div', null,
         h('h1', 'wb-title', '社区内容审核'),
-        h('p', 'wb-sub', '处理玩家聊天/昵称/家园/照片墙举报工单，巡检并一键下架违规公开照片')
+        h('p', 'wb-sub', [can('reports.list') && (can('reports.resolve') ? '处理玩家举报' : '查看玩家举报'),
+          can('photos.list') && (can('photos.withdraw') ? '巡检并下架违规照片' : '查看公开照片')].filter(Boolean).join(' · '))
       ),
       h('div', { class: 'seg-tabs', role: 'tablist' },
-        h('button', {
-          type: 'button', class: 'seg-tab', role: 'tab', 'aria-selected': String(activeTab === 'reports'),
-          onClick: () => { activeTab = 'reports'; renderHead(); loadReports(); },
-        }, '玩家举报工单'),
-        h('button', {
-          type: 'button', class: 'seg-tab', role: 'tab', 'aria-selected': String(activeTab === 'photos'),
-          onClick: () => { activeTab = 'photos'; renderHead(); loadPhotos(); },
-        }, '公开照片墙巡检')
+        ...tabs.map(([key, label]) => h('button', {
+          type: 'button', class:'seg-tab', role:'tab', 'aria-selected':String(activeTab === key),
+          onClick: () => {
+            if (activeTab === key) return;
+            activeTab = key;
+            renderHead();
+            if (key === 'reports') loadReports(); else loadPhotos();
+          },
+        }, label))
       )
     );
   }
 
+  async function resolveReport(event, row, photo) {
+    if (photo && !window.confirm(`撤回涉事照片（分享码 ${photo}）并将工单 #${row.id} 标记为已处理？`)) return;
+    const actions = event.currentTarget.parentElement;
+    if (actions.inert) return;
+    actions.inert = true;
+    let withdrawn = false;
+    try {
+      if (photo) {
+        await api('photos.withdraw', `{"code":${photo}}`, { method: 'POST' });
+        withdrawn = true;
+      }
+      await api('reports.resolve', { id: row.id });
+      notify(`举报工单 #${row.id} 已标记处理`);
+      ctx.refreshTelemetrySilent();
+      if (actions.isConnected) loadReports();
+    } catch (err) {
+      notify(withdrawn ? '照片已下架，工单仍需标记处理。' + err.message : err.message);
+    } finally {
+      actions.inert = false;
+    }
+  }
+
   async function loadReports() {
+    const signal = reads.next();
     const panel = h('section', 'panel', h('div', 'panel-body', h('p', 'muted-note', '正在读取举报工单…')));
     body.replaceChildren(panel);
     try {
       const params = { limit: 40 };
       if (reportBefore) params.before = reportBefore;
-      if (reportFilter === 'pending') params.resolved = false;
-      else if (reportFilter === 'resolved') params.resolved = true;
-
-      const res = await api('reports.list', params);
-      const rows = res.reports || [];
+      // Omitting resolved on the server means pending. Merge both ordered
+      // streams before cutting the page, sharing the same exclusive cursor.
+      const states = reportFilter === 'all' ? [false, true] : [reportFilter === 'resolved'];
+      const pages = await Promise.all(states.map(resolved => api('reports.list', { ...params, resolved }, { signal })));
+      if (signal.aborted) return;
+      const reports = new Map(pages.flatMap(page => page.reports).map(row => [row.id, row]));
+      const rows = [...reports.values()].sort((a, b) => b.id - a.id).slice(0, params.limit);
 
       const filterTabs = h('div', 'seg-tabs',
         ...[
@@ -85,7 +118,11 @@ export async function renderModerationHub(host, ctx, opts = {}) {
                 ),
                 h('td', null,
                   h('strong', null, r.target_name || '未知角色'),
-                  h('div', 'mono muted-note', `UID ${r.target}`)
+                  h('div', 'mono muted-note', `UID ${r.target}`),
+                  can('accounts.find') && ctx.canVisit('players', 'directory') && h('button', {
+                    type:'button', class:'ghost-btn xs',
+                    onClick: () => ctx.go('players', { tab:'directory', mode:'uid', query:String(r.target) }),
+                  }, '查找被举报人')
                 ),
                 h('td', null,
                   h('span', null, r.reporter_name || '未知'),
@@ -98,30 +135,14 @@ export async function renderModerationHub(host, ctx, opts = {}) {
                 ),
                 h('td', null, r.resolved ? h('span', 'tag ok', '已处理') : h('span', 'tag warn', '待处理')),
                 h('td', null,
-                  !r.resolved && h('div', 'row-actions',
-                    photoCode && state.operations['photos.withdraw'] && h('button', {
+                  !r.resolved && can('reports.resolve') && h('div', 'row-actions',
+                    photoCode && can('photos.withdraw') && h('button', {
                       type: 'button', class: 'danger-btn xs',
-                      onClick: async () => {
-                        if (!window.confirm(`撤回涉事照片（分享码 ${photoCode}）并将工单 #${r.id} 标记为已处理？`)) return;
-                        try {
-                          await api('photos.withdraw', `{"code":${photoCode}}`, { method: 'POST' });
-                          await api('reports.resolve', { id: r.id });
-                          notify(`已处理举报 #${r.id}`);
-                          ctx.refreshTelemetrySilent();
-                          loadReports();
-                        } catch (err) { notify(err.message); }
-                      },
+                      onClick: event => resolveReport(event, r, photoCode),
                     }, '下架照片并结单'),
                     h('button', {
                       type: 'button', class: 'solid-btn xs',
-                      onClick: async () => {
-                        try {
-                          await api('reports.resolve', { id: r.id });
-                          notify(`举报工单 #${r.id} 已标记处理`);
-                          ctx.refreshTelemetrySilent();
-                          loadReports();
-                        } catch (err) { notify(err.message); }
-                      },
+                      onClick: event => resolveReport(event, r),
                     }, '标记已处理')
                   )
                 )
@@ -145,23 +166,27 @@ export async function renderModerationHub(host, ctx, opts = {}) {
   }
 
   async function loadPhotos() {
+    const signal = reads.next();
     const panel = h('section', 'panel', h('div', 'panel-body', h('p', 'muted-note', '正在读取公开照片墙…')));
     body.replaceChildren(panel);
     try {
       const q = photoBefore ? `?limit=40&before=${encodeURIComponent(photoBefore)}` : '?limit=40';
-      const res = await api(`/admin/v1/operations/photos.list${q}`, undefined, { method: 'GET' });
+      const res = await api(`/admin/v1/operations/photos.list${q}`, undefined, { method: 'GET', signal });
+      if (signal.aborted) return;
       const photos = res.photos || [];
       const searchInput = h('input', { type: 'search', placeholder: '筛选标题、作者或分享码…' });
       const tbody = h('tbody');
 
-      async function withdrawPhoto(codeStr, title) {
+      async function withdrawPhoto(codeStr, title, button) {
         if (!window.confirm(`确认从公开照片墙下架「${title || '未命名照片'}」（分享码 ${codeStr}）？`)) return;
+        button.disabled = true;
         try {
           /* Preserve exact 64-bit integer precision in JSON body */
           await api('photos.withdraw', `{"code":${codeStr}}`, { method: 'POST' });
           notify(`照片 ${codeStr} 已从照片墙撤回`);
-          loadPhotos();
+          if (!signal.aborted) loadPhotos();
         } catch (err) { notify(err.message); }
+        finally { button.disabled = false; }
       }
 
       function drawRows() {
@@ -180,8 +205,8 @@ export async function renderModerationHub(host, ctx, opts = {}) {
                   ),
                   h('td', 'mono muted-note', fmtTime(p.posted_ms)),
                   h('td', null,
-                    h('div', 'row-actions',
-                      h('button', { type: 'button', class: 'danger-btn xs', onClick: () => withdrawPhoto(codeStr, p.title) }, '撤回下架')
+                    can('photos.withdraw') && h('div', 'row-actions',
+                      h('button', { type: 'button', class: 'danger-btn xs', onClick: event => withdrawPhoto(codeStr, p.title, event.currentTarget) }, '撤回下架')
                     )
                   )
                 );

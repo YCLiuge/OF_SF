@@ -1,6 +1,6 @@
 import { api, bindView, el, h, state, VIEW_CLOSED } from '../api.js';
 import { applyPalette } from './appearance.js';
-import { canWorldTab } from './routes.js';
+import { canOpenTab } from './routes.js';
 
 // A workbench owns its mount, outstanding reads, dirty form and disposal hooks.
 // Late completions can only affect the detached mount they originally received.
@@ -28,13 +28,11 @@ export function createRouter(onChange, onTelemetry) {
     setDirty(null);
   }
   function canTab(id, tab) {
-    if (id === 'world' && tab) return directory.has(id) && canWorldTab(state.operations,tab);
-    return directory.has(id) && (id !== 'players' || tab !== 'gm' || !!state.operations['gm.list']);
+    return directory.has(id) && canOpenTab(state.operations, id, tab);
   }
   function fallback() {
     if (state.identity?.role === 'root' && directory.has('overview')) return 'overview';
-    if (directory.has('operators') && !Object.keys(state.operations).length) return 'operators';
-    return directory.has('granted') ? 'granted' : directory.has('overview') ? 'overview' : directory.keys().next().value;
+    return routeList.find(route => route.id !== 'granted')?.id || 'granted';
   }
   function fromLocation() {
     return location.hash.replace(/^#\/?/, '');
@@ -73,9 +71,13 @@ export function createRouter(onChange, onTelemetry) {
         if (controller.signal.aborted) cleanup();
         else controller.signal.addEventListener('abort', cleanup, { once: true });
       },
-      api: (name, data, options = {}) => api(name, data, { ...options, signal: controller.signal }),
+      api: (name, data, options = {}) => api(name, data, { signal: controller.signal, ...options }),
       go: (route, options) => current() && open(route, options),
-      canVisit: route => current() && directory.has(route),
+      canVisit: (route, tab) => current() && canTab(route, tab),
+      selectTab(tab) {
+        if (!current() || !canTab(id, tab)) return;
+        view.opts = { ...view.opts, tab };
+      },
       setDirty: (value, handlers) => { if (current()) setDirty(value ? handlers : null); },
       confirmLeave: () => {
         if (!current() || !confirmLeave()) return false;

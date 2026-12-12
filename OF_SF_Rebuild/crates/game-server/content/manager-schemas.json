@@ -385,8 +385,8 @@
     "handler": {"write": "release"},
     "access": "operator",
     "availability": "any",
-    "description": "Withdraw the version from the launcher feed and downloads.",
-    "inputSchema": {"additionalProperties": false, "minProperties": 0, "properties": {}, "required": [], "type": "object"}
+    "description": "Withdraw the launcher release. Supply its displayed version to reject stale requests.",
+    "inputSchema": {"additionalProperties": false, "minProperties": 0, "properties": {"version": {"minLength": 1, "maxLength": 24, "type": "string"}}, "required": [], "type": "object"}
   },
   "reports.list": {
     "handler": {"read": "reports"},

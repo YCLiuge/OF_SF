@@ -16,12 +16,61 @@ export function bindView(signal) {
   viewSignal = signal;
 }
 
+// Keep cancellation local to one search, list or tab. The route still owns
+// the outer lifetime and all outstanding reads end when it closes.
+export function readScope(owner = viewSignal) {
+  let controller;
+  function cancel() {
+    controller?.abort(new DOMException(VIEW_CLOSED, 'AbortError'));
+  }
+  return {
+    cancel,
+    next() {
+      cancel();
+      controller = new AbortController();
+      return owner ? AbortSignal.any([owner, controller.signal]) : controller.signal;
+    },
+  };
+}
+
 export function capacityEditorRange() {
   const field = state.operations['capacity.set']?.inputSchema?.properties?.limit;
   return { min: field?.minimum ?? 1, max: field?.maximum ?? 1000000 };
 }
 
 const FRIENDLY_ERRORS = {
+  invalid_credentials: '管理员账号或密码不正确。',
+  unauthorized: '登录已过期或权限已变更，请重新登录。',
+  rate_limited: '请求过于频繁，请稍后重试。',
+  operator_store_unconfigured: '区服未配置管理员数据库，请联系区服负责人。',
+  unknown_account: '没有找到该玩家账号，请核对登录名。',
+  character_not_created: '玩家尚未创建角色。',
+  confirmation_mismatch: '两次输入的账号不一致。',
+  nickname_taken: '该角色昵称已被使用，请更换昵称。',
+  instance_not_found: '该物品实例不存在，请刷新背包。',
+  pet_warehouse_full: '玩家的宠物仓库已满。',
+  unsupported_grant: '所选物品不支持直接发放到背包。',
+  code_already_issued: '这个兑换码已经签发，请更换口令。',
+  unknown_code: '未找到此兑换码，请核对口令。',
+  batch_conflict: '此批次已用于其他邮件。请先核对投递历史，再新建邮件。',
+  not_found: '未找到目标记录，请刷新后重试。',
+  state_busy: '区服正在处理另一项操作，请稍后重试。',
+  publication_busy: '有其他发布正在进行，请稍后重试。',
+  digest_mismatch: '更新包的 SHA-256 摘要不匹配。',
+  resource_hash_mismatch: '资源文件摘要不匹配。',
+  version_must_increase: '新版本号必须高于已发布的版本。',
+  storage_error: '服务端读写失败，请核对当前状态后再试。',
+  reader_failed: '服务端暂时无法读取数据，请稍后重试。',
+  invalid_mail: '服务端的邮件数据格式有误。',
+  invalid_rewards: '服务端的奖励数据格式有误。',
+  invalid_stored_rules: '区服已存储的规则格式有误。',
+  invalid_stored_settings: '区服已存储的配置格式有误。',
+  payload_too_large: '提交内容过大，请减少数据量后重试。',
+  invalid_origin: '管理地址与区服配置不匹配，请核对后重新连接。',
+  invalid_host: '管理地址不可用，请核对后重新连接。',
+  unknown_operation: '此区服不支持该操作，请刷新页面。',
+  invalid_method: '操作方式与服务端不匹配，请刷新页面。',
+  unsupported_media_type: '提交格式与服务端不匹配，请刷新页面。',
   invalid_feature_catalog:'素材清单未能发布。请检查服务器目录、文件大小、摘要及 Unity 资源类型。',
   schedule_in_past:'定时发送时间须晚于当前时间。', already_dispatched:'这条横幅已经开始投递，无法撤销。', operation_id_conflict:'本次提交编号已被其他内容使用。',
   forbidden:'当前管理员没有此项权限。', already_exists:'这个管理员账号已存在，请更换账号名。',
@@ -75,13 +124,20 @@ document.addEventListener('click', e => {
   }
 });
 
+// Coalesce only concurrent reads within one view. Writes invalidate the map
+// both before dispatch and on completion, including ambiguous network errors.
+const inFlight = new Map();
 export async function api(name, payload, options = {}) {
   const epoch = state.session;
-  const spec = state.operations[name];
+  const operation = name.startsWith('/') ? name.match(/^\/admin\/v1\/operations\/([^?]+)/)?.[1] : name;
+  const spec = operation && state.operations[operation];
+  if (operation && (!spec || spec.availability === 'stopped')) throw Error(FRIENDLY_ERRORS.forbidden);
   const readOnly = options.method ? options.method === 'GET' : (spec ? spec.readOnly : payload === undefined);
   const method = readOnly ? 'GET' : 'POST';
-  const workbenchRequest = spec || name.startsWith('/admin/v1/operations/') || name === '/admin/v1/operators';
+  if (spec && readOnly !== spec.readOnly) throw Error(FRIENDLY_ERRORS.invalid_method);
+  const workbenchRequest = spec || name.startsWith('/admin/v1/operators');
   const owner = options.signal ?? (workbenchRequest ? viewSignal : undefined);
+  owner?.throwIfAborted();
   const signal = readOnly ? owner : undefined;
   let path = name.startsWith('/') ? name : '/admin/v1/operations/' + name;
 
@@ -105,13 +161,39 @@ export async function api(name, payload, options = {}) {
     body = typeof payload === 'string' ? payload : JSON.stringify(payload ?? {});
   }
 
+  if (!readOnly) inFlight.clear();
+  const key = readOnly && owner ? JSON.stringify([epoch, path, options.tag, !!options.snapshot]) : null;
+  const pending = key && inFlight.get(key);
+  if (pending && pending.owner === owner) {
+    // Editors mutate their snapshots. No consumer may see another's edits.
+    return structuredClone(await pending.promise);
+  }
+  const promise = request(path, {method, headers, body, signal}, epoch, owner, options.snapshot);
+  if (key) inFlight.set(key, {owner, promise});
+  try {
+    return await promise;
+  } finally {
+    if (!readOnly) inFlight.clear();
+    else if (key && inFlight.get(key)?.promise === promise) inFlight.delete(key);
+  }
+
+}
+
+async function request(path, init, epoch, owner, snapshot) {
+  const { method, signal } = init;
   let response, data;
   for (const delay of [0, 150, 400, 750]) {
     if (delay) await new Promise(r => setTimeout(r, delay));
     if (epoch !== state.session) throw Error(SESSION_CLOSED);
     signal?.throwIfAborted();
-    response = await fetch(path, { method, headers, body, signal, credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
-    data = await response.json();
+    try {
+      response = await fetch(path, { ...init, credentials: 'same-origin', cache: 'no-store', redirect: 'error' });
+      data = await response.json();
+    } catch {
+      if (epoch !== state.session) throw Error(SESSION_CLOSED);
+      if (owner?.aborted) throw Error(VIEW_CLOSED);
+      throw Error(method === 'GET' ? '读取失败，请检查区服连接后重试。' : '未能确认提交结果，请刷新核对后再试。');
+    }
     signal?.throwIfAborted();
     if (method !== 'GET' || data.error?.code !== 'state_busy') break;
   }
@@ -124,9 +206,10 @@ export async function api(name, payload, options = {}) {
     if (response.status === 412 || data.error?.code === 'config_changed') {
       throw Error('配置已被其他操作者修改，请点击「重新读取」后再试。');
     }
-    throw Object.assign(new Error(FRIENDLY_ERRORS[raw] || raw || 'HTTP ' + response.status), { status: response.status });
+    const message = FRIENDLY_ERRORS[data.error?.code] || FRIENDLY_ERRORS[raw] || raw || 'HTTP ' + response.status;
+    throw Object.assign(new Error(message), { status: response.status });
   }
-  return options.snapshot ? { data: data.result, tag: response.headers.get('ETag') } : data.result;
+  return snapshot ? { data: data.result, tag: response.headers.get('ETag') } : data.result;
 }
 
 export function h(tag, attrs, ...children) {
@@ -175,7 +258,14 @@ export function svgIcon(paths, size = 15, cls = '') {
   return svg;
 }
 
-export const fmtNum = v => (v === undefined || v === null ? '—' : Number(v).toLocaleString('zh-CN'));
+const numberFormat = new Intl.NumberFormat('zh-CN');
+const timestamp = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', dateStyle: 'short', timeStyle: 'medium', hour12: false,
+});
+const shortDate = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false,
+});
+export const fmtNum = v => (v === undefined || v === null ? '—' : numberFormat.format(Number(v)));
 
 export function fmtBytes(bytes) {
   if (!bytes || bytes <= 0) return '0 B';
@@ -199,7 +289,7 @@ export function fmtTime(val) {
   if (typeof val === 'number') {
     if (val <= 1700000000) return '首次建角前';
     const ms = val < 1e11 ? val * 1000 : val;
-    return new Date(ms).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false });
+    return timestamp.format(ms);
   }
   return String(val);
 }
@@ -209,9 +299,7 @@ export function fmtShortDate(val) {
   if (typeof val === 'number') {
     if (val <= 1700000000) return '未进图';
     const ms = val < 1e11 ? val * 1000 : val;
-    return new Date(ms).toLocaleString('zh-CN', {
-      timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false
-    });
+    return shortDate.format(ms);
   }
   return String(val).slice(0, 16);
 }

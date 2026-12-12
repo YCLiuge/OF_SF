@@ -32,7 +32,7 @@ export function mountBanners(host, ctx) {
         h('div', 'row-actions', h('button', { type:'button', class:'ghost-btn sm', onClick:() => { before = undefined; refresh(); } }, before ? '返回最新' : '刷新记录'),
           page.has_more && h('button', { type:'button', class:'ghost-btn sm', onClick:() => { before = page.banners.at(-1).id; refresh(); } }, '更早记录')));
       const pending = page.banners.filter(x => ['pending','sending'].includes(x.state));
-      if (pending.length) {
+      if (pending.length && !document.hidden) {
         const next = Math.min(...pending.map(x => (x.scheduled_for || 0) * 1000));
         timer = setTimeout(refresh, Math.max(1200, Math.min(30000, next - Date.now() + 500)));
       }
@@ -41,7 +41,17 @@ export function mountBanners(host, ctx) {
       history.replaceChildren(h('p', 'alert-banner danger', err.message), h('button', { type:'button', class:'ghost-btn sm',onClick:refresh }, '重试'));
     }
   }
-  ctx.onDispose(() => clearTimeout(timer));
+  if (can('banner.list')) {
+    const visibility = () => {
+      clearTimeout(timer);
+      if (!document.hidden) refresh();
+    };
+    document.addEventListener('visibilitychange', visibility);
+    ctx.onDispose(() => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', visibility);
+    });
+  }
   const message = h('input', { type:'text', maxlength:240, required:true, placeholder:'输入玩家在游戏内看到的横幅文字' });
   const mode = h('select', null, h('option',{value:'now'},'立即发送'),h('option',{value:'later'},'定时发送'));
   const date = h('input', {type:'datetime-local', step:60});
@@ -53,19 +63,20 @@ export function mountBanners(host, ctx) {
     h('label','field',h('span',null,'发送方式'),mode),dateLabel),h('div','row-actions',submit));
   form.onsubmit = async e => {
     e.preventDefault();
+    if (submit.disabled) return;
     const payload = {message:message.value.trim()};
     if (!payload.message) { message.focus(); return; }
     if (mode.value === 'later') payload.scheduled_for = Math.floor(Date.parse(`${date.value}+08:00`) / 1000);
     const signature = JSON.stringify(payload);
     if (!retry || retry.signature !== signature) retry = {signature, id:operationId()};
-    submit.disabled = true;
+    form.inert = submit.disabled = true;
     try {
       await ctx.api('banner.publish',{...payload,operation_id:retry.id});
       if (ctx.signal.aborted) return;
       notify(mode.value === 'later' ? '已安排定时横幅' : '横幅已提交发送');
       retry = undefined; message.value = ''; before = undefined; await refresh();
     } catch (err) { notify(err.message); }
-    finally { submit.disabled = false; }
+    finally { form.inert = submit.disabled = false; }
   };
   const warning = h('button', {type:'button',class:'ghost-btn sm',onClick:async () => {
     if (!confirm('向在线玩家发送两分钟更新预告？这一步只发预告。')) return;

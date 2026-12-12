@@ -1,4 +1,4 @@
-import { state, h } from '../../api.js';
+import { state, h, readScope } from '../../api.js';
 import { buildAccountManager } from './account.js';
 import { buildResetDrawer } from './password.js';
 import { directoryTable } from './directory-table.js';
@@ -10,7 +10,7 @@ export function createDirectory(ctx, opts) {
   let managedAccountRef = opts.accountRef || null;
   const canList = Boolean(state.operations['accounts.list']);
   const canFind = Boolean(state.operations['accounts.find']);
-  let searchMode = canList ? 'auto' : 'username';
+  let searchMode = canFind && opts.mode === 'uid' ? 'uid' : canList ? 'auto' : 'username';
 
   return async function loadDirectory(body) {
     const searchInput = h('input', {
@@ -61,7 +61,7 @@ export function createDirectory(ctx, opts) {
     const managerSlot = h('div');
     const drawerSlot = h('div');
     const tableSlot = h('div', 'panel', h('div', 'panel-body', h('p', 'muted-note', '正在加载玩家名录…')));
-    let searchRevision = 0;
+    const searches = readScope(ctx.signal);
 
     function openManager(accountRef) {
       managedAccountRef = accountRef;
@@ -113,7 +113,7 @@ export function createDirectory(ctx, opts) {
 
     async function runSearch() {
       if (ctx.signal.aborted || !body.isConnected) return;
-      const revision = ++searchRevision;
+      const signal = searches.next();
       page = null;
       tableSlot.replaceChildren(h('div', 'panel-body', h('p', 'muted-note', '正在加载玩家名录…')));
       try {
@@ -123,15 +123,15 @@ export function createDirectory(ctx, opts) {
             tableSlot.replaceChildren(h('div', 'panel-body', h('p', 'muted-note', '请输入查询条件。')));
             return;
           }
-          const res = await ctx.api('accounts.find', { field: searchMode, value: query });
+          const res = await ctx.api('accounts.find', { field: searchMode, value: query }, {signal});
           rows = res.accounts || [];
           total = rows.length;
         } else {
-          const res = await ctx.api('accounts.list', { query, limit: pageSize, offset });
+          const res = await ctx.api('accounts.list', { query, limit: pageSize, offset }, {signal});
           rows = res.accounts || [];
           total = res.total ?? rows.length;
         }
-        if (revision !== searchRevision || ctx.signal.aborted) return;
+        if (signal.aborted || !body.isConnected) return;
 
         if (searchMode === 'auto' && offset > 0 && offset >= total) {
           offset = Math.max(0, Math.floor((total - 1) / pageSize) * pageSize);
@@ -140,7 +140,7 @@ export function createDirectory(ctx, opts) {
         page = { rows, total, query, searchMode, offset, pageSize };
         drawPage();
       } catch (err) {
-        if (revision !== searchRevision || ctx.signal.aborted) return;
+        if (signal.aborted || !body.isConnected) return;
         tableSlot.replaceChildren(h('div', 'panel-body', h('p', 'alert-banner danger', err.message)));
       }
     }

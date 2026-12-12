@@ -224,6 +224,13 @@ def exercise(args,dsn,operators,restore_dsn,temp):
             assert http_json(channel,"HEAD",info["url"],raw=True)==(200,b"")
         code,received=public_get(info["url"],True)
         assert code==200 and len(received)==info["size"] and sha256(received).hexdigest()==digest
+        # Even when two publications share a file, an old confirmation must not hide the newer version.
+        assert op("release.publish",dict(release,version="1.2.4"),token=owner)[0]==200
+        assert op("release.withdraw",{"version":None},token=owner)[0]==400
+        assert op("release.withdraw",{"version":info["version"]},token=owner)[0]==409
+        assert public_get("/private/maintenance")[1]["release"]["version"]=="1.2.4"
+        assert op("release.withdraw",{"version":"1.2.4"},token=owner)[0]==200
+        assert op("release.withdraw",{"version":"1.2.4"},token=owner)[0]==409
         assert op("release.withdraw",{},token=owner)[0]==200
         assert public_get("/private/maintenance")[1]["release"] is None and public_get(info["url"],True)[0]==404
         slot=account["slot"];original=old.reserve(slot,account["ticket"])

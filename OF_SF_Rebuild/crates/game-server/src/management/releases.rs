@@ -19,7 +19,8 @@ static DOWNLOADS: Semaphore = Semaphore::const_new(2);
 static MEDIA_DB: OnceLock<PgPool> = OnceLock::new();
 pub(super) fn media(db: &PgPool) -> &'static PgPool {
     MEDIA_DB.get_or_init(|| {
-        db.options().clone()
+        db.options()
+            .clone()
             .max_connections(2)
             .acquire_timeout(Duration::from_secs(3))
             .connect_lazy_with(
@@ -78,12 +79,25 @@ pub(super) async fn change(db: &PgPool, actor: &str, op: &str, v: &Value) -> Res
         .try_acquire()
         .map_err(|_| Fault(409, "publication_busy"))?;
     if op == "release.withdraw" {
-        actions::only(v, &[])?;
+        actions::only(v, &["version"])?;
+        // Older clients send {}. The Manager pins the version it displayed,
+        // even when a newer publication reuses the same package digest.
+        let expected = v
+            .get("version")
+            .map(|_| actions::text(v, "version", 24))
+            .transpose()?;
         let mut tx = db.begin().await?;
-        let result = sqlx::query("UPDATE of_native_release SET visible=false WHERE singleton")
-            .execute(&mut *tx)
-            .await?;
+        let result = sqlx::query(
+            "UPDATE of_native_release SET visible=false
+             WHERE singleton AND ($1::text IS NULL OR (visible AND version=$1))",
+        )
+        .bind(expected)
+        .execute(&mut *tx)
+        .await?;
         if result.rows_affected() != 1 {
+            if expected.is_some() {
+                return Err(Fault(409, "revision_conflict"));
+            }
             return Err(Fault(404, "not_found"));
         }
         actions::audit(&mut tx, actor, op, None, "withdrawn", "").await?;

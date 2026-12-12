@@ -1,6 +1,7 @@
-import { api, state, h, fmtNum, notify } from '../../api.js';
+import { api, state, h, fmtNum, notify, readScope } from '../../api.js';
 
-export async function render({ body, draft, navigate, reload }) {
+export async function render({ body, draft, navigate, signal }) {
+  const reads = readScope(signal);
   let channel = 'mail', offset = 0;
   let generation = 0, timer;
   const chSelect = h('select', { 'aria-label': '适用渠道' },
@@ -15,7 +16,8 @@ export async function render({ body, draft, navigate, reload }) {
   const panel = h('section', 'panel',
     h('div', 'panel-head',
       h('div', 'toolbar', chSelect, grpSelect, qInput),
-      h('span', 'muted-note', '点击右侧按钮可直接带入邮件或兑换码草稿')
+      (state.operations['mail.send'] || state.operations['codes.issue']) &&
+        h('span', 'muted-note', '选择物品可直接加入已获授权的草稿')
     ),
     tableSlot,
     footSlot
@@ -27,7 +29,7 @@ export async function render({ body, draft, navigate, reload }) {
     button.disabled = true;
     try {
       if (target !== channel) {
-        const found = await api('rewards.catalog', { channel: target, query: String(item.id) });
+        const found = await api('rewards.catalog', { channel: target, query: String(item.id) }, {signal});
         if (revision !== generation || !button.isConnected) return;
         item = found.items?.find(row => row.id === item.id);
         if (!item) {
@@ -35,16 +37,13 @@ export async function render({ body, draft, navigate, reload }) {
           return;
         }
       }
-      if (target === 'mail') {
-        if (!draft.mail.rewards.some(row => row.id === item.id)) {
-          if (draft.mail.rewards.length >= 16) {
-            notify('邮件已有 16 种附件，请先移除一种。');
-            return;
-          }
-          draft.mail.rewards.push({ ...item, quantity: 1 });
+      const { rewards } = draft[target];
+      if (!rewards.some(row => row.id === item.id)) {
+        if (rewards.length >= 16) {
+          notify('草稿中已有 16 种物品，请先移除一种。');
+          return;
         }
-      } else {
-        draft.codeItem = item;
+        rewards.push({ ...item, quantity: 1 });
       }
       navigate(target);
     } catch (error) {
@@ -64,7 +63,7 @@ export async function render({ body, draft, navigate, reload }) {
         group: grpSelect.value || undefined,
         query: qInput.value.trim() || undefined,
         offset,
-      });
+      }, { signal: reads.next() });
       if (revision !== generation || !panel.isConnected) return;
       if (grpSelect.options.length === 1) {
         for (const g of res.groups || []) grpSelect.add(new Option(g, g));
@@ -121,6 +120,7 @@ export async function render({ body, draft, navigate, reload }) {
   chSelect.onchange = () => { channel = chSelect.value; grpSelect.replaceChildren(new Option('全部分类', '')); offset = 0; load(); };
   grpSelect.onchange = () => { offset = 0; load(); };
   qInput.oninput = () => {
+    reads.cancel();
     generation++;
     tableSlot.inert = footSlot.inert = true;
     clearTimeout(timer);

@@ -17,6 +17,17 @@ fn input(schema: Value) -> Value {
     json!({"required":true,"content":{"application/json":{"schema":schema}}})
 }
 
+// Non-root editors can keep or clear attachments, but cannot read a host path.
+fn input_for(op: &registry::Operation, user: &Principal) -> Value {
+    let mut schema = op.input.clone();
+    if op.access == registry::Access::OwnerImages && !user.root {
+        if let Some(images) = schema["properties"].get_mut("images") {
+            images["maxItems"] = json!(0);
+        }
+    }
+    schema
+}
+
 pub(super) fn document(user: &Principal, cookie_name: &str) -> Value {
     let mut paths = json!({});
     let mut login = entry("login");
@@ -63,18 +74,18 @@ pub(super) fn document(user: &Principal, cookie_name: &str) -> Value {
         paths["/admin/v1/operators/permissions"]["post"] = edit;
     }
     for (name, op) in registry::all().filter(|(n, _)| user.can(n)) {
-        let schema = &op.input;
         let mut operation = entry(name);
         operation["summary"] = json!(op.description);
         operation["x-realm-availability"] = json!(op.availability);
         let method = if op.handler.method() == "POST" {
-            operation["requestBody"] = input(schema.clone());
+            operation["requestBody"] = input(input_for(op, user));
             if op.versioned {
                 operation["parameters"] = json!([{"name":"If-Match","in":"header","required":false,"schema":{"type":"string"}}]);
                 operation["responses"]["412"] = operation["responses"]["default"].clone();
             }
             "post"
         } else {
+            let schema = &op.input;
             let required = schema["required"].as_array();
             let parameters: Vec<_> = schema["properties"].as_object().into_iter().flatten().map(|(key, v)| {
                 json!({"name":key,"in":"query","required":required.is_some_and(|r| r.iter().any(|n| n.as_str() == Some(key))),"schema":v})
@@ -100,7 +111,7 @@ pub(super) fn document(user: &Principal, cookie_name: &str) -> Value {
 pub(super) fn schema(user: &Principal) -> Value {
     let mut ops = json!({});
     for (name, op) in registry::all().filter(|(n, _)| user.can(n)) {
-        ops[name] = json!({"availability":op.availability,"description":op.description,"readOnly":op.handler.method()=="GET","inputSchema":op.input});
+        ops[name] = json!({"availability":op.availability,"description":op.description,"readOnly":op.handler.method()=="GET","inputSchema":input_for(op, user)});
     }
     json!({"operations":ops,"maxInputBytes":MAX_BODY})
 }

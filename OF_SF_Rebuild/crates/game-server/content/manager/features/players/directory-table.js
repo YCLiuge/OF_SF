@@ -13,7 +13,7 @@ export function directoryTable(ctx, { rows, total, quickFilter, query, searchMod
   const table = !rows.length ? h('div', 'panel-body',
     h('p', 'muted-note', total ? '本页没有符合筛选条件的账号。' : '没有匹配的账号或角色。')
   ) : h('div', 'table-wrap',
-    h('table', 'data-table',
+    h('table', 'data-table player-directory',
       h('thead', null,
         h('tr', null,
           h('th', null, '角色 / UID'),
@@ -52,7 +52,7 @@ export function directoryTable(ctx, { rows, total, quickFilter, query, searchMod
                   type: 'button', class: 'accent-btn xs',
                   onClick: () => openManager(r.account_ref),
                 }, '管理账号'),
-                ctx.canVisit('rewards') && h('button', {
+                ctx.canVisit('rewards', 'mail') && h('button', {
                   type: 'button', class: 'ghost-btn xs',
                   onClick: () => ctx.go('rewards', { tab: 'mail', recipient: r.username }),
                 }, '发邮件'),
@@ -60,6 +60,12 @@ export function directoryTable(ctx, { rows, total, quickFilter, query, searchMod
                   type: 'button', class: 'ghost-btn xs',
                   onClick: () => openReset(r),
                 }, '重置密码'),
+                ...['accounts.ban', 'accounts.unban', 'accounts.kick'].filter(name =>
+                  state.operations[name] && (name !== 'accounts.kick' || !state.operations['accounts.detail']))
+                  .map(name => h('button', {
+                    type:'button', class:'ghost-btn xs',
+                    onClick: () => ctx.go('granted', { operation:name, values:{ account_ref:r.account_ref }, target:r.username }),
+                  }, { 'accounts.ban':'封禁', 'accounts.unban':'解封', 'accounts.kick':'断开连接' }[name])),
                 state.operations[r.is_gm ? 'gm.revoke' : 'gm.grant'] && (
                   r.is_gm
                     ? h('button', {

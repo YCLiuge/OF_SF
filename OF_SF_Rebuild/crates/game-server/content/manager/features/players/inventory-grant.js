@@ -1,6 +1,13 @@
 import { api, h, notify } from '../../api.js';
 import { rewardPicker } from '../../reward_picker.js';
 
+export async function confirmInventoryGrant(acct, items) {
+  const target = [`账号「${acct.username}」`, acct.nickname, acct.uid && `UID ${acct.uid}`].filter(Boolean).join(' · ');
+  const list = items.map(({ item, quantity }) => `物品 #${item} × ${quantity}`).join('\n');
+  if (!window.confirm(`确认直接发放到以下玩家的背包？\n${target}\n\n${list}`)) return null;
+  return api('accounts.items.mutate', { account_ref: acct.account_ref, action: 'grant', items });
+}
+
 export function inventoryGrant(acct, reloadDetail, onRefreshList) {
   const picker = rewardPicker('mail', () => {}, {
     title: '图鉴检索 · 直接发放到背包',
@@ -11,18 +18,16 @@ export function inventoryGrant(acct, reloadDetail, onRefreshList) {
   const grantBtn = h('button', {
     type: 'button', class: 'solid-btn full',
     onClick: async () => {
+      if (grantBtn.disabled || !picker.reportValidity()) return;
       const items = picker.values();
       if (!items.length) {
         notify('请先从图鉴勾选至少 1 种要发放的物品。');
         return;
       }
-      grantBtn.disabled = true;
+      picker.host.inert = grantBtn.disabled = true;
       try {
-        const res = await api('accounts.items.mutate', {
-          account_ref: acct.account_ref,
-          action: 'grant',
-          items,
-        });
+        const res = await confirmInventoryGrant(acct, items);
+        if (!res) return;
         picker.clear();
         notify(
           res.delivered_live
@@ -36,7 +41,7 @@ export function inventoryGrant(acct, reloadDetail, onRefreshList) {
       } catch (err) {
         notify(err.message);
       } finally {
-        grantBtn.disabled = false;
+        picker.host.inert = grantBtn.disabled = false;
       }
     },
   }, '立即发放到角色背包');

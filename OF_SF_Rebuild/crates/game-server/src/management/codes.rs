@@ -196,38 +196,39 @@ pub(crate) async fn redeem(
     let Some(key) = code(raw) else {
         return Ok(failure(890));
     };
-    let quota: Option<i64> = sqlx::query_scalar("SELECT quota FROM of_native_codes WHERE code=$1")
-        .bind(&key)
-        .fetch_optional(&mut **tx)
-        .await?;
-    let Some(quota) = quota else {
+    // Immutable quotas let PostgreSQL choose exactly one lock branch.
+    // Unlimited claims share a lock against withdrawal. Limited claims read
+    // the remaining quota only after obtaining the exclusive row lock.
+    let row = sqlx::query(
+        "WITH unlimited AS (
+             SELECT * FROM of_native_codes WHERE code=$1 AND quota=0 FOR SHARE
+         ), limited AS (
+             SELECT * FROM of_native_codes WHERE code=$1 AND quota>0 FOR UPDATE
+         )
+         SELECT kind, quota, used, rewards,
+                enabled AND (expires_at IS NULL OR expires_at >=
+                    to_char(clock_timestamp() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')) AS active,
+                EXISTS(SELECT FROM of_native_code_claim WHERE uid=$2 AND code=$1) AS claimed
+         FROM (SELECT * FROM unlimited UNION ALL SELECT * FROM limited) AS locked",
+    )
+    .bind(&key)
+    .bind(uid)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(row) = row else {
         return if msg == 2151 {
             economy::permanent::redeem(tx, uid, raw, packet).await
         } else {
             Ok(None)
         };
     };
-    // Concurrent unlimited redemptions share this row; limited redemptions serialize the quota.
-    let lock = if quota == 0 {
-        "FOR SHARE"
-    } else {
-        "FOR UPDATE"
-    };
-    let query=format!("SELECT enabled AND (expires_at IS NULL OR expires_at>=to_char(clock_timestamp() AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS')),kind,used,rewards FROM of_native_codes WHERE code=$1 {lock}");
-    let (active, kind, used, rewards): (bool, String, i64, String) = sqlx::query_as(&query)
-        .bind(&key)
-        .fetch_one(&mut **tx)
-        .await?;
-    if !active || (msg == 3001) != (kind == "inherit") {
+    if !row.get::<bool,_>("active") || (msg == 3001) != (row.get::<&str,_>("kind") == "inherit") {
         return Ok(failure(890));
     }
-    let claimed: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM of_native_code_claim WHERE uid=$1 AND code=$2)",
-    )
-    .bind(uid)
-    .bind(&key)
-    .fetch_one(&mut **tx)
-    .await?;
+    let quota: i64 = row.get("quota");
+    let used: i64 = row.get("used");
+    let rewards: &str = row.get("rewards");
+    let claimed: bool = row.get("claimed");
     if claimed {
         return Ok(failure(891));
     }
@@ -235,7 +236,7 @@ pub(crate) async fn redeem(
         return Ok(failure(892));
     }
     let items: BTreeMap<u32, i64> =
-        serde_json::from_str(&rewards).map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
+        serde_json::from_str(rewards).map_err(|e| sqlx::Error::Protocol(e.to_string()))?;
     let amounts = items.into_iter().collect::<Vec<_>>();
     let (awards, mut frames) = match economy::code_rewards(tx, uid, &amounts).await? {
         Ok(value) => value,

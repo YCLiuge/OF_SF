@@ -19,6 +19,22 @@ export function canWorldTab(operations, tab) {
   return worldPermissions[tab]?.every(name=>operations[name]) || false;
 }
 
+// Workbench visibility comes from the manifest. Within a visible workbench a
+// single readable list or an independent write can have its own panel.
+const tabPermissions = {
+  players: { directory:['accounts.list','accounts.find'], gm:['gm.list'] },
+  moderation: { reports:['reports.list'], photos:['photos.list'] },
+  rewards: { mail:['mail.send'], history:['mail.list'], codes:['codes.list','codes.issue'], catalog:['rewards.catalog'] },
+  duty: { online:['realm.online'], bans:['accounts.bans','accounts.ban','accounts.unban'],
+    maintenance:['maintenance.get','maintenance.set'], audit:['audit.list'] },
+};
+export function canOpenTab(operations, route, tab) {
+  if (!tab) return true;
+  if (route === 'world') return canWorldTab(operations, tab);
+  const tabs = tabPermissions[route];
+  return !tabs || (Object.hasOwn(tabs, tab) && tabs[tab].some(name => !!operations[name]));
+}
+
 // Only presentation metadata and trusted module paths are bundled in the browser.
 const views = new Map([
   ['duty', { keywords:'值班 在线名单 封禁 解封 维护 审计 日志 online ban audit maintenance', load:() => import('../features/settings/duty.js').then(m=>m.renderDuty) }],

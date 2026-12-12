@@ -29,6 +29,7 @@ const choices = {
   mail: '邮件', codes: '兑换码', true: '是', false: '否',
 };
 export function fieldLabel(name, key) {
+  if (name === 'release.withdraw' && key === 'version') return '要撤回的当前版本号';
   if (name === 'photos.withdraw' && key === 'code') return '照片分享码';
   if (name === 'capacity.set' && key === 'limit') return '同时连接上限';
   if (name === 'accounts.ban' && key === 'expires_at') return '解封时间（北京时间）';
@@ -36,8 +37,12 @@ export function fieldLabel(name, key) {
 }
 const hints = {
   account_ref: '从玩家名录或查找玩家的结果中取得。', operation_id: '自动生成，重试时沿用此编号。',
+  request_id: '自动生成，重试时沿用同一批次。', images:'输入服务器上的本地文件路径数组，最多 4 张。',
+  rewards: '使用物品编号和数量，例如 [{"item":101,"quantity":1}]。',
 };
 export function field(name, key, spec, required, initial) {
+  // The raw API still accepts {} for older clients. Always pin a target here.
+  if (name === 'release.withdraw' && key === 'version') required = true;
   const types = [spec.type].flat();
   const temporal = ['expires_at', 'scheduled_for', 'opens_at', 'closes_at'].includes(key);
   let input;
@@ -72,6 +77,9 @@ export function fieldWire(input, spec) {
   const isString = [spec.type].flat().includes('string');
   const wire = isString ? JSON.stringify(value) : value.trim();
   // Validate structure without converting 64-bit integer text through JS Number.
-  JSON.parse(wire);
+  const parsed = JSON.parse(wire);
+  if (spec.type === 'integer' && (!/^-?\d+$/.test(wire) || parsed < spec.minimum || parsed > spec.maximum)) throw Error();
+  if (spec.type === 'array' && (!Array.isArray(parsed) || parsed.length > spec.maxItems)) throw Error();
+  if (spec.type === 'object' && (parsed === null || Array.isArray(parsed) || typeof parsed !== 'object')) throw Error();
   return { wire, query: isString ? value : wire };
 }

@@ -397,6 +397,8 @@ def exercise(args):
             assert code == 200
             page.verify_shell(response["result"]["operations"])
             verify_duty_and_delegation(page,manager,token,password,login)
+            from manager_workflows_browser import verify_workflows
+            verify_workflows(page, manager, request, token, password, login)
             from manager_telemetry_browser import verify_sample
             verify_sample(page, moderator=True)
             verify(js, wait, get, post)

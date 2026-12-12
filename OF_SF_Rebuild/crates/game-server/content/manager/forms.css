@@ -1,14 +1,17 @@
-/* Shared frosted-glass form layouts, interactive lists, drawers, and reward pickers */
+/* Form layouts, interactive lists, drawers, and reward pickers */
 .toolbar{
   display:flex;align-items:center;gap:8px;flex-wrap:wrap;
 }
-.toolbar .grow{flex:1;min-width:180px}
-.toolbar select{width:auto;min-width:118px}
+.toolbar .grow{flex:1;min-width:min(180px,100%)}
+.toolbar select{width:auto;min-width:min(118px,100%)}
+.toolbar > input[type=search]{flex:1 1 200px}
+.toolbar:has(+ :not([hidden])),.preset-chips:has(+ .field-grid){margin-bottom:12px}
+.field-grid + .preset-chips,.table-wrap + .toolbar{margin-top:12px}
 
 .field-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .field-grid .span-2{grid-column:1/-1}
 .field{display:flex;flex-direction:column;gap:5px;min-width:0}
-.field>span,.field-label{font-size:12px;font-weight:600;color:var(--ink-secondary);display:flex;align-items:center;justify-content:space-between;gap:6px}
+.field>span,.field-label{font-size:13px;font-weight:600;color:var(--ink-secondary);display:flex;align-items:center;justify-content:space-between;gap:6px}
 .field small,.muted-note{font-size:12px;color:var(--muted)}
 
 /* Custom Master-Detail Interactive List */
@@ -32,10 +35,10 @@
 }
 .stream-row-main{min-width:0;flex:1}
 .stream-row-title{font-size:13px;font-weight:620;display:flex;align-items:center;gap:6px;overflow-wrap:anywhere}
-.stream-row-sub{font-size:11.5px;color:var(--muted);margin-top:2.5px}
+.stream-row-sub{font-size:12px;color:var(--muted);margin-top:3px;overflow-wrap:anywhere}
 
-.inspector-sticky{position:sticky;top:68px}
-.preset-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.inspector-sticky{position:sticky;top:calc(var(--bar-height) + 12px)}
+.preset-chips{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin-top:6px}
 
 /* Reward Preview List inside Event / Blessing Inspector */
 .tier-list{
@@ -117,7 +120,7 @@
 }
 .picker-card input{width:auto;margin:2px 0 0;accent-color:var(--accent);flex:none}
 .picker-card strong{display:block;font-size:12.5px;line-height:1.32;overflow-wrap:anywhere}
-.picker-card small{display:block;font-size:11px;color:var(--muted);margin-top:2px;font-family:var(--mono)}
+.picker-card small{display:block;font-size:12px;color:var(--muted);margin-top:2px;font-family:var(--mono)}
 
 .basket-list{display:flex;flex-direction:column;gap:6px;margin-top:8px}
 .basket-item{
@@ -151,7 +154,7 @@
 /* Filter Pill Strip (Players / Catalog quick chips) */
 .filter-pills{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap}
 .filter-pill{
-  padding:4.5px 10px;border-radius:999px;font-size:12px;font-weight:560;
+  min-height:32px;padding:5px 10px;border-radius:var(--radius-sm);font-size:12px;font-weight:560;
   background:var(--glass-subtle);border:1px solid var(--border);color:var(--ink-secondary);
 }
 .filter-pill:hover{border-color:var(--accent-border);color:var(--accent-fg)}
@@ -160,9 +163,11 @@
 }
 
 @media(max-width:640px){
-  .field-grid{grid-template-columns:1fr}
+  .field-grid{grid-template-columns:minmax(0,1fr)}
   .picker-grid{grid-template-columns:repeat(auto-fill,minmax(126px,1fr))}
   .inspector-sticky{position:static}
+  .drawer{padding:12px}
+  .mail-preview-head{flex-wrap:wrap}
 }
 
 /* Account & Inventory Workbench */
@@ -203,3 +208,47 @@
 }
 .danger-zone h3{color:var(--danger);font-size:14.5px}
 .danger-zone ul{margin:0;padding-left:18px;font-size:12.5px;color:var(--ink-secondary);line-height:1.6}
+
+/* Keep identity, status and permitted actions together even on a narrow screen. */
+.player-directory .row-actions{justify-content:flex-start}
+.player-directory td:first-child .mono{white-space:nowrap}
+.player-directory td:last-child:has(button){width:36%}
+.player-directory td:nth-child(2){max-width:14em;overflow-wrap:anywhere}
+@media(max-width:1080px){
+  .player-directory,.player-directory tbody{display:block}
+  .player-directory thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .player-directory tbody tr{
+    display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;
+    grid-template-areas:"identity status" "account activity" "level likes" "actions actions";
+    gap:5px 10px;padding:14px 16px;
+  }
+  .player-directory tbody tr+tr{border-top:1px solid var(--line)}
+  .player-directory td{padding:0;border:none;min-width:0;overflow-wrap:anywhere}
+  .player-directory td:first-child{grid-area:identity;display:flex;align-items:center;gap:5px 9px;flex-wrap:wrap;font-size:14px}
+  .player-directory td:nth-child(2){grid-area:account;max-width:none}
+  .player-directory td:nth-child(3){grid-area:level;color:var(--muted);font-size:12px}
+  .player-directory td:nth-child(4){grid-area:likes;text-align:right;color:var(--muted);font-size:12px}
+  .player-directory td:nth-child(5){grid-area:status;text-align:right}
+  .player-directory td:nth-child(6){grid-area:activity;text-align:right}
+  .player-directory td:last-child:has(button){grid-area:actions;width:auto;margin-top:5px}
+  .player-directory td:last-child:not(:has(button)){display:none}
+  .player-directory td:nth-child(2)::before,.player-directory td:nth-child(4)::before,
+  .player-directory td:nth-child(6)::before{font:12px var(--sans);margin-right:5px;color:var(--muted)}
+  .player-directory td:nth-child(2)::before{content:"账号"}
+  .player-directory td:nth-child(4)::before{content:"家园赞"}
+  .player-directory td:nth-child(6)::before{content:"活跃"}
+  .player-directory .row-actions .xs{min-width:44px;min-height:38px;padding:6px 10px}
+}
+@media(max-width:640px){
+  .player-directory tbody tr{padding:12px}
+  .player-directory .row-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(75px,1fr))}
+  .toolbar:has([data-qf]){display:grid;grid-template-columns:minmax(0,1fr) auto auto}
+  .toolbar:has([data-qf]) > :is(.grow,.filter-pills){grid-column:1/-1}
+  .toolbar:has([data-qf]) select{width:100%}
+  .toolbar:has([data-qf]) :is(button,select,input){min-height:40px}
+  .filter-pills [data-qf]{flex:auto;min-width:44px;padding-inline:6px}
+  .player-directory td:first-child .mono{background:transparent;border:0;padding:2px;color:var(--accent-fg)}
+}
+@media(max-width:474px){
+  .player-directory .row-actions{grid-template-columns:repeat(3,minmax(0,1fr))}
+}

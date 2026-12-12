@@ -1,4 +1,4 @@
-import { h } from '../../api.js';
+import { h, readScope } from '../../api.js';
 
 const tabs = {
   mail: ['投递游戏邮件', () => import('./compose.js')],
@@ -9,22 +9,29 @@ const tabs = {
 
 export async function renderRewardsHub(host, ctx, opts = {}) {
   const draft = { mail: { scope: opts.recipient ? 'account' : 'existing', username: opts.recipient || '',
-    title: '', sender: '区服管理', body: '', days: 30, rewards: [] }, codeItem: null };
-  let generation = 0;
-  async function show(id) {
-    if (!Object.hasOwn(tabs, id)) id = 'mail';
-    const revision = ++generation;
-    const current = () => revision === generation && host.isConnected && !ctx.signal?.aborted;
+    title: '', sender: '区服管理', body: '', days: 30, rewards: [] },
+    codes: { code: '', kind:'redemption', quota:'0', expiry:'', rewards:[] } };
+  const available = Object.entries(tabs).filter(([tab]) => ctx.canVisit('rewards', tab));
+  if (!available.length) return;
+  let active;
+  const reads = readScope(ctx.signal);
+  async function show(id, force = false) {
+    if (!available.some(([key]) => key === id)) id = available[0][0];
+    if (draft.busy || (active === id && !force)) return;
+    active = id;
+    ctx.selectTab(id);
+    const signal = reads.next();
+    const current = () => !signal.aborted && host.isConnected;
     const body = h('div');
-    const buttons = Object.entries(tabs).map(([key, [title]]) =>
+    const buttons = available.map(([key, [title]]) =>
       h('button', { type: 'button', class: 'seg-tab', role: 'tab', 'aria-selected': String(key === id),
         onClick: () => show(key) }, title));
     host.replaceChildren(h('div', 'wb-header', h('div', null, h('h1', 'wb-title', '邮件与兑换码')),
       h('div', { class: 'seg-tabs', role: 'tablist' }, ...buttons)), body);
     try {
       const tab = await tabs[id][1]();
-      if (current()) await tab.render({ body, draft, navigate: next => current() && show(next),
-        reload: () => current() && show(id) });
+      if (current()) await tab.render({ body, draft, signal, navigate: next => current() && show(next),
+        reload: () => current() && show(id, true) });
     } catch (error) {
       if (current()) body.replaceChildren(h('p', 'alert-banner danger', error.message));
     }

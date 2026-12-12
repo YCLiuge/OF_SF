@@ -6,7 +6,8 @@ function matchingTab(id, search) {
   const terms = {
     world: [['烟花','fireworks'],['firework','fireworks'],['祈愿','blessings']],
     rewards: [['兑换','codes'],['礼包码','codes'],['图鉴','catalog'],['物品','catalog'],['历史','history']],
-    moderation: [['照片','photos']], players: [['gm','gm']],
+    moderation: [['照片','photos'],['举报','reports']], players: [['gm','gm']],
+    duty: [['封禁','bans'],['解封','bans'],['维护','maintenance'],['审计','audit'],['日志','audit']],
   };
   return terms[id]?.find(([keyword]) => search.includes(keyword))?.[1];
 }

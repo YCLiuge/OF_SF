@@ -1,4 +1,4 @@
-import { api, h, fmtNum, beijingOffsetWindow, copyText, notify } from '../../api.js';
+import { api, state, h, fmtNum, beijingOffsetWindow, copyText, notify, readScope } from '../../api.js';
 import { rewardPicker } from '../../reward_picker.js';
 
 const BUILTIN_CODES = [
@@ -13,12 +13,13 @@ function randomCode() {
   const bytes = crypto.getRandomValues(new Uint8Array(8));
   return 'OF' + Array.from(bytes, b => alphabet[b % alphabet.length]).join('');
 }
-export async function render({ body, draft, navigate, reload }) {
-  const picker = rewardPicker('codes');
-  if (draft.codeItem) {
-    picker.addItem(draft.codeItem, 1);
-    draft.codeItem = null;
-  }
+export async function render({ body, draft, signal }) {
+  const canList = !!state.operations['codes.list'];
+  const canIssue = !!state.operations['codes.issue'];
+  const reads = readScope(signal);
+  const saved = draft.codes;
+  const picker = canIssue && rewardPicker('codes', rows => { saved.rewards = rows; }, { signal });
+  if (canIssue && saved.rewards.length) picker.setItems(saved.rewards);
 
   const codeInput = h('input', {
     type: 'text', name: 'code', class: 'mono grow', maxLength: '48',
@@ -30,11 +31,20 @@ export async function render({ body, draft, navigate, reload }) {
   );
   const quotaInput = h('input', { type: 'number', class: 'mono', min: '0', max: '10000000', value: '0', required: true });
   const expiryInput = h('input', { type: 'datetime-local', class: 'mono', step: '1' });
+  codeInput.value = saved.code;
+  kindSelect.value = saved.kind;
+  quotaInput.value = saved.quota;
+  expiryInput.value = saved.expiry;
+  function remember() {
+    Object.assign(saved, { code:codeInput.value, kind:kindSelect.value, quota:quotaInput.value, expiry:expiryInput.value });
+  }
+  for (const field of [codeInput, kindSelect, quotaInput, expiryInput]) field.oninput = field.onchange = remember;
 
   const setExpiryDays = days => {
-    if (!days) { expiryInput.value = ''; return; }
+    if (!days) { expiryInput.value = ''; remember(); return; }
     const [, end] = beijingOffsetWindow(days);
     expiryInput.value = end.replace(' ', 'T');
+    remember();
   };
 
   const issueBtn = h('button', { type: 'submit', class: 'solid-btn sm' }, '签发兑换码');
@@ -56,6 +66,7 @@ export async function render({ body, draft, navigate, reload }) {
     h('div', 'panel-foot', pageStatus, h('div', 'row-actions', prev, next))
   );
   filterInput.oninput = () => {
+    reads.cancel();
     before.length = 1;
     revision++;
     prev.disabled = next.disabled = true;
@@ -66,7 +77,7 @@ export async function render({ body, draft, navigate, reload }) {
   const createForm = h('form', 'panel',
     h('div', 'panel-head',
       h('h2', null, '签发新兑换码'),
-      h('button', { type: 'button', class: 'ghost-btn xs mono', onClick: () => { codeInput.value = randomCode(); } }, '随机生成口令')
+      h('button', { type: 'button', class: 'ghost-btn xs mono', onClick: () => { codeInput.value = randomCode(); remember(); } }, '随机生成口令')
     ),
     h('div', 'panel-body',
       h('div', 'field-grid',
@@ -92,6 +103,7 @@ export async function render({ body, draft, navigate, reload }) {
 
   createForm.onsubmit = async e => {
     e.preventDefault();
+    if (draft.busy || !canIssue || !picker.reportValidity()) return;
     const rewards = picker.values();
     if (!rewards.length) {
       notify('请至少选择 1 种兑换码奖励物品');
@@ -101,17 +113,19 @@ export async function render({ body, draft, navigate, reload }) {
     const quota = Number(quotaInput.value) || 0;
     const expires_at = expiryInput.value ? expiryInput.value.replace('T', ' ') + (expiryInput.value.length === 16 ? ':00' : '') : null;
     if (!window.confirm(`确认签发兑换码「${code}」（${quota ? '限 ' + quota + ' 人' : '不限名额'}）？\n奖励：${picker.summary()}`)) return;
-    issueBtn.disabled = true;
+    draft.busy = issueBtn.disabled = createForm.inert = picker.host.inert = true;
     try {
-      const res = await api('codes.issue', { code, kind: kindSelect.value, quota, expires_at, rewards });
+      const res = await api('codes.issue', { code, kind: kindSelect.value, quota, expires_at, rewards }, {signal});
+      if (signal.aborted) return;
       notify(`兑换码 ${res.code} 已签发`);
       codeInput.value = '';
+      remember();
       picker.clear();
-      await loadCodes();
+      if (canList) loadCodes();
     } catch (err) {
       notify(err.message);
     } finally {
-      issueBtn.disabled = false;
+      draft.busy = issueBtn.disabled = createForm.inert = picker.host.inert = false;
     }
   };
 
@@ -123,7 +137,7 @@ export async function render({ body, draft, navigate, reload }) {
     try {
       const res = await api('codes.list', {
         include_names: true, limit: 40, query: filterInput.value.trim() || undefined, after: before.at(-1) || undefined,
-      });
+      }, { signal: reads.next() });
       if (serial !== revision || !listSlot.isConnected) return;
       const shown = res.codes || [];
       const names = res.item_names || {};
@@ -146,16 +160,19 @@ export async function render({ body, draft, navigate, reload }) {
                   h('td', 'mono muted-note', c.expires_at || '长期有效'),
                   h('td', 'muted-note', rewardStr),
                   h('td', null,
-                    c.enabled && h('div', 'row-actions',
+                    c.enabled && state.operations['codes.withdraw'] && h('div', 'row-actions',
                       h('button', {
                         type: 'button', class: 'danger-btn xs',
-                        onClick: async () => {
+                        onClick: async event => {
                           if (!window.confirm(`确认停用兑换码「${c.code}」？停用后玩家将无法继续兑换。`)) return;
+                          const button = event.currentTarget;
+                          button.disabled = true;
                           try {
-                            await api('codes.withdraw', { code: c.code });
+                            await api('codes.withdraw', { code: c.code }, {signal});
                             notify(`已停用兑换码 ${c.code}`);
                             if (listSlot.isConnected) await loadCodes();
                           } catch (err) { notify(err.message); }
+                          finally { button.disabled = false; }
                         },
                       }, '停用')
                     )
@@ -173,6 +190,9 @@ export async function render({ body, draft, navigate, reload }) {
     }
   }
 
-  body.replaceChildren(h('div', 'grid-mail', createForm, picker.host), listSlot);
-  await loadCodes();
+  if (canIssue) body.append(h('div', 'grid-mail', createForm, picker.host));
+  if (canList) {
+    body.append(listSlot);
+    await loadCodes();
+  }
 }

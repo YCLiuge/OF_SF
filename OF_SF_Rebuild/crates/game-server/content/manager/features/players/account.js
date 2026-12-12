@@ -90,7 +90,7 @@ export function buildAccountManager(ctx, accountRef, onRefreshList, onClose) {
             } catch (err) { notify(err.message); }
           },
         }, acct.is_online ? '强制踢下线' : '断开连接'),
-        ctx.canVisit('rewards') && h('button', {
+        ctx.canVisit('rewards', 'mail') && h('button', {
           type: 'button', class: 'ghost-btn sm',
           onClick: () => ctx.go('rewards', { tab: 'mail', recipient: acct.username }),
         }, '发送邮件'),

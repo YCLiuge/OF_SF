@@ -16,6 +16,7 @@ export async function renderWorldDirector(host, ctx, opts = {}) {
     if (!id) return;
     if (active && !refresh && (active === id || !ctx.confirmLeave())) return;
     active = id;
+    ctx.selectTab(id);
     const revision = ++generation;
     const current = () => revision === generation && host.isConnected && !ctx.signal?.aborted;
     const header = h('div', 'wb-header');
