@@ -19,6 +19,7 @@ cargo build --release --locked -p of-game-server
 部署时为区服准备 PostgreSQL 数据库，并用 `--resources` 指定服务端玩法配置目录。运行说明提供新服启动、TLS 参数、健康检查、管理和备份流程。Python 用于数据转换、旧服对照和回归测试。[运行说明](RUST_SERVER.md) · [玩法资源与客户端镜像](crates/game-server/RETAIL_RESOURCES.md)
 
 - **存储与迁移** · [PostgreSQL 连接池](RUST_SERVER.md#工作线程与数据库连接) · [堆叠资产库](crates/storage/README.md) · [旧服冷备导入](tools/MIGRATION.md)
+- **玩法与广播** · [从玩家反馈查结算代码](crates/game-server/ECONOMY.md#从症状定位代码) · [进房、广播和退局](ARCHITECTURE.md#房间的生命周期)
 - **管理与排查** · [管理端](crates/game-server/MANAGEMENT.md) · [Windows 管理客户端](desktop/manager/README.md) · [运维定位](OPERATIONS.md)
 - **兼容运行** · [Python 兼容服打包](PACKAGING.md) · [可选 Rust 网关](crates/gateway/README.md) · [跨节点公共场景](RUST_SERVER.md#跨节点公共场景)
 

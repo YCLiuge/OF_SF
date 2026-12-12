@@ -18,6 +18,7 @@
 为区服准备独立的 PostgreSQL 数据库，将连接串通过 `OFSF_DATABASE_URL` 提供给主服，并用 `--resources` 指定服务端玩法配置目录。开启公网入口时，可使用主服内嵌 Rust TLS（`--tls-listen`、`--cert`、`--key`）或独立 Rust 网关，账号与游戏后端继续绑定回环地址。[主服启动与健康检查](OF_SF_Rebuild/RUST_SERVER.md#新开区服) · [可选 Rust 网关](OF_SF_Rebuild/crates/gateway/README.md)
 
 - **迁移与备份** · [旧区服冷备导入](OF_SF_Rebuild/tools/MIGRATION.md) · [PostgreSQL 备份和恢复](OF_SF_Rebuild/RUST_SERVER.md#存档扩展与兼容性)
+- **玩法排查** · [祈愿石、星云树、图鉴、好友和副本掉落](OF_SF_Rebuild/crates/game-server/ECONOMY.md#从症状定位代码) · [房间与广播](OF_SF_Rebuild/ARCHITECTURE.md#房间的生命周期)
 - **管理与排查** · [Windows 管理客户端与网页](OF_SF_Rebuild/crates/game-server/MANAGEMENT.md) · [运维定位](OF_SF_Rebuild/OPERATIONS.md)
 - **Mod 与内容发布** · [扩展消息接口](OF_SF_Rebuild/MODS.md) · [受管 Mod 签名发布](OF_SF_Rebuild/crates/mod-service/PUBLISHING.md) · [Windows 部署与回退](OF_SF_Rebuild/tools/windows/MOD-SERVICES.md)
 

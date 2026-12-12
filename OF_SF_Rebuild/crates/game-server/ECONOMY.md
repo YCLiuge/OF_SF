@@ -33,6 +33,19 @@
 
 原生宝图从 `ScenesConfigAsset.json` 的有效采集点中生成，限于该玩家当前和曾访问的可用野外。背包扩容、邮件生成宠物分别读取 `Item.json` 和 `Pet.json`。已到账与未到账的宠物使用同一容量检查。转盘读取 `ActivityTurntable.json`，签到读取 `ActivitySign.json`，日常与周年任务读取 `ActivityRegular.json`、`Activity.json` 和 `Achieve.json`。活动面板按登录的国服或 Steam 客户端、区服设置和时间窗口选择。游戏操作需要在成功的原始业务事务中登记任务进度。新任务来源接入前，旧档仍可保留该来源已保存的计数。
 
+## 从症状定位代码
+
+| 玩家反馈 | 修改入口 | 回归入口 |
+|---|---|---|
+| 祈愿石不刷新 | [地图读写](src/economy/permanent/moons.rs)处理 2575 拾取、2577 查询和 2581 互动。[每日轮换](src/economy/permanent/moons/rotation.rs)只选点，个人互动单独记录 | `rust_native_fullsave.py --world` |
+| 星云树效果缺失 | [节点](src/story/badges.rs)与[能力等级](src/story/badges/ability.rs)共用永久效果补齐逻辑。只补已取得的效果 | `rust_native_story.py` |
+| 幸运采集未结算 | [采集](src/economy/life/field/gather.rs)读取角色装备和幸运标记。[额度](src/economy/life/field/gather/quota.rs)一次查两组计数，发奖成功后一起保存 | `rust_native_economy.py` |
+| 图鉴、成就和领奖不一致 | [生活](src/economy/life/pictorial.rs)按同一物品取进度较大值。[映像](src/economy/gear/posters.rs)和[考古](src/economy/treasure/archaeology.rs)查[发现记录](src/economy/discoveries.rs)，旧档首次补录 | `postgres_native_rewards`、`rust_native_teams.py --personal` |
+| 高温模拟缺放大镜 | [奖励计划](src/dungeon/sweep.rs)只补预览组 300101、300102 的缺项。已发布模板去重后加入候选，保持品质、次数与消耗 | `rust_native_teams.py --arena`、`rust_native_sweeps.py` |
+| 搜索好友误报禁止 | [搜索](src/social.rs)匹配昵称和公开编号。未命中回 11，参数无效回 3。编号交接时同时核对已发布映射和数据库 | `rust_native_social.py`、`rust_backup.py --identity` |
+
+固定祈愿石点位每角色只领一次，每点 5 片。表情互动点每天北京时间 05:00 更新。两类点位与下表的活动碎片分开结算。
+
 ## 复验
 
 ### 生活、野外与心愿

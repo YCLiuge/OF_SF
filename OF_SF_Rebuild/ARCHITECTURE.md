@@ -6,7 +6,7 @@
 
 跨服问题可从 [WORLD/1 传输](crates/world/src/lib.rs) 跟到[场景所有者和投影](crates/game-server/src/scene/federation.rs)。单区服默认关闭跨节点通信。账号和资产留在本区事务内，远端共享公开场景成员与动作。启动器认错区服时先查[入口公告与持久化身份](crates/game-server/src/http/discovery.rs)。Mod 资源摘要异常时先查[目录解析与原子发布](crates/game-server/src/catalog.rs)。冷备来源与补录顺序集中在[导入事务](crates/game-server/src/import.rs)。
 
-一个区服由持有 PostgreSQL 区服租约的 Rust 进程负责。玩家入口在同一进程中终止 TLS，然后把游戏流交给公共协议处理器。Tokio 调度连接读写和业务任务。工作线程数量、游戏连接数和数据库连接数分别配置。配置入口见 [settings.rs](crates/game-server/src/settings.rs)。
+一个区服由持有 PostgreSQL 区服租约的 Rust 进程负责。生产入口由外部网关终止 TLS，独立部署也可启用主服内嵌 TLS。游戏流共用同一协议处理器。Tokio 调度连接读写和业务任务。工作线程数量、游戏连接数和数据库连接数分别配置。配置入口见 [settings.rs](crates/game-server/src/settings.rs)。
 
 | 执行范围 | 共享状态与等待范围 | 可观察行为 |
 |---|---|---|
@@ -14,6 +14,13 @@
 | 同一角色的请求 | 每个角色分别协调切服、登录接管、登出和经济会话。资产更新与成功收据共用一个数据库事务。 | 操作已经提交但回复丢失时，可按原逻辑会话和报文重发。跨角色交易由对应领域统一决定加锁顺序。[会话激活](crates/game-server/src/runtime/activation.rs) · [收据](crates/game-server/src/economy/payments.rs) |
 | 场景与移动 | 按场景和频道查找可见成员，快照和帧可以共享到多个写队列。位置检查点和背包、领奖等事务使用各自的持久化路径。 | 延迟取决于每次广播人数、移动频率和提交密度。压测器独立发送并核对每个应收到的位置。[场景](crates/game-server/src/scene.rs) · [负载驱动](crates/game-server/examples/native_load.rs) |
 | 运营与扩展 | 管理端口与玩家端口分开，管理读写有自己的数据库预算。自定义报文可以路由到本机 Mod 服务。 | 管理端可以按域排查请求，扩展处理器独立限制并发与响应等待。[管理](crates/game-server/src/management.rs) · [Mod](crates/game-server/src/mods.rs) |
+
+## 房间的生命周期
+
+- **进房**　[房间索引](crates/game-server/src/scene/rooms.rs)按地图和频道分片。用角色编号和本次连接序号登记成员，最后一个会话离开就回收房间。旧连接断开不会清掉同号新连接。
+- **广播**　[收件人选择](crates/game-server/src/scene/fanout.rs)按房间和队伍限定范围。相同角色视图只编码一次。每条连接保留自己的发送队列和限额。移动仍需遍历房间成员，压测时同时记录同房人数和更新频率。
+- **进局与退局**　[公共名单](crates/game-server/src/scene/public_roster.rs)共享有序会话列表，每人单独记录可见成员。退局先移除过期连接，再补发新成员。座位、乘客和棋局按局隔离。
+- **排查延迟**　先看 `realm.telemetry.scene_fanout` 的投递量和重复次数，再看 `pong_queue` 的排队、处理和写出耗时。[移动](crates/game-server/src/scene/movement.rs)只合并相邻、非零序号且正文相同的短帧。双人动作停止、语音表情和乐曲起播另有防重逻辑。
 
 ## 从玩家反馈定位 Rust 实现
 
