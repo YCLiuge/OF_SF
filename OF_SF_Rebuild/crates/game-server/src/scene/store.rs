@@ -374,22 +374,7 @@ impl ChatStore {
             .rev()
             .map(|(_, m)| m)
             .collect();
-        let mut channel = group.lock().unwrap();
-        if channel.history != stored {
-            channel.history = stored;
-            // Peers can concurrently join the same initially cold channel while
-            // this query runs. Every subscribed viewer must get its restored transcript.
-            let body = wire(pb::ChatMsgRecordInitNotice {
-                status: 1,
-                r#type: kind,
-                msg: channel.history.iter().cloned().collect(),
-            });
-            for viewer in channel.members.values() {
-                offer(viewer, 1938, &body)
-            }
-        }
-        channel.restored = true;
-        drop(channel);
+        group.lock().unwrap().restore_history(kind, stored)?;
         drop(permit);
         Ok(())
     }

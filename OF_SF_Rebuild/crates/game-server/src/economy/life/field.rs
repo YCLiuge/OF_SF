@@ -181,14 +181,11 @@ pub(super) fn load(dir: &Path) -> Result<(), sqlx::Error> {
         .map_err(|_| invalid("duplicate collection index"))
 }
 #[derive(Default, Debug)]
-pub(crate) struct Field {
+pub(crate) struct Collections {
     collected: Map<(u32, u32), pb::PbCollectionRewardData>,
     origins: Map<u32, u32>,
-    gather: gather::Saved,
-    gather_day: i64,
-    drops: ground::Drops,
 }
-impl Field {
+impl Collections {
     fn remember(&mut self, c: &Collect, origin: u32, v: pb::PbCollectionRewardData) {
         if c.maps.is_empty() {
             let map = *self.origins.entry(v.item_id).or_insert(origin);
@@ -200,12 +197,16 @@ impl Field {
         }
     }
 }
-pub(crate) async fn prepare(pool: &PgPool, p: &Peer) -> Result<()> {
-    let mut state = Field::default();
-    state.gather = gather::read(pool, i64::from(p.player.uid)).await?;
-    state.gather_day = gather::day();
-    state.drops = ground::read(pool, i64::from(p.player.uid)).await?;
-    let entries:Vec<(i64,i32,Vec<u8>,Option<i64>)>=sqlx::query_as("SELECT c.item,c.kind,c.payload,f.scene FROM of_native_world_collections c LEFT JOIN of_native_collection_origin f USING(uid,item) WHERE c.uid=$1").bind(i64::from(p.player.uid)).fetch_all(pool).await?;
+#[derive(Default, Debug)]
+pub(crate) struct Field {
+    pub(crate) collections: Collections,
+    gather: gather::Saved,
+    gather_day: i64,
+    drops: ground::Drops,
+}
+pub(crate) async fn read_collections(db: &mut sqlx::PgConnection, uid: i64) -> Result<Collections> {
+    let mut state = Collections::default();
+    let entries:Vec<(i64,i32,Vec<u8>,Option<i64>)>=sqlx::query_as("SELECT c.item,c.kind,c.payload,f.scene FROM of_native_world_collections c LEFT JOIN of_native_collection_origin f USING(uid,item) WHERE c.uid=$1").bind(uid).fetch_all(db).await?;
     for (id, kind, b, origin) in entries {
         let id = id as u32;
         let v = pb::PbCollectionRewardData::decode(b.as_slice())?;
@@ -217,6 +218,20 @@ pub(crate) async fn prepare(pool: &PgPool, p: &Peer) -> Result<()> {
             state.remember(c, origin.map_or_else(|| region(id), |i| i as u32), v);
         }
     }
+    Ok(state)
+}
+pub(crate) async fn prepare(pool: &PgPool, p: &Peer) -> Result<()> {
+    let uid = i64::from(p.player.uid);
+    let gather = gather::read(pool, uid).await?;
+    let gather_day = gather::day();
+    let drops = ground::read(pool, uid).await?;
+    let collections = read_collections(&mut *pool.acquire().await?, uid).await?;
+    let state = Field {
+        collections,
+        gather,
+        gather_day,
+        drops,
+    };
     *p.field_data.lock().unwrap() = state;
     Ok(())
 }
@@ -253,8 +268,12 @@ pub(crate) fn snapshot(p: &Peer, key: (u32, u32), instance: Option<u32>, base: &
                 .map(|(_, d)| d.clone()),
         );
     }
-    if base.collections.is_empty() {
-        base.collections = (0..12)
+    overlay_collections(a, &state.collections, map, &mut base.collections);
+}
+
+fn overlay_collections(a: &Atlas, state: &Collections, map: u32, groups: &mut Vec<pb::CollectionData>) {
+    if groups.is_empty() {
+        *groups = (0..12)
             .map(|kind| pb::CollectionData {
                 r#type: kind,
                 level: 1,
@@ -266,13 +285,38 @@ pub(crate) fn snapshot(p: &Peer, key: (u32, u32), instance: Option<u32>, base: &
         return;
     }
     for (&(_, id), &data) in state.collected.range((map, 0)..=(map, u32::MAX)) {
-        if let Some(g) = base.collections.get_mut(a.items[&id].kind as usize) {
+        let kind = a.items[&id].kind;
+        if let Some(g) = groups.iter_mut().find(|g| g.r#type == kind) {
             g.item_map.insert(id, data);
+        } else {
+            groups.push(pb::CollectionData {
+                r#type: kind,
+                item_map: std::collections::HashMap::from([(id, data)]),
+                ..Default::default()
+            });
         }
     }
-    for g in &mut base.collections {
+    for g in groups {
         fill_level(a, map, g, g.item_map.len() as u32);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn field_collections_keep_their_group_when_the_scene_has_sparse_groups() {
+    let mut atlas = Atlas::default();
+    let mut state = Collections::default();
+    for (id, kind) in [(10101001, 1), (10701001, 7)] {
+        let rule = Collect { kind, ..Default::default() };
+        state.remember(&rule, 1, pb::PbCollectionRewardData { item_id: id, status: 1 });
+        atlas.items.insert(id, rule);
+    }
+    let mut groups = vec![pb::CollectionData { r#type: 7, ..Default::default() }];
+    overlay_collections(&atlas, &state, 1, &mut groups);
+    assert_eq!(groups[0].r#type, 7);
+    assert_eq!(groups[0].item_map[&10701001].status, 1);
+    assert_eq!(groups[1].r#type, 1);
+    assert_eq!(groups[1].item_map[&10101001].status, 1);
 }
 async fn goal_counts(
     tx: &mut Tx<'_>,
@@ -473,7 +517,7 @@ pub(crate) async fn collect(pool: &PgPool, scene: &Scene, p: &Peer, q: &Packet) 
     }
     tx.commit().await?;
     if let Some(d) = update {
-        p.field_data.lock().unwrap().remember(&a.items[&id], map, d);
+        p.field_data.lock().unwrap().collections.remember(&a.items[&id], map, d);
     }
     out.push((q.msg_id + 1, q.packet_id, raw));
     Ok(out)

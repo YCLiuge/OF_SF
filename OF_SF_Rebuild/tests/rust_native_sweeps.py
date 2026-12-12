@@ -130,3 +130,59 @@ def verify(a,uid,ask,sql,legacy):
     print(f"PASS real weapon rewards (360 each): neutral rifle {neutral[16]/3.6:.1f}%, "
           f"solo {solo_percent}%, same aptitude twice {duplicate_percent}%, "
           f"mixed weapon chest {chest_percent}%, higher authored share {narrow_share:.1%}")
+
+    high_temperature = 220106
+    previous = pb.DungeonData(dungeon_id=220105, finish_times=1).SerializeToString().hex()
+    sql(f"INSERT INTO of_native_dungeons VALUES({uid},220105,decode('{previous}','hex')) ON CONFLICT(uid,did) DO UPDATE SET data=excluded.data")
+    previous_world = sql(f"SELECT coalesce(world_selected::text,'NULL') FROM of_native_players WHERE uid={uid}")[0]
+    sql(f"UPDATE of_native_players SET world_selected=5 WHERE uid={uid}")
+    stock(10, 10000)
+    magnifiers = {1202410, 1202510}
+
+    def multiplier(rate):
+        ask(a,"GenericGameB",generic_msg_id=2,
+            params=[{"int_value":high_temperature},{"int_value":rate}])
+
+    def weapons(items, count):
+        result = [d.main_item.weapon for d in items if d.main_item.HasField("weapon")]
+        assert len(result) == count and all(90 <= w.level <= 100 for w in result)
+        return result
+
+    multiplier(1)
+    available = amt(10)
+    weapons(ask(a,"DungeonSweep",dungeon_id=high_temperature).rewards, 6)
+    assert amt(10) == available - 30
+
+    multiplier(3)
+    seen = set()
+    for _ in range(48):
+        available = amt(10)
+        swept = ask(a,"DungeonSweep",dungeon_id=high_temperature)
+        assert amt(10) == available - 90
+        seen.update(w.weapon_id for w in weapons(swept.rewards,18))
+        if magnifiers <= seen:
+            break
+    assert magnifiers <= seen, ("3× sweep", seen)
+
+    ask(a,"DungeonEnter",dungeon_id=high_temperature,char1=scout)
+    seen.clear()
+    for visit in range(48):
+        if visit:
+            ask(a,"DungeonRepeatEnter",char1=scout)
+        ask(a,"DungeonFinish")
+        available = amt(10)
+        preview = open_box()
+        assert amt(10) == available
+        gear = weapons(preview.items,18)
+        seen.update(w.weapon_id for w in gear)
+        if magnifiers <= seen:
+            break
+    assert magnifiers <= seen, ("3× chest", seen)
+    assert open_box() == preview
+    claimed = ask(a,"TreasureBoxPickup",box_index=0,loc_type=1,pick_index=-1)
+    assert {w.instance_id for w in weapons(claimed.items,18)} == {w.instance_id for w in gear}
+    assert amt(10) == available - 90
+    ask(a,"DungeonExit")
+    ask(a,"TempPackItemStore")
+    sql(f"UPDATE of_native_players SET world_selected={previous_world} WHERE uid={uid}")
+    print("PASS high-temperature VI: purple and gold magnifiers in 3× sweep and hand-cleared chest, fixed gear count and vitality cost")

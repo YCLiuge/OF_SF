@@ -2,66 +2,8 @@ use super::*;
 use crate::economy::{catalog as items, prayer, shop};
 use rand::{rngs::OsRng, Rng};
 
-async fn book(tx: &mut Tx<'_>, uid: i64, kind: i32) -> Result<Map<u32, u64>, sqlx::Error> {
-    Ok(sqlx::query_as::<_,(i64,i64)>("SELECT item,count FROM of_native_life_book WHERE uid=$1 AND kind=$2 AND count>0 ORDER BY item").bind(uid).bind(kind).fetch_all(&mut **tx).await?.into_iter().map(|(id,n)|(id as u32,n as u64)).collect())
-}
-async fn counts(tx: &mut Tx<'_>, uid: i64, ids: &Set<u32>) -> Result<Map<u32, u32>, sqlx::Error> {
-    Ok(sqlx::query_as::<_,(i64,i64)>("SELECT achievement,count FROM of_native_econ_achievements WHERE uid=$1 AND achievement=ANY($2)").bind(uid).bind(ids.iter().copied().map(i64::from).collect::<Vec<_>>()).fetch_all(&mut **tx).await?.into_iter().map(|(id,n)|(id as u32,n as u32)).collect())
-}
-fn proof(goals: &Map<u32, Value>, aid: u32, book: &Map<u32, u64>) -> u32 {
-    let Some(rule) = goals.get(&aid) else {
-        return 0;
-    };
-    let [item] = list(rule, "param") else {
-        return 0;
-    };
-    if num(rule, "new_achieve_condition", 0) != 20 {
-        return 0;
-    }
-    book.get(&(item.as_u64().unwrap_or_default() as u32))
-        .copied()
-        .unwrap_or_default()
-        .min(u32::MAX.into()) as u32
-}
-async fn achievements(
-    tx: &mut Tx<'_>,
-    uid: i64,
-    kind: i32,
-    c: &Career,
-) -> Result<pb::LifeAchieve, sqlx::Error> {
-    let mut totals = counts(tx, uid, &c.goals).await?;
-    if kind == 1 {
-        let cooked = book(tx, uid, 1).await?;
-        for aid in c.prizes.keys() {
-            let n = proof(&get()?.goals, *aid, &cooked);
-            if n > 0 {
-                let count = totals.entry(*aid).or_default();
-                *count = (*count).max(n);
-            }
-        }
-    }
-    let claimed: Vec<i64> =
-        sqlx::query_scalar("SELECT goal FROM of_native_life_claims WHERE uid=$1 ORDER BY goal")
-            .bind(uid)
-            .fetch_all(&mut **tx)
-            .await?;
-    Ok(pb::LifeAchieve {
-        life_type: kind,
-        life_achieve: totals
-            .into_iter()
-            .filter(|p| p.1 > 0)
-            .map(|(achieve_id, count)| pb::Achieve {
-                achieve_id,
-                count: count.into(),
-            })
-            .collect(),
-        rewarded_life_achieve_id_lst: claimed
-            .into_iter()
-            .map(|i| i as u32)
-            .filter(|id| c.goals.contains(id))
-            .collect(),
-    })
-}
+use super::pictorial::{achievements, add_book, book_item, claim, counts, pictorial_counts};
+
 pub(super) async fn panel(
     tx: &mut Tx<'_>,
     uid: i64,
@@ -76,10 +18,10 @@ pub(super) async fn panel(
     Ok(match q.msg_id {
         1365 => {
             let mut r = pb::GetOneTypeLifePictorialBookCountRsp::default();
-            if career.is_none() {
+            let Some(career) = career else {
                 return Ok(rsp!(r, 3));
-            }
-            r.life_achieve_count_lst = book(tx, uid, kind)
+            };
+            r.life_achieve_count_lst = pictorial_counts(tx, uid, kind, career)
                 .await?
                 .into_iter()
                 .map(|(id, count)| pb::LifeAchieveCount { id, count })
@@ -151,85 +93,6 @@ pub(super) async fn panel(
         _ => return Err(invalid("unknown profession panel")),
     })
 }
-fn delta(mut detail: pb::ItemDetail, quantity: i64) -> pb::ItemDetail {
-    if let Some(pb::item_info::Item::BaseItem(b)) =
-        detail.main_item.as_mut().and_then(|m| m.item.as_mut())
-    {
-        b.num = quantity;
-    }
-    detail
-}
-async fn claim(
-    tx: &mut Tx<'_>,
-    uid: i64,
-    q: pb::GetLifeAchievementRewardReq,
-    out: &mut Frames,
-) -> Result<Reply, sqlx::Error> {
-    let mut r = pb::GetLifeAchievementRewardRsp::default();
-    let aid = q.achieve_id;
-    let cfg = get()?;
-    let Some(pool) = cfg
-        .careers
-        .get(&q.life_type)
-        .and_then(|c| c.prizes.get(&aid))
-    else {
-        return Ok(rsp!(r, 12));
-    };
-    let proven = if q.life_type == 1 {
-        proof(&cfg.goals, aid, &book(tx, uid, 1).await?)
-    } else {
-        0
-    };
-    let totals = counts(tx, uid, &Set::from([aid])).await?;
-    if proven.max(*totals.get(&aid).unwrap_or(&0)) < num(&cfg.goals[&aid], "count_param", 1) {
-        return Ok(rsp!(r, 2));
-    }
-    if sqlx::query_scalar::<_, bool>(
-        "SELECT EXISTS(SELECT FROM of_native_life_claims WHERE uid=$1 AND goal=$2)",
-    )
-    .bind(uid)
-    .bind(i64::from(aid))
-    .fetch_one(&mut **tx)
-    .await?
-    {
-        return Ok(rsp!(r, 207));
-    }
-    let Some(amounts) = shop::life_rewards(tx, uid, *pool).await? else {
-        return Ok(rsp!(r, 12));
-    };
-    let mut trade = Trade::load(
-        tx,
-        uid,
-        &amounts.iter().map(|a| i64::from(a.0)).collect::<Vec<_>>(),
-    )
-    .await?;
-    for &(id, qty) in &amounts {
-        if trade.change(id, qty).is_err() {
-            return Ok(rsp!(r, 12));
-        }
-        r.items.push(delta(trade.current(id).unwrap().clone(), qty));
-    }
-    sqlx::query("INSERT INTO of_native_life_claims VALUES($1,$2)")
-        .bind(uid)
-        .bind(i64::from(aid))
-        .execute(&mut **tx)
-        .await?;
-    r.rewarded_achieve_ids.push(aid);
-    let mut pack = trade.save(tx, uid).await?;
-    order(&mut pack, &amounts);
-    out.push((1400, 0, pack.encode_to_vec()));
-    Ok(rsp!(r, OK))
-}
-pub(super) async fn add_book(
-    tx: &mut Tx<'_>,
-    uid: i64,
-    kind: i32,
-    item: u32,
-    qty: u32,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("INSERT INTO of_native_life_book VALUES($1,$2,$3,$4) ON CONFLICT(uid,kind,item) DO UPDATE SET count=least(4294967295,of_native_life_book.count+excluded.count)").bind(uid).bind(kind).bind(i64::from(item)).bind(i64::from(qty)).execute(&mut **tx).await?;
-    Ok(())
-}
 pub(super) async fn proficiency(
     tx: &mut Tx<'_>,
     uid: i64,
@@ -292,14 +155,11 @@ async fn note(
         .chain(atlas.iter().copied())
         .collect::<Set<_>>();
     let previous = counts(tx, uid, &ids).await?;
-    let proof_book = if cook && success {
-        book(tx, uid, 1).await?
+    let previous_book = if success {
+        add_book(tx, uid, kind, item, 1).await?.saturating_sub(1)
     } else {
-        Map::new()
+        0
     };
-    if success {
-        add_book(tx, uid, kind, item, 1).await?;
-    }
     let mut changed = vec![];
     let mut gain = 0u32;
     let day = shop::calendar::format(stamp + (if cook { 3 } else { 4 }) * 3600);
@@ -336,8 +196,8 @@ async fn note(
             }
         };
         let stored = *previous.get(&aid).unwrap_or(&0);
-        let old = if cook && atlas.contains(&aid) {
-            stored.max(proof(goals, aid, &proof_book))
+        let old = if atlas.contains(&aid) && book_item(kind, rule) == Some(item) {
+            stored.max(previous_book)
         } else {
             stored
         };

@@ -46,12 +46,27 @@ pub(super) async fn capacity(tx: &mut Tx<'_>, uid: i64) -> Result<u32> {
                     -value * (20000 - loss)
                 }
             })
-        } else if let Some(&n) = cfg.abilities.get(&i64::from(m.item_id)) {
-            amount = amount.saturating_add(n.saturating_mul(quantity(&d).unwrap_or(0).max(0)))
+        } else if quantity(&d).is_some_and(|copies| copies > 0) {
+            // Each permanent tier contributes once, even in saves with duplicate stacks.
+            if let Some(&slots) = cfg.abilities.get(&i64::from(m.item_id)) {
+                amount = amount.saturating_add(slots);
+            }
         }
     }
     let change = i128::from(amount) * i128::from(effect.unwrap_or(0)) / 100000000;
     Ok((i128::from(amount) + change).clamp(0, i128::from(i32::MAX)) as u32)
+}
+pub(crate) async fn ability_capacity(tx: &mut Tx<'_>, uid: i64, pack: &mut PackNotice) -> Result<()> {
+    let abilities = &loot::get()?.abilities;
+    if pack
+        .items
+        .iter()
+        .filter_map(|d| d.main_item.as_ref())
+        .any(|item| abilities.contains_key(&i64::from(item.item_id)))
+    {
+        pack.temp_pack_max_size = capacity(tx, uid).await?;
+    }
+    Ok(())
 }
 async fn slots(tx: &mut Tx<'_>, uid: i64) -> Result<Slots> {
     let rows: Vec<(i64, Vec<u8>)> =

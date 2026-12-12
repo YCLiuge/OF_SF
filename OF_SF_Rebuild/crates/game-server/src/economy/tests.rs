@@ -1087,6 +1087,9 @@ async fn postgres_native_rewards() -> Result<(), Box<dyn std::error::Error>> {
     migrated_first_character(&pool).await?;
     inventory_boxes(&pool).await?;
     native_wheels(&pool, user).await?;
+    gear::gallery_claims_regression(&pool).await?;
+    life::pictorial_regression(&pool).await?;
+    treasure::illustration_regression(&pool).await?;
     drop(runtime);
     pool.close().await;
     sqlx::query(&format!("DROP SCHEMA {schema} CASCADE"))

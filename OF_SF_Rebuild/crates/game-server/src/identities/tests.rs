@@ -36,19 +36,6 @@ fn split_namespaces_preserve_unrelated_mod_bytes() {
         ),
         (KEY, KEY, LABEL, LABEL)
     );
-    for (from, to) in [(LABEL, KEY), (KEY, u32::MAX)] {
-        let raw = pb::FriendSearchReq {
-            search_args: from.to_string(),
-        }
-        .encode_to_vec();
-        let result = convert(1727, &raw, &ids, Direction::Input).unwrap();
-        assert_eq!(
-            pb::FriendSearchReq::decode(result.as_slice())
-                .unwrap()
-                .search_args,
-            to.to_string()
-        );
-    }
     let wire = pb::OtherPlayerInfoReq { player_id: KEY }.encode_to_vec();
     assert!(convert(1965, &wire, &ids, Direction::Input).is_none());
     let wrong = pb::OtherPlayerInfoReq { player_id: LABEL }.encode_to_vec();
@@ -59,6 +46,29 @@ fn split_namespaces_preserve_unrelated_mod_bytes() {
             .player_id,
         u32::MAX
     );
+}
+
+#[test]
+fn friend_search_preserves_input_and_translates_the_result() {
+    assert!(fields::packet(1727).is_none());
+    let mut ids = Labels::default();
+    let wire = 3_800_000_012;
+    ids.insert(KEY, wire, LABEL);
+    let result = pb::FriendSearchRsp {
+        data: Some(pb::PlayerBriefInfo {
+            player_id: KEY,
+            player_label: KEY,
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+    .encode_to_vec();
+    let bytes = convert(1728, &result, &ids, Direction::Output).unwrap();
+    let target = pb::FriendSearchRsp::decode(bytes.as_slice())
+        .unwrap()
+        .data
+        .unwrap();
+    assert_eq!((target.player_id, target.player_label), (wire, LABEL));
 }
 
 #[test]

@@ -13,7 +13,6 @@ use std::{collections::HashMap, io};
 enum Field {
     Wire,
     Label,
-    Search,
     WireText,
     Nested(usize),
 }
@@ -71,6 +70,13 @@ impl Labels {
 }
 pub(crate) fn public(key: u32) -> u32 {
     publication::with_index(|idx| idx.map_or(key, |ids| ids.number(key, true, Direction::Output)))
+}
+/// Text search must resolve a label against the same published index as profile replies.
+pub(crate) fn key_for_public(label: u32) -> Option<u32> {
+    let key = publication::with_index(|idx| {
+        idx.map_or(label, |ids| ids.number(label, true, Direction::Input))
+    });
+    (key != u32::MAX && key != 0).then_some(key)
 }
 pub(crate) fn wire_id(key: u32) -> u32 {
     publication::with_index(|idx| idx.map_or(key, |ids| ids.number(key, false, Direction::Output)))

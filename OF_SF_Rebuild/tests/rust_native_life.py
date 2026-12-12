@@ -315,7 +315,18 @@ def gathering(pb,stream,uid,call,query,resources):
     net=lead.character_appearance.insect_net_instance_id
     assert net and call(stream,"CharacterGatherWeaponUpdate",63502,character_id=lead.character_id,weapon_id=net)[0].status==pb.StatusCode_OK
     assert gather(100003,63503).status==pb.StatusCode_GATHER_WEAPON_TYPE_DIFFER
-    got=gather(400001,63504,True)
+    # A migrated character can exist only in the profile snapshot, with no delta.
+    snapshot=query(f"SELECT coalesce(encode(main_snapshot,'hex'),'NULL') FROM of_native_players WHERE uid={uid}")[0]
+    selector=f"uid={uid} AND character_id={lead.character_id}"
+    delta=query(f"DELETE FROM of_native_econ_characters WHERE {selector} RETURNING encode(payload,'hex')")[0]
+    try:
+        lead.gather_weapon=net
+        query(f"UPDATE of_native_players SET main_snapshot=decode('{main.SerializeToString().hex()}','hex') WHERE uid={uid}")
+        got=gather(400001,63504,True)
+    finally:
+        saved="NULL" if snapshot=="NULL" else f"decode('{snapshot}','hex')"
+        query(f"UPDATE of_native_players SET main_snapshot={saved} WHERE uid={uid}")
+        query(f"INSERT INTO of_native_econ_characters(uid,character_id,payload) VALUES({uid},{lead.character_id},decode('{delta}','hex'))")
     assert got.status==pb.StatusCode_OK and got.items[0].main_item.base_item.num==3,got
     assert gather(400001,63504,True)==got
     assert got.group_gather_limit.gather_limit==got.scene_gather_limit.gather_limits[0]
@@ -328,7 +339,19 @@ def gathering(pb,stream,uid,call,query,resources):
     query(f"UPDATE of_native_gather_counts SET day=0 WHERE uid={uid}")
     next_day=gather(400001,63508)
     assert next_day.status==pb.StatusCode_OK and next_day.scene_gather_limit.gather_limits[0].gather_num==2 and next_day.scene_gather_limit.gather_limits[0].gather_limit_num==1
-    print("PASS authored gather spawn, equipped tool, lucky items, atlas, once-only replay, daily caps and rollover")
+    assert next_day.group_gather_limit.gather_limit.lucky_gather_limit_num==0
+    # A stale client may still show the bonus after one of the two quotas ran out.
+    for scope in (0,1):
+        query(f"UPDATE of_native_gather_counts SET lucky=CASE WHEN scope={scope} THEN 10000 ELSE 0 END WHERE uid={uid} AND kind=3")
+        normal=gather(400001,63509+scope,True)
+        assert normal.status==pb.StatusCode_OK and normal.items[0].main_item.base_item.num==1,normal
+        limits=(normal.scene_gather_limit.gather_limits[0],normal.group_gather_limit.gather_limit)
+        assert limits[scope].lucky_gather_limit_num==10000 and limits[1-scope].lucky_gather_limit_num==0
+        assert all(v.gather_limit_num==2+scope for v in limits)
+        assert gather(400001,63509+scope,True)==normal
+    book=call(stream,"GetOneTypeLifePictorialBookCount",63511,life_type=6)[0]
+    assert any(g.id==item and g.count==6 for g in book.life_achieve_count_lst),book
+    print("PASS authored gather spawn, equipped tool, lucky items, atlas, once-only replay, independent bonus caps and rollover")
 
 
 def ground(pb,stream,other,uid,call,query):

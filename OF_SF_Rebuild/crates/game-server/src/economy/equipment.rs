@@ -21,6 +21,7 @@ pub(super) struct Catalog {
     posters:std::collections::BTreeSet<u32>,
     pub poster_stars:BTreeMap<u32,std::collections::BTreeSet<u32>>,
     pub illustrations:BTreeMap<u32,Vec<u32>>,
+    pub illustration_order: Vec<u32>,
     inscription_costs: BTreeMap<u32,BTreeMap<u32,i64>>,
     weapon: Equipment,
     armor: Equipment,
@@ -94,8 +95,15 @@ pub(super) fn load(resources: &Path) -> Result<(), sqlx::Error> {
     let poster=data("Poster")?;
     let tiers:BTreeMap<_,std::collections::BTreeSet<_>>=list(&poster["poster_property"]["datas"]).iter()
         .map(|r|(n(&r["i_d"]),list(&r["poster_property_group_info"]).iter().map(|t|n(&t["star"])).collect())).collect();
-    let mut illustrations:BTreeMap<u32,Vec<u32>>=list(&poster["poster_illustration"]["datas"]).iter()
-        .filter(|r|r["is_show"].as_bool()==Some(true)).map(|r|(n(&r["i_d"]),Vec::new())).collect();
+    let illustration_order: Vec<_> = list(&poster["poster_illustration"]["datas"])
+        .iter()
+        .filter(|r| r["is_show"].as_bool() == Some(true))
+        .map(|r| n(&r["i_d"]))
+        .collect();
+    let mut illustrations: BTreeMap<u32, Vec<u32>> = illustration_order
+        .iter()
+        .map(|&id| (id, Vec::new()))
+        .collect();
     let mut poster_stars=BTreeMap::new();
     for row in list(&poster["poster"]["datas"]){
         let id=n(&row["item_i_d"]);
@@ -109,7 +117,7 @@ pub(super) fn load(resources: &Path) -> Result<(), sqlx::Error> {
                 .map(|r| (n(&r["i_d"]), (n(&r["new_weapon_system_type"]), n(&r["new_weapon_type"]))))
                 .collect(),
             posters:list(&poster["poster"]["datas"]).iter().map(|r|n(&r["i_d"])).collect(),
-            poster_stars,illustrations,
+            poster_stars,illustrations,illustration_order,
             inscription_costs:list(&data("Inscription")?["inscription"]["datas"]).iter().filter_map(|r|{
                 let first=list(&r["inscription_group_info"]).iter().find(|g|n(&g["level"])==1)?;
                 let mut costs=BTreeMap::new();

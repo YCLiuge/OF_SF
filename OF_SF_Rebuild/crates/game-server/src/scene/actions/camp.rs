@@ -93,8 +93,7 @@ async fn expire(db: &PgPool, s: &Scene) -> Result<()> {
     }
     for (key, mut ids) in groups {
         ids.sort_unstable();
-        let room = s.rooms[shard(key)].lock().unwrap().get(&key).cloned();
-        if let Some(r) = room {
+        if let Some(r) = s.existing_room(key) {
             emit(
                 &r.lock().unwrap(),
                 0,

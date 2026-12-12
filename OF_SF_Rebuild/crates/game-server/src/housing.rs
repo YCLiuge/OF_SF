@@ -432,7 +432,16 @@ impl Housing {
     }
     pub async fn handle(&self, db: &PgPool, s: &Scene, p: &Peer, packet: &Packet) -> Result<bool> {
         let key = s.location(p).context("scene not entered")?;
-        if s.dungeon(p).is_some(){send(p,packet.msg_id+1,packet.packet_id,pb::GomokuOnlinePlayerReadyRsp{status:3})?;return Ok(true)}
+        let board = matches!(packet.msg_id, 4602 | 4604 | 4609 | 4611 | 4614 | 4617);
+        if s.dungeon(p).is_some() || (board && p.room_team() != 0) {
+            send(
+                p,
+                packet.msg_id + 1,
+                packet.packet_id,
+                pb::GomokuOnlinePlayerReadyRsp { status: 3 },
+            )?;
+            return Ok(true);
+        }
         if matches!(packet.msg_id, 4600 | 2515) {
             self.arcade(db, p, key, packet).await?;
             return Ok(true);
@@ -452,7 +461,7 @@ impl Housing {
         };
         let _gate = self.gate(room).await;
         match packet.msg_id {
-            4602 | 4604 | 4609 | 4611 | 4614 | 4617 => {
+            _ if board => {
                 let query = crate::scene::gomoku::Query::read(packet)?;
                 let exists=furniture_scene(key.0) && query.id>0 && sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT FROM of_native_home_furniture WHERE room=$1 AND fid=$2 AND item=5044010)").bind(furniture_room(key)).bind(query.id).fetch_one(db).await?;
                 match s.board(key, p, query, self.turn_ms, exists) {
@@ -478,7 +487,7 @@ impl Housing {
             1801 => self.sit(db, s, p, key, packet).await?,
             2625 => self.resident(db, s, p, key, packet).await?,
             2611 | 2615 | 2617 | 2619 | 2621 | 2623 => self.schemes(db, s, p, key, packet).await?,
-            1685 | 1687 | 1693 | 2205 => self.social(db, p, key, packet).await?,
+            1685 | 1687 | 1693 | 2205 => self.social(db, s, p, key, packet).await?,
             2747 => self.decor(db, s, p, key, packet).await?,
             1681 | 1683 | 2507 | 2509 => self.furniture_action(db, s, p, key, packet).await?,
             _ => return Ok(false),

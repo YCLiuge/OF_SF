@@ -43,6 +43,7 @@ impl Housing {
     pub(super) async fn social(
         &self,
         db: &PgPool,
+        scene: &Scene,
         p: &Peer,
         key: Key,
         packet: &Packet,
@@ -158,6 +159,10 @@ impl Housing {
                     }
                 }
                 tx.commit().await?;
+                // Cached receipts returned above must not roll back newer counts.
+                if matches!(r.status, 1 | 903) {
+                    scene.update_garden_likes(key, p, r.left_like_nums, Some(r.like_nums));
+                }
                 send(p, 1694, packet.packet_id, r)
             }
         }

@@ -36,8 +36,8 @@ def main():
             if nested:
                 continue
             if (name,field)==("FriendSearchReq","search_args"):
-                rule="Search"
-            elif field in ("player_label","channel_label","target_player_label"):
+                continue  # Resolve public labels and nicknames together in the social query.
+            if field in ("player_label","channel_label","target_player_label"):
                 rule="Label"
             elif _public_field(name,field) or (name,field)==("VerifyLoginTokenRsp","user_id"):
                 rule="WireText" if f.type==F.TYPE_STRING else "Wire"

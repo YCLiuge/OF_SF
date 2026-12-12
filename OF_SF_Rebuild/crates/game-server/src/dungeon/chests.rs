@@ -66,14 +66,15 @@ pub(super) async fn handle(
         )));
     }
     let now = stamp();
-    let duration = loot::get()?.refresh.get(&template).copied().unwrap_or(0);
+    let policy = loot::get()?;
+    let duration = policy.refresh.get(&template).copied().unwrap_or(0);
     let mut entry = saved.filter(|b| {
         (b.next_refresh_time == 0 || b.next_refresh_time > now)
             && !(duration > 0 && b.next_refresh_time == 0 && b.rewards.is_empty())
     });
     if let Some(b) = entry.as_mut() {
         if duration > 0 && b.next_refresh_time == 0 {
-            b.next_refresh_time = now + duration;
+            b.next_refresh_time = now + policy.refresh_duration(tx, uid, stage.scene, duration).await?;
             save_box(tx, uid, did, b).await?;
         }
     } else {
@@ -82,10 +83,12 @@ pub(super) async fn handle(
             box_id: template,
             r#type: box_kind,
             state: 1,
-            next_refresh_time: if duration > 0 { now + duration } else { 0 },
-            rewards: loot::get()?
-                .roll(tx, uid, template, level, selected)
-                .await?,
+            next_refresh_time: if duration > 0 {
+                now + policy.refresh_duration(tx, uid, stage.scene, duration).await?
+            } else {
+                0
+            },
+            rewards: policy.roll(tx, uid, template, level, selected).await?,
             ..Default::default()
         };
         if fact(tx, uid, did, "box", index, 0).await? {

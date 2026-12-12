@@ -272,8 +272,9 @@ impl Catalog {
         let mut frames = vec![];
         let now = stamp();
         let mut dirty = false;
+        let policy = loot::get()?;
         let duration = if kind == 0 {
-            loot::get()?.refresh.get(&template).copied().unwrap_or(0)
+            policy.refresh.get(&template).copied().unwrap_or(0)
         } else {
             0
         };
@@ -344,7 +345,7 @@ impl Catalog {
             };
             if duration > 0 && b.next_refresh_time == 0 {
                 dirty = true;
-                b.next_refresh_time = now + duration;
+                b.next_refresh_time = now + policy.refresh_duration(&mut tx, uid, scene, duration).await?;
             }
             (
                 pb::TreasureBoxOpenRsp {

@@ -49,7 +49,9 @@ pub(crate) async fn try_full(db: &PgPool, p: &Peer, packet: &Packet) -> Result<O
         if !quests.is_empty(){frames.push((1718,0,pb::QuestNotice{status:1,quests,..Default::default()}.encode_to_vec()));}
         profile(&mut tx,uid,enrolled,&mut frames).await?;
         world::save(&mut tx,uid,&mut frames).await?;
-        cache=Some(world::scene_cache(&mut tx,uid).await?);
+        let (areas, challenges) = world::scene_cache(&mut tx, uid).await?;
+        let collections = crate::economy::life::field::read_collections(&mut tx, uid).await?;
+        cache = Some((areas, challenges, collections));
         mail(&mut tx,uid,&mut frames,"永久进度已解锁","永久任务、地图探索和成就已补全，对应奖励已标为已领取。全解需同步大量存档数据，游戏可能短暂卡顿，请等待加载完成。重新登录可刷新剧情章节和其余页面。",vec![]).await?;
         1
     })}.await;
@@ -91,7 +93,8 @@ pub(crate) async fn try_full(db: &PgPool, p: &Peer, packet: &Packet) -> Result<O
         "permanent completion response exceeds native frame"
     );
     tx.commit().await?;
-    if let Some((areas, challenges)) = cache {
+    if let Some((areas, challenges, collections)) = cache {
+        p.field_data.lock().unwrap().collections = collections;
         *p.region_devices.lock().unwrap() = areas;
         *p.field_bests.lock().unwrap() = challenges;
     }

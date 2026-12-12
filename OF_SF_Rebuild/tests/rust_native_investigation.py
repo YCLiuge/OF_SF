@@ -39,9 +39,9 @@ def pin(peer,dsn,pb,connect):
 
 
 def world(legacy,peer,dsn,pb,connect):
+    from local_game_wire import encode, receive
     from test_native_gacha import call
     from test_game_realm import next_msg,MsgId
-    import json
     helper,_=connect(True,"rift-friend");other,_=connect(True,"rift-other")
     a,b,c=peer.stream,helper.stream,other.stream
     uid,friend=peer.player_id,helper.player_id
@@ -90,13 +90,52 @@ def world(legacy,peer,dsn,pb,connect):
         query(f"UPDATE of_native_players SET supply_next=1 WHERE uid={uid}");before=balance(uid,101)
         assert rpc(a,"SupplyBoxReward").status==1 and rpc(a,"SupplyBoxReward").status==2 and balance(uid,101)==before+1000
         assert rpc(a,"CollectMoon",moon_id=11001001).status==904
-        assert rpc(a,"ChangeSceneChannel",scene_id=1).status==1
-        first=rpc(a,"CollectMoon",moon_id=11001001);assert first.status==1 and first.rewards[0].main_item.base_item.num==5
-        assert call(a,"CollectMoon",9910,moon_id=11001001).status==1 and not call(a,"CollectMoon",9911,moon_id=11001001).rewards
-        assert 11001001 in rpc(a,"GetCollectMoonInfo",scene_id=1).collected_moon_ids
-        catalog=json.loads((legacy.parents[1]/"OF_SF_Rebuild/crates/game-server/content/permanent-progress.json").read_bytes());emotion=next(i for i,k,*_ in catalog["collections"] if k==11 and i//1000%100==1)
-        assert rpc(a,"EmotionMoonInteract",emotion_moon_id=emotion).info.interacted
-        assert rpc(a,"GetCollectMoonInfo",scene_id=1).emotion_moons[0].moon_id==emotion
+        def moon_info(sock,scene_id):
+            request=pb.GetCollectMoonInfoReq(scene_id=scene_id)
+            sock.sendall(encode(MsgId.GetCollectMoonInfoReq,request.SerializeToString(),9909))
+            notices=[]
+            for _ in range(160):
+                header,raw=receive(sock)
+                if header.msg_id==MsgId.CollectMoonInfoUpdateNotice:
+                    notices.append(pb.CollectMoonInfoUpdateNotice.FromString(raw).status)
+                if header.msg_id==MsgId.GetCollectMoonInfoRsp and header.packet_id==9909:
+                    info=pb.GetCollectMoonInfoRsp.FromString(raw)
+                    break
+            else:
+                raise AssertionError("moon state response missing")
+            assert not notices
+            assert info.status==1 and info.scene_id==scene_id
+            return list(info.collected_moon_ids)
+        def moon_scene(scene_id, refresh=True):
+            assert rpc(a,"ChangeSceneChannel",scene_id=scene_id).status==1
+            view=next_msg(a,MsgId.SceneDataNotice,pb.SceneDataNotice)
+            assert view.data.scene_id==scene_id
+            if refresh:
+                assert next_msg(a,MsgId.CollectMoonInfoUpdateNotice,pb.CollectMoonInfoUpdateNotice).status==1
+            assert moon_info(a,5 if scene_id!=5 else 4)==[]
+            return moon_info(a,scene_id)
+        assert moon_scene(1)==[]
+        assert moon_info(a,1)==[]
+        assert moon_scene(1,refresh=False)==[]
+        start=balance(uid,124)
+        first=call(a,"CollectMoon",9910,moon_id=11001001)
+        assert first.status==1 and [(i.main_item.item_id,i.main_item.base_item.num) for i in first.rewards]==[(124,5)]
+        assert call(a,"CollectMoon",9910,moon_id=11001001)==first
+        assert not call(a,"CollectMoon",9911,moon_id=11001001).rewards
+        assert balance(uid,124)==start+5
+        stock(124,2**32-1)
+        assert call(a,"CollectMoon",9912,moon_id=11001002).status!=1
+        assert list(rpc(a,"GetCollectMoonInfo",scene_id=1).collected_moon_ids)==[11001001]
+        stock(124,start+5)
+        assert call(a,"CollectMoon",9912,moon_id=11001002).rewards[0].main_item.base_item.num==5
+        assert balance(uid,124)==start+10
+        assert moon_scene(2)==[]
+        assert call(a,"CollectMoon",9910,moon_id=11001001).status==904
+        assert moon_scene(1)==[11001001,11001002]
+        assert not rpc(b,"GetCollectMoonInfo",scene_id=1).collected_moon_ids
+        emotion_scene, emotion = emotion_moons(a,b,uid,pb,query,rpc,moon_scene)
+        if emotion_scene != 1:
+            assert moon_scene(1)==[11001001,11001002]
         data=pb.MoonSpotData(id=1);data.pos.x=100;data.rot.y=1
         assert rpc(b,"PlaceMoonSpot",operate=1,data=data).status==2
         query(f"INSERT INTO of_native_gm(uid) VALUES({uid}),({friend})")
@@ -107,7 +146,84 @@ def world(legacy,peer,dsn,pb,connect):
         spot.pos.x=55;spot.rot.y=1;assert rpc(a,"PlaceMoonSpot",operate=3,data=spot).status==1
         assert rpc(a,"PlaceMoonSpot",operate=2,data=spot).status==1 and query("SELECT count(*) FROM of_native_moon_spots")==["0"]
         disassemble(a,b,uid,pb,query,rpc)
-    print("PASS three national TLS clients: investigations, cross-role rift joins and notices, exact rewards, supply, field moons, GM beacon ownership, atomic gear disassembly and replay")
+        a.close()
+        again,main=connect(False)
+        assert main.scene_id==1
+        assert next_msg(again.stream,MsgId.CollectMoonInfoUpdateNotice,pb.CollectMoonInfoUpdateNotice).status==1
+        assert moon_info(again.stream,5)==[]
+        assert moon_info(again.stream,1)==[11001001,11001002]
+        assert emotion_state(again.stream,rpc,emotion_scene)[emotion]
+        assert emotion_state(again.stream,rpc,1003)[11153001]
+        assert not call(again.stream,"CollectMoon",9920,moon_id=11001001).rewards
+        assert balance(uid,124)==start+10
+    print("PASS three national TLS clients: investigations, cross-role rift joins and notices, exact rewards, supply, daily emotion moons, field fragments, GM beacon ownership, atomic gear disassembly and replay")
+
+
+def emotion_state(sock,rpc,scene):
+    return {info.moon_id:info.interacted for info in rpc(sock,"GetCollectMoonInfo",scene_id=scene).emotion_moons}
+
+
+def emotion_moons(a,b,uid,pb,query,rpc,enter):
+    from hashlib import sha256
+    from test_native_gacha import call
+
+    maps=(1,2,3,4,5,1000,1001,1002)
+    ordinary={scene:emotion_state(a,rpc,scene) for scene in maps}
+    rotating=[scene for scene in maps if ordinary[scene]]
+    assert len(rotating)==1 and len(ordinary[rotating[0]])==6,ordinary
+    scene=rotating[0]
+    points=ordinary[scene]
+    assert not any(points.values()) and points==emotion_state(b,rpc,scene)
+    assert all(moon//1000%100==(scene-950 if scene>=1000 else scene) for moon in points)
+    fixed={11153001:False,11153002:False,11153003:False}
+    assert emotion_state(a,rpc,1003)==emotion_state(b,rpc,1003)==fixed
+    assert emotion_state(a,rpc,100)=={}
+    generic=rpc(a,"GenericGameB",generic_msg_id=6)
+    assert generic.status==1 and generic.generic_msg_id==0 and [p.int_value for p in generic.params]==[1003]
+
+    day=int(query("SELECT floor((extract(epoch from clock_timestamp())+10800)/86400)::bigint")[0])
+    fixed_id=11153001
+    legacy_packet=9951
+    def old_receipt(moon_id,packet):
+        request=pb.EmotionMoonInteractReq(emotion_moon_id=moon_id)
+        response=pb.EmotionMoonInteractRsp(status=1,info=pb.EmotionMoonInfo(moon_id=moon_id,interacted=True))
+        query(f"""INSERT INTO of_native_mutation_receipts(uid,session,msg,packet,digest,result)
+          SELECT uid,coalesce(economic_session,epoch),2581,{packet},
+            decode('{sha256(request.SerializeToString()).hexdigest()}','hex'),
+            decode('{response.SerializeToString().hex()}','hex')
+          FROM of_native_players WHERE uid={uid}""")
+
+    def last_day(moon_id):
+        return query(f"SELECT value FROM of_native_recovery WHERE uid={uid} AND kind='emotion_moon_daily' AND key='{moon_id}'")
+
+    # Existing permanent marks and yesterday's latest-day row do not turn today's point off.
+    query(f"INSERT INTO of_native_goal_claims VALUES({uid},'emotion_moons',{fixed_id})")
+    query(f"INSERT INTO of_native_recovery VALUES({uid},'emotion_moon_daily','{fixed_id}','{day-1}')")
+    old_receipt(fixed_id,legacy_packet)
+    enter(1003)
+    assert emotion_state(a,rpc,1003)==fixed
+    fixed_reply=call(a,"EmotionMoonInteract",legacy_packet,emotion_moon_id=fixed_id)
+    assert fixed_reply.status==1 and fixed_reply.info.interacted and last_day(fixed_id)==[str(day)]
+    assert call(a,"EmotionMoonInteract",legacy_packet,emotion_moon_id=fixed_id)==fixed_reply
+    assert emotion_state(a,rpc,1003)=={**fixed,fixed_id:True}
+    assert emotion_state(b,rpc,1003)==fixed
+    assert query(f"SELECT count(*) FROM of_native_goal_claims WHERE uid={uid} AND system='emotion_moons' AND key={fixed_id}")==["1"]
+
+    inactive=2 if scene==1 else 1
+    inactive_id=11100001+1000*inactive
+    enter(inactive)
+    old_receipt(inactive_id,9952)
+    assert call(a,"EmotionMoonInteract",9952,emotion_moon_id=inactive_id).status==3
+    assert last_day(inactive_id)==[]
+    enter(scene)
+    point=next(iter(points))
+    assert call(a,"EmotionMoonInteract",legacy_packet,emotion_moon_id=fixed_id).status==3
+    assert call(a,"EmotionMoonInteract",9953,emotion_moon_id=11001001).status==3
+    reply=call(a,"EmotionMoonInteract",9954,emotion_moon_id=point)
+    assert reply.status==1 and reply.info.interacted and last_day(point)==[str(day)]
+    assert call(a,"EmotionMoonInteract",9954,emotion_moon_id=point)==reply
+    assert emotion_state(a,rpc,scene)=={**points,point:True} and emotion_state(b,rpc,scene)==points
+    return scene,point
 
 
 def disassemble(a,b,uid,pb,query,rpc):

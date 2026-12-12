@@ -104,6 +104,17 @@ async fn original_client(rt: Arc<crate::runtime::Runtime>, legacy: PathBuf) -> a
 #[ignore = "uses a disposable PostgreSQL database and the original client's wire fixtures"]
 async fn retail_wire_and_bound_only_mode() -> anyhow::Result<()> {
     use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+    // SDK mode is process-wide. It must not route unrelated native login tests
+    // through the SDK launcher when the integration suite runs in one process.
+    if std::env::var_os("OFSF_TEST_SDK_CHILD").is_none() {
+        let status = Command::new(std::env::current_exe()?)
+            .args(["--exact", "accounts::sdk::tests::retail_wire_and_bound_only_mode",
+                   "--ignored", "--nocapture"])
+            .env("OFSF_TEST_SDK_CHILD", "1")
+            .status()?;
+        anyhow::ensure!(status.success(), "isolated SDK acceptance failed");
+        return Ok(());
+    }
     let base = std::env::var("OFSF_DATABASE_URL")?.parse::<PgConnectOptions>()?;
     let legacy = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../../OverField-Server")

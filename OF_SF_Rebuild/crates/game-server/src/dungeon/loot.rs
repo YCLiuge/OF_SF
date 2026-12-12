@@ -17,6 +17,10 @@ struct Gear {
     quality: u32,
     levels: Vec<u32>,
 }
+struct ChestRefreshEffect {
+    reduction: f64,
+    scenes: Vec<u32>,
+}
 #[derive(Clone, Copy)]
 struct Candidate<'a> {
     gear: &'a Gear,
@@ -41,10 +45,22 @@ pub(crate) struct Rules {
     pub natures: HashMap<u32, (bool, i64)>,
     pub integrity: HashMap<u32, (i64, i64)>,
     pub refresh: HashMap<u32, i64>,
+    refresh_effects: BTreeMap<i64, ChestRefreshEffect>,
 }
 static RULES: OnceLock<Rules> = OnceLock::new();
 pub(crate) fn get() -> Result<&'static Rules> {
     RULES.get().context("exploration resources unavailable")
+}
+fn capacity_bonus(row: &serde_json::Value) -> Option<(i64, i64)> {
+    let id = num(row, "i_d");
+    let slots = match (id, num(row, "new_unlock_ability_type")) {
+        (_, 103) => row["para"].as_f64()? as i64,
+        // Ability 1040 tiers 2 and 3 each promise one slot (texts 1042/1043).
+        // Only these legacy rows have unrelated types and parameters 300/100.
+        (110_001_042, 202) | (110_001_043, 203) => 1,
+        _ => return None,
+    };
+    Some((i64::from(id), slots))
 }
 pub(super) fn init(root: &Path) -> Result<()> {
     if RULES.get().is_some() {
@@ -115,14 +131,27 @@ pub(super) fn init(root: &Path) -> Result<()> {
         .find(|v| v["key"] == "Player_BattleBag_Max_Count")
         .and_then(|v| v["values"][0].as_str()?.parse().ok())
         .context("missing exploration capacity")?;
-    let abilities = rows(root, "PlayerAbility", "player_ability")?
-        .into_iter()
-        .filter(|v| num(v, "new_unlock_ability_type") == 103)
-        .map(|v| {
-            (
-                i64::from(num(&v, "i_d")),
-                v["para"].as_f64().unwrap_or_default() as i64,
-            )
+    let player_abilities = rows(root, "PlayerAbility", "player_ability")?;
+    let abilities = player_abilities.iter().filter_map(capacity_bonus).collect();
+    let refresh_effects = player_abilities
+        .iter()
+        .filter_map(|v| {
+            // PlayerAbility type 101 is the authored chest refresh reduction.
+            if num(v, "new_unlock_ability_type") != 101 {
+                return None;
+            }
+            Some((
+                i64::from(num(v, "i_d")),
+                ChestRefreshEffect {
+                    reduction: v["para"].as_f64()?,
+                    scenes: v["scene_i_ds"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|id| u32::try_from(id.as_u64()?).ok())
+                        .collect(),
+                },
+            ))
         })
         .collect();
     let bag = rows(root, "Item", "item_tag")?
@@ -192,10 +221,46 @@ pub(super) fn init(root: &Path) -> Result<()> {
         natures,
         integrity,
         refresh,
+        refresh_effects,
     });
     Ok(())
 }
 impl Rules {
+    pub(super) async fn refresh_duration(
+        &self,
+        tx: &mut Tx<'_>,
+        uid: i64,
+        scene: u32,
+        duration: i64,
+    ) -> Result<i64> {
+        if duration <= 0 {
+            return Ok(duration);
+        }
+        let keys: Vec<_> = self.refresh_effects.iter()
+            .filter(|(_, effect)| effect.scenes.is_empty() || effect.scenes.contains(&scene))
+            .map(|(&id, _)| id)
+            .collect();
+        if keys.is_empty() {
+            return Ok(duration);
+        }
+        let rows: Vec<(i64, Vec<u8>)> = sqlx::query_as(
+            "SELECT item_key,payload FROM of_native_econ_inventory
+             WHERE uid=$1 AND NOT instance AND item_key=ANY($2) ORDER BY item_key",
+        )
+        .bind(uid)
+        .bind(keys)
+        .fetch_all(&mut **tx)
+        .await?;
+        let mut reduction = 0.0;
+        for (id, raw) in rows {
+            let detail = pb::ItemDetail::decode(raw.as_slice())?;
+            if matches!(detail.main_item.and_then(|item| item.item), Some(Item::BaseItem(base)) if base.num > 0) {
+                reduction += self.refresh_effects[&id].reduction;
+            }
+        }
+        Ok((duration as f64 * (1.0 - reduction.clamp(0.0, 1.0))).round().max(1.0) as i64)
+    }
+
     /// An equipment-only box guarantees its advertised category and quality.
     /// Use the same released templates, level bands and party preference as
     /// field gear, without rolling a different category or rarity first.
@@ -400,6 +465,22 @@ impl Rules {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backpack_tiers_keep_other_ability_types_out_of_capacity() {
+        let bonus = |id: u32, kind: u32, para: u32| {
+            capacity_bonus(&serde_json::json!({
+                "i_d": id, "new_unlock_ability_type": kind, "para": para
+            }))
+        };
+        assert_eq!(bonus(110_010_702, 103, 2), Some((110_010_702, 2)));
+        assert_eq!(bonus(110_001_041, 103, 1), Some((110_001_041, 1)));
+        assert_eq!(bonus(110_001_042, 202, 300), Some((110_001_042, 1)));
+        assert_eq!(bonus(110_001_043, 203, 100), Some((110_001_043, 1)));
+        assert_eq!(bonus(110_001_042, 103, 2), Some((110_001_042, 2)));
+        assert_eq!(bonus(110_010_301, 202, 4), None);
+        assert_eq!(bonus(110_010_401, 203, 4), None);
+    }
 
     #[test]
     #[ignore = "uses the original world and equipment resource tables"]

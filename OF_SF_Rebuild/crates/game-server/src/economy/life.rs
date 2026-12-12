@@ -14,6 +14,9 @@ use std::{
 };
 mod catalog;
 mod crafts;
+mod pictorial;
+#[cfg(test)]
+pub(super) use pictorial::pictorial_regression;
 pub(crate) mod fishing;
 mod skills;
 mod restaurant;
@@ -166,6 +169,14 @@ fn add(list: &mut Vec<(u32, i64)>, id: u32, n: i64) {
     } else {
         list.push((id, n));
     }
+}
+fn delta(mut detail: pb::ItemDetail, quantity: i64) -> pb::ItemDetail {
+    if let Some(pb::item_info::Item::BaseItem(b)) =
+        detail.main_item.as_mut().and_then(|m| m.item.as_mut())
+    {
+        b.num = quantity;
+    }
+    detail
 }
 fn order(pack: &mut pb::PackNotice, keys: &[(u32, i64)]) {
     pack.items.sort_by_key(|d| {

@@ -9,20 +9,38 @@ fn remember(history: &mut VecDeque<pb::ChatMsgData>, msg: pb::ChatMsgData) {
     }
     history.push_back(msg);
 }
-pub(super) fn emit_history(
+fn history_body(kind: i32, history: &VecDeque<pb::ChatMsgData>) -> Bytes {
+    wire(pb::ChatMsgRecordInitNotice {
+        status: 1,
+        r#type: kind,
+        msg: history.iter().cloned().collect(),
+    })
+}
+fn emit_history(
     peer: &Peer,
     kind: i32,
     history: &VecDeque<pb::ChatMsgData>,
 ) -> io::Result<()> {
-    peer.send(
-        1938,
-        0,
-        wire(pb::ChatMsgRecordInitNotice {
-            status: 1,
-            r#type: kind,
-            msg: history.iter().cloned().collect(),
-        }),
-    )
+    peer.send(1938, 0, history_body(kind, history))
+}
+impl ChatChannel {
+    pub(super) fn restore_history(
+        &mut self,
+        kind: i32,
+        stored: VecDeque<pb::ChatMsgData>,
+    ) -> io::Result<()> {
+        if self.history != stored {
+            // Everyone who subscribed while the query was running needs the
+            // same replacement transcript before the next live publication.
+            let notice = crate::network::Broadcast::new(1938, history_body(kind, &stored))?;
+            self.history = stored;
+            for viewer in self.members.values() {
+                notice.offer(viewer);
+            }
+        }
+        self.restored = true;
+        Ok(())
+    }
 }
 impl Scene {
     pub(super) fn chat_channel(&self, channel: u32, world: bool) -> Arc<Mutex<ChatChannel>> {
@@ -50,8 +68,12 @@ impl Scene {
         drop(members);
         if empty {
             let mut index = index.lock().unwrap();
+            // A subscriber may have joined and dropped its temporary handle
+            // since we observed the empty channel. With only our handle and
+            // the index left, no other lookup can race the final check.
             if Arc::strong_count(&wc) == 2
                 && index.get(&channel).is_some_and(|c| Arc::ptr_eq(c, &wc))
+                && wc.lock().unwrap().members.is_empty()
             {
                 index.remove(&channel);
             }

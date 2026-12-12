@@ -35,6 +35,7 @@ pub(super) struct Goal {
 }
 pub(super) struct Stage {
     pub mission: u32,
+    pub scene: u32,
     pub revivals:u32,
     pub max_members:u32,
     pub fight_ms:i64,
@@ -148,6 +149,7 @@ impl Catalog {
                 id,
                 Stage {
                     mission: num(&cfg, "new_mission_type"),
+                    scene: num(&cfg, "scene_i_d"),
                     revivals:num(&cfg,"respawn_times"),
                     max_members:cfg["use_character_max_number"].as_u64().unwrap_or(3) as u32,
                     fight_ms:i64::from(num(&cfg,"fight_time"))*1000,

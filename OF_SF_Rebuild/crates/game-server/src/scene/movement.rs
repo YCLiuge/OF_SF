@@ -85,7 +85,7 @@ impl Scene {
         // delivered untouched to a room containing only restored clients.
         let legacy = match projected {
             Ok(notice) => notice,
-            Err(error) if room.members.values().any(|member| !member.restored && member.peer.room_team() == team) => {
+            Err(error) if room.audience(team, None).any(|member| !member.restored) => {
                 return Err(bad(error))
             }
             Err(_) => None,
@@ -98,16 +98,7 @@ impl Scene {
         // animation events, even when the current position is identical.
         member.last_record = (packet.packet_id != 0 && packet.body.len() <= 4096)
             .then(|| (packet.packet_id, packet.body.clone()));
-        let mut recipients = 0;
-        for other in room.members.values().filter(|member| member.peer.room_team() == team) {
-            let view = if other.restored {
-                &notice
-            } else {
-                legacy.as_ref().unwrap_or(&notice)
-            };
-            view.offer(&other.peer);
-            recipients += 1;
-        }
+        let recipients = room.offer_views(team, None, &notice, legacy.as_ref());
         crate::telemetry::room_fanout(uid, 1206, recipients);
         Ok(())
     }

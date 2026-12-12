@@ -36,6 +36,20 @@ pub(crate) fn publish(target: &Peer, code: u32) -> std::io::Result<()> {
 }
 pub(crate) async fn restore(db: &PgPool, p: &Peer) -> Result<()> {
     let uid = i64::from(p.player.uid);
+    // The peer is registered before this read. A later GM challenge is
+    // published directly to it. Only outstanding challenges need the player
+    // lock, and are read again under that lock before any renewal.
+    let pending: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM of_native_action_challenge WHERE uid=$1)
+         FROM of_native_players WHERE uid=$1 AND epoch=$2",
+    )
+    .bind(uid)
+    .bind(p.player.epoch)
+    .fetch_one(db)
+    .await?;
+    if !pending {
+        return Ok(());
+    }
     let mut tx = db.begin().await?;
     sqlx::query("SELECT FROM of_native_players WHERE uid=$1 AND epoch=$2 FOR NO KEY UPDATE")
         .bind(uid)

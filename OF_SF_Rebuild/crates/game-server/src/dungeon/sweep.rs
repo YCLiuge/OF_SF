@@ -82,6 +82,24 @@ impl Sweep {
                     };
                 }
             }
+            // The original high-temperature preview groups in of.zip include
+            // these released magnifier templates. The legacy resource copy
+            // omits them. Keep the exact qualities of each preview group.
+            let magnifiers: &[u32] = match preview.map(|row| num(row, "i_d")) {
+                Some(300101) => &[1202210, 1202310, 1202410],
+                Some(300102) => &[1202310, 1202410, 1202510],
+                _ => &[],
+            };
+            for &id in magnifiers {
+                if released.contains(&id)
+                    && tags
+                        .get(&id)
+                        .is_some_and(|row| num(row, "new_bag_item_tag") == 2)
+                    && !gear.contains(&id)
+                {
+                    gear.push(id);
+                }
+            }
             plans.insert(
                 did,
                 Plan {
@@ -123,6 +141,53 @@ impl Sweep {
             quick,
             levels,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "uses the original dungeon and equipment resource tables"]
+    fn high_temperature_keeps_authored_magnifier_qualities() -> Result<()> {
+        let resources = std::env::var("OFSF_RESOURCES")?;
+        let root = Path::new(&resources);
+        loot::init(root)?;
+        let sweep = Sweep::load(root)?;
+        let magnifiers = [1202110, 1202210, 1202310, 1202410, 1202510];
+        for (id, expected) in [
+            (220101, &magnifiers[1..4]),
+            (220102, &magnifiers[1..4]),
+            (220103, &magnifiers[2..5]),
+            (220106, &magnifiers[2..5]),
+            (220107, &magnifiers[..0]),
+            (220406, &magnifiers[..0]),
+            (220506, &magnifiers[..0]),
+            (330706, &magnifiers[..0]),
+        ] {
+            let plan = &sweep.plans[&id];
+            let mut present: Vec<_> = plan
+                .gear
+                .iter()
+                .copied()
+                .filter(|id| magnifiers.contains(id))
+                .collect();
+            present.sort_unstable();
+            assert_eq!(present.as_slice(), expected, "dungeon {id}");
+            for &item in expected {
+                for world in 0..=5 {
+                    let picks = loot::get()?
+                        .sweep_gear(&[item], plan.monster, world, 3, loot::WeaponAffinity::default())
+                        .unwrap_or_else(|| panic!("dungeon {id}, template {item}, world {world}"));
+                    assert_eq!(picks.len(), 3);
+                    assert!(picks.iter().all(|&(template, _)| template == item));
+                }
+            }
+        }
+        assert_eq!(sweep.plans[&220106].rolls, 6);
+        assert!(sweep.plans[&220107].stacks.contains_key(&1203));
+        Ok(())
     }
 }
 fn fail_body(code: i32) -> Vec<u8> {

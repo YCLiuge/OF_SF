@@ -480,6 +480,7 @@ pub(in crate::accounts::import) async fn apply(
     let mut kinds = vec![];
     let mut keys = vec![];
     let mut bytes = vec![];
+    crate::economy::record_import(tx, uid, dirty.iter().map(|k| &bag[k])).await?;
     for key in dirty {
         kinds.push(key.0);
         keys.push(i64::from(key.1));

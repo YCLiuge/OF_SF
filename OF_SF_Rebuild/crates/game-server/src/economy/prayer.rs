@@ -6,6 +6,9 @@ use serde_json::Value;
 use sqlx::PgPool;
 use std::{collections::BTreeMap,path::Path,sync::{atomic::Ordering,OnceLock}};
 
+// PlayerUnlock maps this ID to DailyTask (47), which also gates authored moons.
+const DAILY_TASK_FUNCTION: u32 = 100000046;
+
 struct Goal{condition:u32,event:u32,params:Vec<i64>,target:u32}
 struct Rules{goals:BTreeMap<u32,Goal>,costs:Vec<i64>}
 static RULES:OnceLock<Rules>=OnceLock::new();
@@ -42,7 +45,7 @@ pub(super) fn configure(root:&Path)->Result<(),sqlx::Error>{
     let _=RULES.set(Rules{costs:ordered.into_values().collect(),goals});
     Ok(())
 }
-fn next_day()->i64{let stamp=recovery::now();(stamp+3*3600).div_euclid(86400)*86400+86400-3*3600}
+use super::game_day::next_reset;
 async fn day(tx:&mut Tx<'_>)->Result<String,sqlx::Error>{
     sqlx::query_scalar("SELECT to_char(transaction_timestamp() AT TIME ZONE 'Asia/Shanghai' - interval '5 hours','YYYY-MM-DD')").fetch_one(&mut **tx).await
 }
@@ -146,7 +149,7 @@ fn update(hud:pb::PlayerDailyTask)->(u32,u32,Vec<u8>){
 pub(crate) async fn login(db:&PgPool,peer:&Peer,unchanged:bool,main:&mut pb::PlayerMainDataRsp)->anyhow::Result<Frames>{
     let unlocked=main.quest_detail.as_ref().is_some_and(|d|d.quests.iter().any(|q|q.quest_id==101011 && matches!(q.status,2|3)) ||
         d.chapters.iter().any(|c|c.chapter_id==10001 && c.rewarded_story_ids.contains(&1000101)));
-    peer.prayer_check_after.store(next_day(),Ordering::Relaxed);
+    peer.prayer_check_after.store(next_reset(),Ordering::Relaxed);
     if unchanged && !unlocked {return Ok(vec![])}
     let uid=i64::from(peer.player.uid);
     let mut tx=db.begin().await?;
@@ -154,6 +157,9 @@ pub(crate) async fn login(db:&PgPool,peer:&Peer,unchanged:bool,main:&mut pb::Pla
     if unlocked{sqlx::query("INSERT INTO of_native_prayer(uid) VALUES($1) ON CONFLICT DO NOTHING").bind(uid).execute(&mut *tx).await?;}
     let today=day(&mut tx).await?;
     let (ids,out)=rotate(&mut tx,uid,&today,true).await?;
+    if (unlocked || !ids.is_empty()) && !main.unlock_functions.contains(&DAILY_TASK_FUNCTION) {
+        main.unlock_functions.push(DAILY_TASK_FUNCTION);
+    }
     // Login replays the current quest and wallet snapshots. Consume old
     // notifications queued before the previous socket disconnected.
     sqlx::query("DELETE FROM of_native_prayer_notices WHERE uid=$1").bind(uid).execute(&mut *tx).await?;
@@ -169,8 +175,23 @@ pub(crate) async fn login(db:&PgPool,peer:&Peer,unchanged:bool,main:&mut pb::Pla
 }
 pub(crate) async fn unlock(tx:&mut Tx<'_>,p:&Peer)->Result<Frames,sqlx::Error>{
     let uid=i64::from(p.player.uid);
-    sqlx::query("INSERT INTO of_native_prayer(uid) VALUES($1) ON CONFLICT DO NOTHING").bind(uid).execute(&mut **tx).await?;
+    let first = sqlx::query("INSERT INTO of_native_prayer(uid) VALUES($1) ON CONFLICT DO NOTHING")
+        .bind(uid)
+        .execute(&mut **tx)
+        .await?
+        .rows_affected() != 0;
     let today=day(tx).await?;let (ids,mut frames)=rotate(tx,uid,&today,false).await?;
+    if first {
+        frames.push((
+            1600,
+            0,
+            pb::PlayerUnlockFunctionNotice {
+                status: 1,
+                unlock_functions: vec![DAILY_TASK_FUNCTION],
+            }.encode_to_vec(),
+        ));
+        frames.push(super::permanent::moon_refresh_notice());
+    }
     if !frames.is_empty(){frames.push(update(snapshot(tx,uid,&today,&ids).await?));}
     // Later effects in this same transaction must see the unlock. This
     // positive hint only enables a database lookup. The durable quest and
@@ -188,7 +209,7 @@ pub(crate) async fn tick(db:&PgPool,p:&Peer)->anyhow::Result<()> {
     if !out.is_empty(){out.push(update(snapshot(&mut tx,uid,&today,&ids).await?));}
     tx.commit().await?;
     p.prayer_active.store(!ids.is_empty(),Ordering::Relaxed);
-    p.prayer_check_after.store(next_day(),Ordering::Relaxed);
+    p.prayer_check_after.store(next_reset(),Ordering::Relaxed);
     for (id,n,bytes) in out{p.send(id,n,bytes.into())?;}Ok(())
 }
 pub(crate) async fn exchange(db:&PgPool,p:&Peer,req:&Packet)->anyhow::Result<bool>{

@@ -14,6 +14,9 @@ pub(crate) mod blessing;
 pub(crate) mod admin;
 pub(crate) use banners::prepare_recruit_policy;
 mod catalog;
+pub(crate) fn item_tag(id: u32) -> Result<Option<i32>, sqlx::Error> {
+    Ok(catalog::get()?.items.get(&id).map(|item| item.tag))
+}
 pub use banners::import_recruit_policy;
 pub use shop::event_policy_changed;
 pub(crate) use shop::roll_reward;
@@ -51,6 +54,9 @@ mod fashion;
 pub(crate) mod life;
 mod grants;
 mod settle;
+mod discoveries;
+pub(crate) mod game_day;
+pub(crate) use discoveries::{record_import, repair_discoveries};
 mod shop;
 pub(crate) use shop::calendar;
 mod shop_shuffle;

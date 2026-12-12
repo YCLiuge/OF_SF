@@ -52,51 +52,27 @@ impl Scene {
 
     fn capture(&self, scope: &Scope, local: &mut local::Roster) {
         local.start_scan();
-        'scan: for shard in &self.rooms {
-            let keys: Vec<_> = shard
-                .lock()
-                .unwrap()
-                .keys()
-                .filter(|k| scope.owns(**k))
-                .copied()
-                .collect();
-            for key in keys {
-                self.visit_room(key, |room| {
-                    for member in room.members.values() {
-                        if local.over_limit() {
-                            break;
-                        }
-                        if !member.peer.is_disconnected() && member.peer.room_team() == 0 {
-                            local.observe(key, &member.view);
-                        }
+        for key in self.rooms.keys_matching(|key| scope.owns(key)) {
+            self.visit_room(key, |room| {
+                for member in room.members.values() {
+                    if local.over_limit() {
+                        break;
                     }
-                });
-                if local.over_limit() {
-                    break 'scan;
+                    if !member.peer.is_disconnected() && member.peer.room_team() == 0 {
+                        local.observe(key, &member.view);
+                    }
                 }
+            });
+            if local.over_limit() {
+                break;
             }
         }
         local.finish_scan();
     }
 
     fn visit_room(&self, key: Key, visit: impl FnOnce(&mut Room)) {
-        let shard = &self.rooms[super::shard(key)];
-        let room = shard.lock().unwrap().get(&key).cloned();
-        let Some(room) = room else { return };
-        let mut members = room.lock().unwrap();
-        if !members.members.is_empty() {
-            visit(&mut members);
-        }
-        // If the last member detached during this temporary strong reference,
-        // reclaim the indexed room after releasing its membership lock.
-        drop(members);
-        if Arc::strong_count(&room) > 2 {
-            return;
-        }
-        let mut index = shard.lock().unwrap();
-        if Arc::strong_count(&room) == 2 && index.get(&key).is_some_and(|r| Arc::ptr_eq(r, &room)) {
-            index.remove(&key);
-        }
+        let Some(room) = self.existing_room(key) else { return };
+        visit(&mut room.lock().unwrap());
     }
 
     fn deliver(&self, previous: &projection::Rooms, next: &projection::Rooms) {
@@ -120,6 +96,12 @@ impl Scene {
                 if same(room.remote.as_ref(), after) {
                     return;
                 }
+                // Reservations survive a private visit. A remote departure must
+                // reach this room even when nobody can receive the delta now.
+                if room.members.is_empty() {
+                    room.remote = after.cloned();
+                    return;
+                }
                 let fallback;
                 let frames = if same(room.remote.as_ref(), before) {
                     prepared.as_ref()
@@ -136,6 +118,35 @@ impl Scene {
             });
         }
     }
+}
+
+#[test]
+fn remote_departure_during_a_private_visit_is_not_replayed_on_return() {
+    use super::tests::{drain, peer};
+    use projection::{Group, Groups, Rooms};
+
+    let scene = Scene::new();
+    let key = (9999, 1);
+    let (player, mut out) = peer(1000001, 1, key.1);
+    scene.join(&player).unwrap();
+    drain(&mut out);
+    let team = scene.actor_snapshot(&player).unwrap().team.unwrap();
+    let actor = actor::Actor::capture(35000001, key, "remote", team.char1.as_ref().unwrap());
+    let sources = Groups::from([("other".to_owned(), Group::new(1, vec![actor], None))]);
+    let empty = Rooms::default();
+    let present = projection::update(&Groups::new(), &sources, &empty);
+    scene.deliver(&empty, &present);
+    assert!(drain(&mut out).iter().any(|p| p.msg_id == 1208));
+
+    scene.start_instance(&player, 33, team).unwrap();
+    scene.deliver(&present, &empty);
+    assert!(drain(&mut out).is_empty());
+    scene.end_instance(&player).unwrap();
+    let returned = drain(&mut out);
+    assert!(returned.iter().any(|p| p.msg_id == 1016));
+    assert!(returned.iter().all(|p| p.msg_id != 1208));
+    scene.leave(&player);
+    assert!(scene.existing_room(key).is_none());
 }
 
 pub(crate) async fn start(

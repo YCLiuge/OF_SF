@@ -53,12 +53,12 @@ fn rewrite_packed(
     }
     Ok(result)
 }
-fn text(src: &[u8], labels: &Labels, is_label: bool, dir: Direction) -> Option<Vec<u8>> {
+fn wire_text(src: &[u8], labels: &Labels, dir: Direction) -> Option<Vec<u8>> {
     if src.is_empty() || src.len() > 10 || !src.iter().all(u8::is_ascii_digit) {
         return None;
     }
     let value = std::str::from_utf8(src).ok()?.parse::<u32>().ok()?;
-    let translated = labels.number(value, is_label, dir);
+    let translated = labels.number(value, false, dir);
     (value != translated).then(|| translated.to_string().into_bytes())
 }
 pub(super) fn message(
@@ -100,9 +100,7 @@ pub(super) fn message(
                     Field::Wire | Field::Label => {
                         rewrite_packed(part, labels, matches!(action, Field::Label), dir)?
                     }
-                    Field::WireText => text(part, labels, false, dir),
-                    Field::Search if dir == Direction::Input => text(part, labels, true, dir),
-                    Field::Search => None,
+                    Field::WireText => wire_text(part, labels, dir),
                 }
                 .map(delimited)
             }

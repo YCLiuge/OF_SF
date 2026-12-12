@@ -1,0 +1,332 @@
+use super::*;
+
+const KEY: Key = (9999, 1);
+const ENTER: i32 = pb::SceneActionType::Enter as i32;
+const LEAVE: i32 = pb::SceneActionType::Leave as i32;
+
+fn roster(out: &mut TestOutbox) -> Vec<pb::ServerSceneSyncData> {
+    let frames = drain(out);
+    assert_eq!(frames.len(), 1, "expected a single roster delta");
+    let p = frames.into_iter().next().unwrap();
+    assert_eq!((p.msg_id, p.packet_id), (1208, 0));
+    pb::ServerSceneSyncDataNotice::decode(p.body).unwrap().data
+}
+
+fn actions(data: &[pb::ServerSceneSyncData]) -> Vec<(u32, i32)> {
+    data.iter()
+        .map(|row| {
+            assert_eq!(row.server_data.len(), 1);
+            (row.player_id, row.server_data[0].action_type)
+        })
+        .collect()
+}
+
+fn snapshot_from(out: &mut TestOutbox) -> pb::SceneData {
+    let mut frames = drain(out).into_iter().filter(|p| p.msg_id == 1016);
+    let frame = frames.next().unwrap();
+    assert!(frames.next().is_none());
+    pb::SceneDataNotice::decode(frame.body)
+        .unwrap()
+        .data
+        .unwrap()
+}
+
+#[test]
+fn public_seats_are_absent_from_round_snapshots() {
+    let scene = Scene::new();
+    let (owner, _owner_out) = peer(1000001, 1, 1);
+    let (sitter, _sitter_out) = peer(1000002, 2, 1);
+    let (rider, _rider_out) = peer(1000003, 3, 1);
+    let (guest, _guest_out) = peer(1000004, 4, 1);
+    let (viewer, mut out) = peer(1000005, 5, 1);
+    for p in [&owner, &sitter, &rider, &guest] {
+        scene.join(p).unwrap();
+    }
+    scene
+        .update_actor(&owner, 4, |v| {
+            let lead = v.team.as_mut().unwrap().char1.as_mut().unwrap();
+            lead.character_appearance
+                .get_or_insert_with(Default::default)
+                .vehicle_instance_id = 77;
+            lead.outfit_preset
+                .get_or_insert_with(Default::default)
+                .pend_pelvis = 88;
+        })
+        .unwrap();
+    let mut chair = pb::SceneSitChairRsp {
+        status: 1,
+        player_id: sitter.player.uid,
+        chair_id: 81,
+        seat_id: 0,
+        is_sit: true,
+    };
+    scene.sit(KEY, &sitter, &mut chair);
+    assert_eq!(chair.status, 1);
+    assert_eq!(
+        scene.passenger(
+            KEY,
+            &rider,
+            owner.player.uid,
+            0,
+            true,
+            true,
+            Some((77, 700))
+        ),
+        (1, 0)
+    );
+    assert_eq!(
+        scene.passenger(
+            KEY,
+            &guest,
+            owner.player.uid,
+            0,
+            true,
+            false,
+            Some((88, 800))
+        ),
+        (1, 0)
+    );
+
+    scene.join(&viewer).unwrap();
+    let public = snapshot_from(&mut out);
+    assert_eq!(public.chair_info_list.len(), 2);
+    assert_eq!(public.vehicle_info_list[0].seat_info[&0], rider.player.uid);
+    assert_eq!(
+        public
+            .players
+            .iter()
+            .find(|p| p.player_id == owner.player.uid)
+            .unwrap()
+            .vehicle_item_id,
+        700
+    );
+    scene.set_round_room(&viewer, 37);
+    scene.join(&viewer).unwrap();
+    let round = snapshot_from(&mut out);
+    assert_eq!(round.players.len(), 1);
+    assert_eq!(round.players[0].player_id, viewer.player.uid);
+    assert!(round.chair_info_list.is_empty() && round.vehicle_info_list.is_empty());
+
+    scene.set_round_room(&owner, 37);
+    assert!(scene.support_slot(KEY, owner.player.uid, true).is_none());
+    assert!(!scene.on_support(KEY, rider.player.uid));
+    assert!(!scene.on_support(KEY, guest.player.uid));
+    assert!(drain(&mut out).is_empty());
+}
+
+#[test]
+fn round_exit_only_reconciles_changed_public_sessions() {
+    let scene = Scene::new();
+    let (viewer, mut out) = peer(1000001, 1, 1);
+    let (stable, mut public_out) = peer(1000002, 2, 1);
+    let (left, _left_out) = peer(1000003, 3, 1);
+    let (old, _old_out) = peer(1000004, 4, 1);
+    let (hidden, _hidden_out) = peer(1000005, 5, 1);
+    for p in [&viewer, &stable, &left, &old, &hidden] {
+        scene.join(p).unwrap();
+    }
+    drain(&mut out);
+    scene.set_round_room(&viewer, 37);
+    scene.set_round_room(&hidden, 38);
+    let room = scene.existing_room(KEY).unwrap();
+    assert_eq!(room.lock().unwrap().round_sessions.strong_count(), 2);
+    scene.leave(&left);
+    scene.leave(&old);
+    let (new, _new_out) = peer(old.player.uid, 6, 1);
+    let (mut joined, _joined_out) = peer(1000006, 7, 1);
+    joined.resource_version = Arc::from("5000-01-01-00-00-00");
+    scene.join(&new).unwrap();
+    scene.join(&joined).unwrap();
+    scene
+        .update_actor(&joined, 5, |actor| {
+            actor.team.as_mut().unwrap().char1.as_mut().unwrap().char_id = 202003;
+        })
+        .unwrap();
+    assert!(drain(&mut out).is_empty());
+    drain(&mut public_out);
+
+    scene.set_round_room(&viewer, 0);
+    let changes = roster(&mut out);
+    assert_eq!(
+        actions(&changes),
+        [
+            (left.player.uid, LEAVE),
+            (old.player.uid, LEAVE),
+            (hidden.player.uid, LEAVE),
+            (new.player.uid, ENTER),
+            (joined.player.uid, ENTER),
+        ]
+    );
+    let projected = changes.last().unwrap().server_data[0]
+        .player
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        projected
+            .team
+            .as_ref()
+            .unwrap()
+            .char1
+            .as_ref()
+            .unwrap()
+            .char_id,
+        202001
+    );
+    assert_eq!(
+        actions(&roster(&mut public_out)),
+        [(viewer.player.uid, ENTER)]
+    );
+    scene.set_round_room(&viewer, 0);
+    assert!(drain(&mut out).is_empty() && drain(&mut public_out).is_empty());
+    scene.set_round_room(&hidden, 0);
+    assert_eq!(room.lock().unwrap().round_sessions.strong_count(), 0);
+}
+
+#[test]
+fn round_visibility_spans_multiple_words_and_native_notice_batches() {
+    let mut room = Room::default();
+    let (viewer, mut out) = peer(1000001, 1, 1);
+    for uid in 1000002..=1000131 {
+        let (member, _out) = peer(uid, u64::from(uid), 1);
+        room.members.insert(
+            uid,
+            Member {
+                peer: member,
+                view: pb::ScenePlayer {
+                    player_id: uid,
+                    ..Default::default()
+                },
+                mod_generation: 0,
+                restored: false,
+                seat: None,
+                mount: None,
+                last_record: None,
+            },
+        );
+    }
+    let before = PublicRoster::capture(&mut room, viewer.player.uid);
+    room.members.retain(|uid, _| *uid == 1000066);
+    before.resume(&room, &viewer).unwrap();
+    let batches: Vec<_> = drain(&mut out)
+        .into_iter()
+        .map(|packet| {
+            assert_eq!((packet.msg_id, packet.packet_id), (1208, 0));
+            let notice = pb::ServerSceneSyncDataNotice::decode(packet.body).unwrap();
+            actions(&notice.data)
+        })
+        .collect();
+    assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), [128, 1]);
+    let expected: Vec<_> = (1000002..=1000131)
+        .filter(|uid| *uid != 1000066)
+        .map(|uid| (uid, LEAVE))
+        .collect();
+    assert_eq!(batches.concat(), expected);
+}
+
+#[test]
+fn disconnect_during_round_close_never_republishes_a_departing_player() {
+    let scene = Scene::new();
+    let (viewer, _out) = peer(1000001, 1, 1);
+    let (public, mut out) = peer(1000002, 2, 1);
+    scene.join(&viewer).unwrap();
+    scene.join(&public).unwrap();
+    drain(&mut out);
+    scene.set_round_room(&viewer, 37);
+    assert_eq!(actions(&roster(&mut out)), [(viewer.player.uid, LEAVE)]);
+    viewer.disconnect();
+    scene.set_round_room(&viewer, 0);
+    scene.leave(&viewer);
+    assert!(drain(&mut out).is_empty());
+}
+
+#[test]
+fn changing_channel_in_a_round_discards_the_old_public_roster() {
+    let scene = Scene::new();
+    let (viewer, mut out) = peer(1000001, 1, 1);
+    let (old, _old_out) = peer(1000002, 2, 1);
+    let (new, mut new_out) = peer(1000003, 3, 2);
+    for p in [&viewer, &old, &new] {
+        scene.join(p).unwrap();
+    }
+    drain(&mut out);
+    drain(&mut new_out);
+    scene.set_round_room(&viewer, 37);
+    scene
+        .transfer_selected(&viewer, 17, (9999, 2), 1, 0)
+        .unwrap();
+    let snapshot = snapshot_from(&mut out);
+    assert_eq!(snapshot.players.len(), 1);
+    assert!(drain(&mut new_out).is_empty());
+    scene.set_round_room(&viewer, 0);
+    assert_eq!(actions(&roster(&mut out)), [(new.player.uid, ENTER)]);
+    assert_eq!(actions(&roster(&mut new_out)), [(viewer.player.uid, ENTER)]);
+}
+
+#[tokio::test]
+async fn entering_a_round_vacates_gomoku_and_blocks_public_board_queries() {
+    let scene = Scene::new();
+    let (a, _a_out) = peer(1000001, 1, 1);
+    let (b, mut b_out) = peer(1000002, 2, 1);
+    let (watcher, mut watch_out) = peer(1000003, 3, 1);
+    for p in [&a, &b, &watcher] {
+        scene.join(p).unwrap();
+    }
+    let board = |p: &Peer, packet: Packet| {
+        let q = gomoku::Query::read(&packet).unwrap();
+        let gomoku::Answer::Frame(frame) = scene.board(KEY, p, q, 60_000, true) else {
+            panic!("unexpected public board disclosure")
+        };
+        pb::GomokuOnlinePlayerReadyRsp::decode(frame)
+            .unwrap()
+            .status
+    };
+    let ready = || {
+        request(
+            4602,
+            pb::GomokuOnlinePlayerReadyReq {
+                id: 75,
+                coin_num: 0,
+            },
+        )
+    };
+    let watch = || request(4604, pb::GomokuOnlinePlayerWatchReq { id: 75 });
+    let inspect = || request(4609, pb::GetGomokuOnlineChessboardReq { id: 75 });
+    assert_eq!(board(&a, ready()), 1);
+    assert_eq!(board(&b, ready()), 1);
+    assert_eq!(board(&watcher, watch()), 1);
+    assert_eq!(
+        board(
+            &a,
+            request(4617, pb::GomokuOnlinePlayerStartPlayReq { id: 75 })
+        ),
+        1
+    );
+    drain(&mut b_out);
+    scene.set_round_room(&watcher, 37);
+    assert_eq!(
+        drain(&mut b_out)
+            .iter()
+            .map(|p| p.msg_id)
+            .collect::<Vec<_>>(),
+        [4616, 1208]
+    );
+    drain(&mut watch_out);
+    assert_eq!(board(&watcher, inspect()), 3);
+    assert_eq!(board(&watcher, watch()), 3);
+
+    scene.set_round_room(&a, 37);
+    let frames = drain(&mut b_out);
+    assert_eq!(
+        frames.iter().map(|p| p.msg_id).collect::<Vec<_>>(),
+        [4616, 4620, 4608, 1208]
+    );
+    let over = pb::GomokuOnlinePlayerRemoveNotice::decode(frames[2].body.clone()).unwrap();
+    assert_eq!(
+        (over.winner_id, over.over_reason),
+        (i64::from(b.player.uid), 2)
+    );
+    assert!(drain(&mut watch_out).is_empty());
+    assert_eq!(board(&a, ready()), 3);
+    scene.set_round_room(&a, 37);
+    assert!(drain(&mut b_out).is_empty());
+}

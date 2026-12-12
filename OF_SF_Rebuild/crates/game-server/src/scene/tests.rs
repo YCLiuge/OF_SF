@@ -1,3 +1,6 @@
+mod hot_paths;
+mod visibility;
+
 use super::*;
 use crate::{auth::Player, network::TestOutbox};
 impl Scene {
@@ -11,7 +14,7 @@ impl Scene {
     ) -> io::Result<()> {
         self.join_actor_with_device(peer, actor, pose, pid, world, None)
     }
-    fn join(&self, peer: &Peer) -> io::Result<()> {
+    pub(super) fn join(&self, peer: &Peer) -> io::Result<()> {
         self.join_actor_in_world(
             peer,
             Scene::appearance(&pb::PlayerMainDataRsp::default(), &[]),
@@ -22,7 +25,7 @@ impl Scene {
     }
 }
 
-fn peer(uid: u32, generation: u64, channel: u32) -> (Peer, TestOutbox) {
+pub(super) fn peer(uid: u32, generation: u64, channel: u32) -> (Peer, TestOutbox) {
     Peer::for_test(
         Player {
             uid,
@@ -37,7 +40,7 @@ fn peer(uid: u32, generation: u64, channel: u32) -> (Peer, TestOutbox) {
         generation,
     )
 }
-fn drain(rx: &mut TestOutbox) -> Vec<Packet> {
+pub(super) fn drain(rx: &mut TestOutbox) -> Vec<Packet> {
     let mut out = Vec::new();
     while let Ok(p) = rx.try_recv() {
         out.push(p);

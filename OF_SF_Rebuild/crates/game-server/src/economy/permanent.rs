@@ -2,7 +2,7 @@
 mod medals;
 mod moons;
 mod world;
-pub(crate) use moons::field_request;
+pub(crate) use moons::{field_request, moon_refresh_notice, moon_scene_has_collectibles};
 mod full;
 mod import;
 use super::{catalog, invalid, settle::Trade, Frames, Tx};

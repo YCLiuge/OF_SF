@@ -19,6 +19,7 @@ async fn milestones(
         .map(|v| (num(v, "achieve_condition_i_d", 0), v))
         .collect::<Map<_, _>>();
     let mut atlas = Set::new();
+    let mut species_totals = Map::new();
     let mut numbers: Map<(u32, u32), u32> = Map::new();
     numbers.insert((if catches.is_empty() { 27 } else { 26 }, 0), 1);
     if !catches.is_empty() {
@@ -35,7 +36,7 @@ async fn milestones(
         *numbers
             .entry((31, num(row, "new_size_type", 0)))
             .or_default() += n;
-        crafts::add_book(tx, uid, 2, id, n).await?;
+        species_totals.insert(id, pictorial::add_book(tx, uid, 2, id, n).await?);
     }
     let day:String=sqlx::query_scalar("SELECT to_char((transaction_timestamp() AT TIME ZONE 'Asia/Shanghai')-interval '4 hours','YYYY-MM-DD')").fetch_one(&mut **tx).await?;
     let mut changed = vec![];
@@ -65,7 +66,11 @@ async fn milestones(
             continue;
         };
         let old = totals.get(&i64::from(aid)).copied().unwrap_or_default() as u32;
-        let count = old.saturating_add(*n).min(if daily.contains_key(&aid) {
+        let mut count = old.saturating_add(*n);
+        if event == 28 && atlas.contains(&aid) {
+            count = count.max(species_totals.get(&param).copied().unwrap_or_default());
+        }
+        let count = count.min(if daily.contains_key(&aid) {
             u32::MAX
         } else {
             num(rule, "count_param", 1)

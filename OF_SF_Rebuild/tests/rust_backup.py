@@ -484,7 +484,10 @@ def run(args):
                     with closing(observer):
                         join(observer)
                         assert query(f"SELECT count(*) FROM of_native_identity_changes WHERE uid={observer_id}")==["0"]
-                        assert call(observer,"FriendSearch",407,search_args=str(public_uid)).data.player_id==uid
+                        found=call(observer,"FriendSearch",407,search_args=f" \u3000{public_uid} ")
+                        assert (found.status,found.data.player_id,found.data.player_label)==(1,uid,public_uid)
+                        miss=call(observer,"FriendSearch",412,search_args=f" {uid} ")
+                        assert miss.status==pb.StatusCode_PLAYER_NOT_FOUND and not miss.HasField("data")
                         # A committed owner transfer with no API callback exercises the
                         # durable journal and the independent publication recovery task.
                         query("BEGIN")

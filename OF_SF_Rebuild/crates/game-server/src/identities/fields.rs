@@ -2,9 +2,9 @@
 use super::Field::*;
 use super::Field;
 pub(super) static FIELDS: &[&[(u32,Field)]] = &[
-    &[(5, Nested(101))], // AbyssAllServerRankInfo
+    &[(5, Nested(100))], // AbyssAllServerRankInfo
     &[(2, Nested(0))], // AbyssAllServerRankRsp
-    &[(1, Nested(101))], // AbyssFriendRankInfo
+    &[(1, Nested(100))], // AbyssFriendRankInfo
     &[(2, Nested(2))], // AbyssFriendRankRsp
     &[(2, Wire)], // AbyssInfo
     &[(2, Nested(4))], // AbyssInfoRsp
@@ -14,13 +14,13 @@ pub(super) static FIELDS: &[&[(u32,Field)]] = &[
     &[(4, Wire)], // Bonfire
     &[(1, Wire)], // BossRushFriendDetailReq
     &[(2, Wire)], // BossRushFriendDetailRsp
-    &[(1, Nested(101)), (2, Nested(14))], // BossRushFriendRankInfo
+    &[(1, Nested(100)), (2, Nested(14))], // BossRushFriendRankInfo
     &[(3, Nested(12))], // BossRushFriendRankRsp
     &[(1, Wire)], // BossRushRankInfo
     &[(4, Wire)], // CampFire
     &[(3, Wire)], // ChairInfo
-    &[(1, Nested(101)), (2, Nested(102))], // ChallengeFriendRankInfo
-    &[(2, Nested(17)), (3, Nested(102))], // ChallengeFriendRankRsp
+    &[(1, Nested(100)), (2, Nested(101))], // ChallengeFriendRankInfo
+    &[(2, Nested(17)), (3, Nested(101))], // ChallengeFriendRankRsp
     &[(2, Label), (7, Label)], // ChangeSceneChannelReq
     &[(3, Wire), (4, Label), (6, Wire)], // ChangeSceneChannelRsp
     &[(1, Wire)], // ChatMsgData
@@ -32,19 +32,18 @@ pub(super) static FIELDS: &[&[(u32,Field)]] = &[
     &[(6, Wire)], // CreatePayOrderReq
     &[(1, Wire)], // FriendAddReq
     &[(1, Wire)], // FriendBlackReq
-    &[(2, Nested(101))], // FriendBriefInfo
+    &[(2, Nested(100))], // FriendBriefInfo
     &[(1, Wire)], // FriendDelReq
     &[(3, Wire)], // FriendHandleNotice
     &[(1, Wire)], // FriendHandleReq
     &[(1, Wire)], // FriendIntervalInfo
-    &[(2, Nested(51)), (3, Nested(51))], // FriendIntervalInitRsp
+    &[(2, Nested(50)), (3, Nested(50))], // FriendIntervalInitRsp
     &[(2, Nested(30))], // FriendRsp
-    &[(1, Search)], // FriendSearchReq
-    &[(2, Nested(101))], // FriendSearchRsp
+    &[(2, Nested(100))], // FriendSearchRsp
     &[(2, Wire)], // GardenFurnitureBatchUpdateNotice
     &[(1, Wire)], // GardenLikeRecordInfo
-    &[(2, Nested(40))], // GardenLikeRecordRsp
-    &[(3, Nested(101)), (4, Nested(101)), (5, Wire)], // GetGomokuOnlineChessboardRsp
+    &[(2, Nested(39))], // GardenLikeRecordRsp
+    &[(3, Nested(100)), (4, Nested(100)), (5, Wire)], // GetGomokuOnlineChessboardRsp
     &[(3, Wire)], // GomokuOnlinePlayerLeaveNotice
     &[(2, Wire), (3, Wire), (4, Wire)], // GomokuOnlinePlayerNotice
     &[(6, Wire)], // GomokuOnlinePlayerPlaceStoneNotice
@@ -58,46 +57,46 @@ pub(super) static FIELDS: &[&[(u32,Field)]] = &[
     &[(2, WireText)], // IntervalJoinRsp
     &[(1, Wire)], // IntervalRewardReq
     &[(2, Wire)], // IntervalRewardRsp
-    &[(5, Nested(103))], // LinkMessage
-    &[(1, Wire), (6, Label), (9, Nested(58))], // MPBeacon
+    &[(5, Nested(102))], // LinkMessage
+    &[(1, Wire), (6, Label), (9, Nested(57))], // MPBeacon
     &[(1, Wire)], // MPBeacon.MembersEntry
-    &[(2, Nested(57))], // MPBeaconActionRsp
+    &[(2, Nested(56))], // MPBeaconActionRsp
     &[(4, Wire)], // MPPlayRoomEvent
-    &[(2, Nested(60))], // MPPlayRoomEventNotice
-    &[(1, Nested(60))], // MPPlayRoomEventReq
+    &[(2, Nested(59))], // MPPlayRoomEventNotice
+    &[(1, Nested(59))], // MPPlayRoomEventReq
     &[(3, Wire)], // MPPlayRoomExitNotice
-    &[(4, Nested(65))], // MPPlayRoomInfo
+    &[(4, Nested(64))], // MPPlayRoomInfo
     &[(2, Wire)], // MPPlayRoomInfoMagicPlatform
     &[(1, Wire)], // MPPlayRoomRankCollapseObject
     &[(1, Wire)], // MPPlayRoomRankDestroyObject
-    &[(2, Nested(67)), (3, Nested(69)), (4, Nested(73)), (5, Nested(66))], // MPPlayRoomRankInfo
+    &[(2, Nested(66)), (3, Nested(68)), (4, Nested(72)), (5, Nested(65))], // MPPlayRoomRankInfo
     &[(1, Wire)], // MPPlayRoomRankMagicPlatform
-    &[(2, Nested(68))], // MPPlayRoomSettlementNotice
-    &[(1, Wire), (3, Nested(101))], // MPPlayer
-    &[(2, Nested(64))], // MPRoomEnterNotice
-    &[(1, Nested(75))], // MPRoomRankSinkObject
+    &[(2, Nested(67))], // MPPlayRoomSettlementNotice
+    &[(1, Wire), (3, Nested(100))], // MPPlayer
+    &[(2, Nested(63))], // MPRoomEnterNotice
+    &[(1, Nested(74))], // MPRoomRankSinkObject
     &[(1, Wire)], // MPRoomRankSinkObjectPlayer
-    &[(3, Nested(74))], // MPRoomRankSinkObjectSide
-    &[(2, Nested(57))], // MPTeamBeaconNotice
-    &[(2, Nested(78))], // MPTeamCreateRsp
-    &[(2, Nested(86))], // MPTeamDetail
-    &[(2, Nested(78))], // MPTeamInfoRsp
+    &[(3, Nested(73))], // MPRoomRankSinkObjectSide
+    &[(2, Nested(56))], // MPTeamBeaconNotice
+    &[(2, Nested(77))], // MPTeamCreateRsp
+    &[(2, Nested(85))], // MPTeamDetail
+    &[(2, Nested(77))], // MPTeamInfoRsp
     &[(2, Wire)], // MPTeamInviteNotice
     &[(1, Wire)], // MPTeamInviteReq
-    &[(2, Nested(78))], // MPTeamJoinRsp
+    &[(2, Nested(77))], // MPTeamJoinRsp
     &[(1, Wire)], // MPTeamKickMemberReq
     &[(2, Wire)], // MPTeamKickMemberRsp
-    &[(3, Nested(86))], // MPTeamMemberNotice
-    &[(1, Wire), (2, Nested(87))], // MPTeamMembers
-    &[(1, Wire), (2, Nested(71))], // MPTeamMembers.MembersEntry
+    &[(3, Nested(85))], // MPTeamMemberNotice
+    &[(1, Wire), (2, Nested(86))], // MPTeamMembers
+    &[(1, Wire), (2, Nested(70))], // MPTeamMembers.MembersEntry
     &[(3, Wire)], // MultipleActionAcceptReq
     &[(1, Wire)], // OtherPlayerInfoReq
-    &[(2, Nested(101))], // OtherPlayerInfoRsp
+    &[(2, Nested(100))], // OtherPlayerInfoRsp
     &[(7, Wire)], // PaySendGoodsNotice
     &[(2, Label), (4, Wire)], // PhotoDetailInfo
     &[(2, Label), (3, Wire)], // PhotoPreviewInfo
-    &[(2, Nested(92))], // PhotoShareDetailRsp
-    &[(2, Nested(93)), (6, Nested(93))], // PhotoShareSearchRsp
+    &[(2, Nested(91))], // PhotoShareDetailRsp
+    &[(2, Nested(92)), (6, Nested(92))], // PhotoShareSearchRsp
     &[(2, Nested(15))], // PlaceCampFireNotice
     &[(2, Nested(15))], // PlaceCampFireRsp
     &[(4, Wire)], // PlaceMoonSpotNotice
@@ -107,55 +106,55 @@ pub(super) static FIELDS: &[&[(u32,Field)]] = &[
     &[(1, Wire)], // PlayerChallengeCache
     &[(1, Wire), (4, Wire)], // PlayerInfo
     &[(17, Wire)], // PlayerLoginRsp
-    &[(2, Nested(78)), (3, Nested(64)), (4, Nested(57))], // PlayerMPGameNotice
+    &[(2, Nested(77)), (3, Nested(63)), (4, Nested(56))], // PlayerMPGameNotice
     &[(2, Wire), (17, Wire), (26, Label), (27, Label)], // PlayerMainDataRsp
-    &[(2, Nested(128))], // PlayerSceneSyncDataNotice
+    &[(2, Nested(127))], // PlayerSceneSyncDataNotice
     &[(3, Wire)], // PopEmojiNotice
     &[(1, Wire)], // PrivateChatMsgRecordReq
     &[(2, Nested(21))], // PrivateChatMsgRecordRsp
     &[(1, Wire)], // PrivateChatOffline
-    &[(2, Nested(111))], // PrivateChatOfflineNotice
+    &[(2, Nested(110))], // PrivateChatOfflineNotice
     &[(3, Wire)], // ReportReq
-    &[(14, Nested(9)), (16, Nested(16)), (19, Nested(116)), (22, Nested(123)), (23, Wire), (25, Nested(15)), (27, Label), (29, Nested(57)), (34, Nested(153))], // SceneData
-    &[(2, Nested(114))], // SceneDataNotice
-    &[(6, Nested(117)), (7, Nested(118)), (9, Nested(119))], // SceneGardenData
+    &[(14, Nested(9)), (16, Nested(16)), (19, Nested(115)), (22, Nested(122)), (23, Wire), (25, Nested(15)), (27, Label), (29, Nested(56)), (34, Nested(152))], // SceneData
+    &[(2, Nested(113))], // SceneDataNotice
+    &[(6, Nested(116)), (7, Nested(117)), (9, Nested(118))], // SceneGardenData
     &[(2, Wire)], // SceneGardenData.FurniturePlayerMapEntry
-    &[(2, Nested(161))], // SceneGardenData.OtherPlayerFurnitureInfoMapEntry
-    &[(2, Nested(161))], // SceneGardenData.PlayerHandingFurnitureInfoMapEntry
+    &[(2, Nested(160))], // SceneGardenData.OtherPlayerFurnitureInfoMapEntry
+    &[(2, Nested(160))], // SceneGardenData.PlayerHandingFurnitureInfoMapEntry
     &[(4, Wire)], // SceneInterActionPlayStatusNotice
-    &[(2, Nested(122))], // SceneMPBeaconNotice
-    &[(1, Wire), (2, Nested(57))], // SceneMPBeaconNotice.BeaconsEntry
+    &[(2, Nested(121))], // SceneMPBeaconNotice
+    &[(1, Wire), (2, Nested(56))], // SceneMPBeaconNotice.BeaconsEntry
     &[(1, Wire)], // ScenePlayer
-    &[(2, Nested(123))], // SceneServerData
+    &[(2, Nested(122))], // SceneServerData
     &[(2, Wire)], // SceneSitChairRsp
     &[(1, Wire)], // SceneSitVehicleReq
     &[(2, Wire), (3, Wire)], // SceneSitVehicleRsp
     &[(1, Wire)], // SceneSyncData
     &[(1, Wire)], // SceneTransmitReq
     &[(3, Wire), (4, Label)], // SceneTransmitRsp
-    &[(5, Nested(51))], // SelfIntervalInitRsp
+    &[(5, Nested(50))], // SelfIntervalInitRsp
     &[(3, Wire)], // SendActionAddNotice
     &[(3, Wire)], // SendActionNotice
     &[(3, Wire)], // SendActionStudyNotice
     &[(2, Wire)], // SendChatMsgReq
     &[(3, Wire), (4, Wire)], // SendMultipleActionCompleteNotice
     &[(3, Wire)], // SendMultipleActionNotice
-    &[(1, Wire), (2, Nested(124))], // ServerSceneSyncData
-    &[(2, Nested(138))], // ServerSceneSyncDataNotice
+    &[(1, Wire), (2, Nested(123))], // ServerSceneSyncData
+    &[(2, Nested(137))], // ServerSceneSyncDataNotice
     &[(1, Wire)], // SetFriendExtInfoReq
     &[(2, Wire)], // SetFriendExtInfoRsp
     &[(2, Wire)], // SpeechRecyclingNotice
-    &[(2, Nested(144))], // SystemNotice
+    &[(2, Nested(143))], // SystemNotice
     &[(4, Wire)], // SystemNoticeData
     &[(5, Wire)], // ThrowDiceResult
-    &[(1, Nested(145))], // ThrowDiceResultListByZone
-    &[(2, Nested(146))], // ThrowDiceResultNotice
+    &[(1, Nested(144))], // ThrowDiceResultListByZone
+    &[(2, Nested(145))], // ThrowDiceResultNotice
     &[(1, Wire)], // TransmitSceneReq
     &[(3, Wire)], // TransmitSceneRsp
-    &[(2, Nested(92))], // UploadPhotoShareRsp
+    &[(2, Nested(91))], // UploadPhotoShareRsp
     &[(2, Wire)], // UseItemFriendIntimacyReq
     &[(2, Wire)], // UseItemFriendIntimacyRsp
-    &[(1, Wire), (2, Nested(154))], // VehicleInfo
+    &[(1, Wire), (2, Nested(153))], // VehicleInfo
     &[(2, Wire)], // VehicleInfo.SeatInfoEntry
     &[(2, Wire)], // VerifyLoginTokenRsp
     &[(1, Wire)], // WishListBuyReq
@@ -165,117 +164,116 @@ pub(super) static FIELDS: &[&[(u32,Field)]] = &[
     &[(2, Nested(30))], // WishListByShopIdRsp
     &[(1, Wire)], // sceneGardenOtherPlayerData
 ];
-pub(super) const CONTAINS_LABEL:&[bool]=&[true, true, true, true, false, false, false, false, false, false, false, false, true, true, false, false, false, true, true, true, true, false, false, false, false, false, false, false, false, false, true, false, false, false, false, false, true, false, true, false, false, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, false, true, false, false, false, false, false, false, false, false, false, false, false, true, false, false, false, false, true, true, true, true, false, false, true, false, false, true, true, true, false, false, true, false, true, true, true, true, false, false, false, false, false, true, false, false, false, true, true, false, false, false, false, false, false, false, true, true, false, false, false, false, false, true, true, false, false, false, false, false, false, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, false, false, false, false, false, false, false, false, false, true, false];
+pub(super) const CONTAINS_LABEL:&[bool]=&[true, true, true, true, false, false, false, false, false, false, false, false, true, true, false, false, false, true, true, true, true, false, false, false, false, false, false, false, false, false, true, false, false, false, false, false, true, true, false, false, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, false, true, false, false, false, false, false, false, false, false, false, false, false, true, false, false, false, false, true, true, true, true, false, false, true, false, false, true, true, true, false, false, true, false, true, true, true, true, false, false, false, false, false, true, false, false, false, true, true, false, false, false, false, false, false, false, true, true, false, false, false, false, false, true, true, false, false, false, false, false, false, false, true, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, true, false, false, false, false, false, false, false, false, false, true, false];
 pub(super) fn packet(id:u32)->Option<usize>{
     Some(match id {
-        1002 => 155, // VerifyLoginTokenRsp
-        1004 => 104, // PlayerLoginRsp
-        1006 => 106, // PlayerMainDataRsp
-        1016 => 115, // SceneDataNotice
+        1002 => 154, // VerifyLoginTokenRsp
+        1004 => 103, // PlayerLoginRsp
+        1006 => 105, // PlayerMainDataRsp
+        1016 => 114, // SceneDataNotice
         1201 => 19, // ChangeSceneChannelReq
         1202 => 20, // ChangeSceneChannelRsp
-        1206 => 107, // PlayerSceneSyncDataNotice
-        1208 => 139, // ServerSceneSyncDataNotice
+        1206 => 106, // PlayerSceneSyncDataNotice
+        1208 => 138, // ServerSceneSyncDataNotice
         1302 => 18, // ChallengeFriendRankRsp
-        1538 => 142, // SpeechRecyclingNotice
-        1727 => 37, // FriendSearchReq
-        1728 => 38, // FriendSearchRsp
+        1538 => 141, // SpeechRecyclingNotice
+        1728 => 37, // FriendSearchRsp
         1729 => 28, // FriendAddReq
         1731 => 31, // FriendDelReq
         1733 => 29, // FriendBlackReq
         1735 => 33, // FriendHandleReq
         1738 => 32, // FriendHandleNotice
         1740 => 36, // FriendRsp
-        1781 => 140, // SetFriendExtInfoReq
-        1782 => 141, // SetFriendExtInfoRsp
-        1802 => 125, // SceneSitChairRsp
-        1832 => 50, // IntervalChangeNotice
-        1835 => 52, // IntervalJoinReq
-        1836 => 53, // IntervalJoinRsp
-        1839 => 54, // IntervalRewardReq
-        1840 => 55, // IntervalRewardRsp
+        1781 => 139, // SetFriendExtInfoReq
+        1782 => 140, // SetFriendExtInfoRsp
+        1802 => 124, // SceneSitChairRsp
+        1832 => 49, // IntervalChangeNotice
+        1835 => 51, // IntervalJoinReq
+        1836 => 52, // IntervalJoinRsp
+        1839 => 53, // IntervalRewardReq
+        1840 => 54, // IntervalRewardRsp
         1842 => 35, // FriendIntervalInitRsp
-        1844 => 131, // SelfIntervalInitRsp
-        1910 => 108, // PopEmojiNotice
-        1914 => 97, // PlaceCampFireRsp
-        1916 => 96, // PlaceCampFireNotice
-        1922 => 120, // SceneInterActionPlayStatusNotice
-        1933 => 135, // SendChatMsgReq
+        1844 => 130, // SelfIntervalInitRsp
+        1910 => 107, // PopEmojiNotice
+        1914 => 96, // PlaceCampFireRsp
+        1916 => 95, // PlaceCampFireNotice
+        1922 => 119, // SceneInterActionPlayStatusNotice
+        1933 => 134, // SendChatMsgReq
         1936 => 22, // ChatMsgNotice
         1938 => 23, // ChatMsgRecordInitNotice
-        1965 => 89, // OtherPlayerInfoReq
-        1966 => 90, // OtherPlayerInfoRsp
-        1970 => 133, // SendActionNotice
-        1972 => 134, // SendActionStudyNotice
-        1974 => 132, // SendActionAddNotice
-        1976 => 137, // SendMultipleActionNotice
-        1977 => 88, // MultipleActionAcceptReq
-        1980 => 136, // SendMultipleActionCompleteNotice
+        1965 => 88, // OtherPlayerInfoReq
+        1966 => 89, // OtherPlayerInfoRsp
+        1970 => 132, // SendActionNotice
+        1972 => 133, // SendActionStudyNotice
+        1974 => 131, // SendActionAddNotice
+        1976 => 136, // SendMultipleActionNotice
+        1977 => 87, // MultipleActionAcceptReq
+        1980 => 135, // SendMultipleActionCompleteNotice
         2002 => 24, // ClapResultNotice
-        2008 => 147, // ThrowDiceResultNotice
-        2012 => 112, // PrivateChatOfflineNotice
-        2013 => 109, // PrivateChatMsgRecordReq
-        2014 => 110, // PrivateChatMsgRecordRsp
-        2016 => 143, // SystemNotice
+        2008 => 146, // ThrowDiceResultNotice
+        2012 => 111, // PrivateChatOfflineNotice
+        2013 => 108, // PrivateChatMsgRecordReq
+        2014 => 109, // PrivateChatMsgRecordRsp
+        2016 => 142, // SystemNotice
         2101 => 27, // CreatePayOrderReq
-        2104 => 91, // PaySendGoodsNotice
+        2104 => 90, // PaySendGoodsNotice
         2112 => 5, // AbyssInfoRsp
         2120 => 3, // AbyssFriendRankRsp
-        2170 => 113, // ReportReq
+        2170 => 112, // ReportReq
         2201 => 25, // ClientLogAuthReq
-        2206 => 41, // GardenLikeRecordRsp
+        2206 => 40, // GardenLikeRecordRsp
         2209 => 8, // ActionStudyReq
         2212 => 7, // ActionStudyNotice
         2264 => 6, // AccountNameBindingCancelRsp
-        2315 => 148, // TransmitSceneReq
-        2316 => 149, // TransmitSceneRsp
-        2407 => 77, // MPTeamCreateRsp
-        2415 => 59, // MPBeaconActionRsp
-        2418 => 76, // MPTeamBeaconNotice
-        2423 => 79, // MPTeamInfoRsp
-        2424 => 121, // SceneMPBeaconNotice
-        2443 => 81, // MPTeamInviteReq
-        2446 => 82, // MPTeamJoinRsp
-        2449 => 83, // MPTeamKickMemberReq
-        2450 => 84, // MPTeamKickMemberRsp
-        2454 => 80, // MPTeamInviteNotice
-        2458 => 85, // MPTeamMemberNotice
-        2462 => 105, // PlayerMPGameNotice
-        2468 => 72, // MPRoomEnterNotice
-        2501 => 62, // MPPlayRoomEventReq
-        2504 => 61, // MPPlayRoomEventNotice
-        2511 => 129, // SceneTransmitReq
-        2512 => 130, // SceneTransmitRsp
-        2514 => 70, // MPPlayRoomSettlementNotice
-        2519 => 63, // MPPlayRoomExitNotice
-        2552 => 150, // UploadPhotoShareRsp
-        2556 => 95, // PhotoShareSearchRsp
-        2558 => 94, // PhotoShareDetailRsp
-        2614 => 39, // GardenFurnitureBatchUpdateNotice
-        2651 => 151, // UseItemFriendIntimacyReq
-        2652 => 152, // UseItemFriendIntimacyRsp
+        2315 => 147, // TransmitSceneReq
+        2316 => 148, // TransmitSceneRsp
+        2407 => 76, // MPTeamCreateRsp
+        2415 => 58, // MPBeaconActionRsp
+        2418 => 75, // MPTeamBeaconNotice
+        2423 => 78, // MPTeamInfoRsp
+        2424 => 120, // SceneMPBeaconNotice
+        2443 => 80, // MPTeamInviteReq
+        2446 => 81, // MPTeamJoinRsp
+        2449 => 82, // MPTeamKickMemberReq
+        2450 => 83, // MPTeamKickMemberRsp
+        2454 => 79, // MPTeamInviteNotice
+        2458 => 84, // MPTeamMemberNotice
+        2462 => 104, // PlayerMPGameNotice
+        2468 => 71, // MPRoomEnterNotice
+        2501 => 61, // MPPlayRoomEventReq
+        2504 => 60, // MPPlayRoomEventNotice
+        2511 => 128, // SceneTransmitReq
+        2512 => 129, // SceneTransmitRsp
+        2514 => 69, // MPPlayRoomSettlementNotice
+        2519 => 62, // MPPlayRoomExitNotice
+        2552 => 149, // UploadPhotoShareRsp
+        2556 => 94, // PhotoShareSearchRsp
+        2558 => 93, // PhotoShareDetailRsp
+        2614 => 38, // GardenFurnitureBatchUpdateNotice
+        2651 => 150, // UseItemFriendIntimacyReq
+        2652 => 151, // UseItemFriendIntimacyRsp
         2662 => 1, // AbyssAllServerRankRsp
-        2673 => 99, // PlayMusicNoteReq
-        2674 => 100, // PlayMusicNoteRsp
-        2684 => 160, // WishListByShopIdRsp
-        2685 => 158, // WishListByFriendIdReq
-        2686 => 159, // WishListByFriendIdRsp
-        2689 => 156, // WishListBuyReq
-        2690 => 157, // WishListBuyRsp
+        2673 => 98, // PlayMusicNoteReq
+        2674 => 99, // PlayMusicNoteRsp
+        2684 => 159, // WishListByShopIdRsp
+        2685 => 157, // WishListByFriendIdReq
+        2686 => 158, // WishListByFriendIdRsp
+        2689 => 155, // WishListBuyReq
+        2690 => 156, // WishListBuyRsp
         2712 => 13, // BossRushFriendRankRsp
         2713 => 10, // BossRushFriendDetailReq
         2714 => 11, // BossRushFriendDetailRsp
-        2746 => 98, // PlaceMoonSpotNotice
-        2765 => 126, // SceneSitVehicleReq
-        2766 => 127, // SceneSitVehicleRsp
-        4606 => 44, // GomokuOnlinePlayerNotice
-        4607 => 49, // GomokuOnlinePlayerWatchNotice
-        4608 => 47, // GomokuOnlinePlayerRemoveNotice
-        4610 => 42, // GetGomokuOnlineChessboardRsp
-        4612 => 46, // GomokuOnlinePlayerPlaceStoneRsp
-        4613 => 45, // GomokuOnlinePlayerPlaceStoneNotice
-        4616 => 43, // GomokuOnlinePlayerLeaveNotice
-        4619 => 48, // GomokuOnlinePlayerStartPlayNotice
+        2746 => 97, // PlaceMoonSpotNotice
+        2765 => 125, // SceneSitVehicleReq
+        2766 => 126, // SceneSitVehicleRsp
+        4606 => 43, // GomokuOnlinePlayerNotice
+        4607 => 48, // GomokuOnlinePlayerWatchNotice
+        4608 => 46, // GomokuOnlinePlayerRemoveNotice
+        4610 => 41, // GetGomokuOnlineChessboardRsp
+        4612 => 45, // GomokuOnlinePlayerPlaceStoneRsp
+        4613 => 44, // GomokuOnlinePlayerPlaceStoneNotice
+        4616 => 42, // GomokuOnlinePlayerLeaveNotice
+        4619 => 47, // GomokuOnlinePlayerStartPlayNotice
         4702 => 26, // CollapseFailNotice
         _ => return None,
     })

@@ -2,12 +2,10 @@
 use super::*;
 use anyhow::{Context, Result};
 use serde_json::Value;
-use std::{collections::BTreeMap, path::Path};
+use std::path::Path;
 
 pub(super) struct Catalog {
     abilities: Vec<(u32, u32, u32)>, // manual item, ability id, highest level
-    gallery: Vec<u32>,
-    poster_item: HashMap<u32, u32>,
     tiers: Vec<(u32, Vec<Objective>)>,
 }
 struct Objective {
@@ -46,16 +44,6 @@ impl Catalog {
                 Ok((val(r, "need_item_i_d"), val(r, "i_d"), ceiling))
             })
             .collect::<Result<_>>()?;
-        let poster = data(root, "Poster")?;
-        let gallery = rows(&poster, "poster_illustration")?
-            .iter()
-            .filter(|r| r["is_show"].as_bool() == Some(true))
-            .map(|r| val(r, "i_d"))
-            .collect();
-        let poster_item = rows(&poster, "poster")?
-            .iter()
-            .map(|r| (val(r, "item_i_d"), val(r, "illustration_i_d")))
-            .collect();
         let level = data(root, "Level")?;
         let achieve = data(root, "Achieve")?;
         let rules: HashMap<_, _> = rows(&achieve, "achieve")?
@@ -84,8 +72,6 @@ impl Catalog {
         tiers.sort_unstable_by_key(|(level, _)| *level);
         Ok(Self {
             abilities,
-            gallery,
-            poster_item,
             tiers,
         })
     }
@@ -101,7 +87,7 @@ impl Catalog {
             }
             1423 => {
                 pb::PosterIllustrationListReq::decode(req.body.clone())?;
-                send(peer, 1424, req.packet_id, self.gallery(db, uid).await?)?;
+                send(peer, 1424, req.packet_id, economy::gear::gallery(db, uid).await?)?;
             }
             1523 => {
                 pb::WorldLevelAchieveListReq::decode(req.body.clone())?;
@@ -144,26 +130,7 @@ impl Catalog {
     }
     async fn abilities(&self, db: &PgPool, uid: i64) -> Result<pb::PlayerAbilityListRsp> {
         let mut tx = db.begin().await?;
-        let raw: Option<Vec<u8>> =
-            sqlx::query_scalar("SELECT abilities FROM of_native_panel_state WHERE uid=$1")
-                .bind(uid)
-                .fetch_optional(&mut *tx)
-                .await?;
-        let mut learned: BTreeMap<_, _> =
-            pb::PlayerAbilityListRsp::decode(raw.as_deref().unwrap_or_default())?
-                .ability_list
-                .into_iter()
-                .map(|v| (v.ability_id, v.level))
-                .collect();
-        let saved: Vec<(i64,i32)> =
-            sqlx::query_as("SELECT ability,level FROM of_native_learned_abilities WHERE uid=$1")
-                .bind(uid)
-                .fetch_all(&mut *tx)
-                .await?;
-        for (id,level) in saved {
-            let entry=learned.entry(id as u32).or_default();
-            *entry=(*entry).max(level as u32);
-        }
+        let mut learned = crate::story::badges::ability_levels(&mut tx, uid).await?;
         let missing: HashMap<_, _> = self
             .abilities
             .iter()
@@ -197,42 +164,6 @@ impl Catalog {
                 .into_iter()
                 .filter(|(id, n)| limits.get(id).is_some_and(|max| n <= max))
                 .map(|(ability_id, level)| pb::PlayerAbility { ability_id, level })
-                .collect(),
-        })
-    }
-    async fn gallery(&self, db: &PgPool, uid: i64) -> Result<pb::PosterIllustrationListRsp> {
-        let raw: Option<Vec<u8>> =
-            sqlx::query_scalar("SELECT gallery FROM of_native_panel_state WHERE uid=$1")
-                .bind(uid)
-                .fetch_optional(db)
-                .await?;
-        let mut states: HashMap<u32, i32> =
-            pb::PosterIllustrationListRsp::decode(raw.as_deref().unwrap_or_default())?
-                .poster_illustrations
-                .into_iter()
-                .map(|v| (v.poster_illustration_id, v.status))
-                .collect();
-        for id in economy::owned_item_ids(db, uid).await? {
-            if let Some(&illustration) = self.poster_item.get(&id) {
-                states
-                    .entry(illustration)
-                    .or_insert(pb::RewardStatus::NotReward as i32);
-            }
-        }
-        let claimed:Vec<i64>=sqlx::query_scalar("SELECT key FROM of_native_goal_claims WHERE uid=$1 AND system='poster_illustration'")
-            .bind(uid).fetch_all(db).await?;
-        for id in claimed{states.insert(id as u32,pb::RewardStatus::Reward as i32);}
-        Ok(pb::PosterIllustrationListRsp {
-            status: 1,
-            poster_illustrations: self
-                .gallery
-                .iter()
-                .filter_map(|id| {
-                    Some(pb::PosterIllustration {
-                        poster_illustration_id: *id,
-                        status: *states.get(id)?,
-                    })
-                })
                 .collect(),
         })
     }

@@ -84,11 +84,7 @@ fn emit(room: &Room, team: u32, id: u32, event: impl Message) {
     let Some(notice) = shared_notice(id, wire(event)) else {
         return;
     };
-    let mut recipients = 0;
-    for m in room.members.values().filter(|m| m.peer.room_team() == team) {
-        notice.offer(&m.peer);
-        recipients += 1;
-    }
+    let recipients = room.offer_team(team, None, &notice);
     if let Some((&shard, _)) = room.members.first_key_value() {
         crate::telemetry::room_fanout(shard, id, recipients);
     }

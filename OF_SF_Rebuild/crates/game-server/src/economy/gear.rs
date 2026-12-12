@@ -5,6 +5,9 @@ pub(crate) use exploration::wear_exploration;
 mod inscription;
 mod loadouts;
 mod posters;
+pub(crate) use posters::gallery;
+#[cfg(test)]
+pub(super) use posters::gallery_claims_regression;
 mod disassemble;
 use super::{
     decode, equipment,

@@ -1,5 +1,5 @@
 //! Directed friendship state. Mutations lock only the participating roles, in UID order.
-use crate::{accounts::folded_name,network::Peer,proto as pb,scene::Scene,wire::Packet};
+use crate::{accounts::name_key,network::Peer,proto as pb,scene::Scene,wire::Packet};
 use anyhow::Result;
 use prost::Message;
 use sqlx::{PgConnection,PgPool,Row,postgres::PgRow};
@@ -45,25 +45,60 @@ pub(crate) async fn public_briefs(pool:&PgPool,scene:&Scene,ids:&[i64])->Result<
     let rows=sqlx::query(&query).bind(ids).fetch_all(pool).await?;
     rows.iter().map(|r|{let info=brief(r,scene,None)?;Ok((info.player_id,info))}).collect()
 }
-async fn search(pool:&PgPool,scene:&Scene,owner:u32,query:&str)->Result<pb::FriendSearchRsp>{
-    let mut reply=pb::FriendSearchRsp{status:211,..Default::default()};
-    let query=query.trim();
-    enum Key {Uid(u32), Digest(Vec<u8>), Name(String)}
-    let key=if let Some(hex)=query.strip_prefix("~ofn1-").filter(|s|s.len()==64 && s.bytes().all(|c|matches!(c,b'0'..=b'9'|b'a'..=b'f'))){
-        Key::Digest(hex::decode(hex)?)
-    }else if !query.is_empty() && query.bytes().all(|c|c.is_ascii_digit()){
-        let Some(id)=query.parse::<u32>().ok().filter(|_|query.len()<=10) else{return Ok(reply)};
-        Key::Uid(id)
-    }else if (1..=16).contains(&query.chars().count()){Key::Name(folded_name(query))}
-    else{return Ok(reply)};
-    let column=match &key{Key::Uid(_)=>"uid",Key::Name(_)=>"name_key",Key::Digest(_)=>"name_digest"};
-    let sql=format!("SELECT {FIELDS},coalesce(f.status,0) AS relationship FROM of_native_players p LEFT JOIN of_native_friends f ON f.owner=$1 AND f.other_uid=p.uid WHERE p.{column}=$2");
-    let q=sqlx::query(&sql).bind(i64::from(owner));
-    let q=match key{Key::Uid(n)=>q.bind(i64::from(n)),Key::Digest(bytes)=>q.bind(bytes),Key::Name(s)=>q.bind(s)};
-    if let Some(row)=q.fetch_optional(pool).await?{
-        reply.status=1;reply.friend_status=row.get("relationship");reply.data=Some(brief(&row,scene,None)?);
-    }
-    Ok(reply)
+async fn search(pool: &PgPool, scene: &Scene, owner: u32, query: &str) -> Result<pb::FriendSearchRsp> {
+    let query = query.trim();
+    let digest = query.strip_prefix("~ofn1-").filter(|s| {
+        s.len() == 64 && s.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    });
+    let (digest, name, label) = if let Some(digest) = digest {
+        (Some(hex::decode(digest)?), None, None)
+    } else {
+        let Some(name) = name_key(query)
+            .ok()
+            .filter(|_| crate::profile::visible_nickname(query))
+        else {
+            return Ok(pb::FriendSearchRsp {
+                status: pb::StatusCode::BadReq as i32,
+                ..Default::default()
+            });
+        };
+        let label = if query.chars().all(|c| c.is_ascii_digit() || ('０'..='９').contains(&c)) {
+            name.parse::<u32>().ok().filter(|&n| n != 0)
+        } else {
+            None
+        };
+        (None, Some(name), label)
+    };
+    // During an alias transfer the database can be ahead of the published packet map.
+    // Require agreement before returning a numeric match, never expose a private key.
+    let key = label.and_then(crate::identities::key_for_public);
+    let sql = format!(
+        "SELECT {FIELDS},CASE WHEN r.status=3 THEN 3 ELSE coalesce(f.status,0) END AS relationship
+         FROM of_native_players p
+         LEFT JOIN of_native_friends f ON f.owner=$1 AND f.other_uid=p.uid
+         LEFT JOIN of_native_friends r ON r.owner=p.uid AND r.other_uid=$1
+         WHERE p.name_digest=$2 OR p.name_key=$3 OR (p.uid=$4 AND coalesce(p.public_label,p.uid)=$5)
+         ORDER BY (p.uid=$4 AND coalesce(p.public_label,p.uid)=$5) DESC NULLS LAST LIMIT 1"
+    );
+    let Some(row) = sqlx::query(&sql)
+        .bind(i64::from(owner))
+        .bind(digest)
+        .bind(name)
+        .bind(key.map(i64::from))
+        .bind(label.map(i64::from))
+        .fetch_optional(pool)
+        .await?
+    else {
+        return Ok(pb::FriendSearchRsp {
+            status: pb::StatusCode::PlayerNotFound as i32,
+            ..Default::default()
+        });
+    };
+    Ok(pb::FriendSearchRsp {
+        status: pb::StatusCode::Ok as i32,
+        friend_status: row.get("relationship"),
+        data: Some(brief(&row, scene, None)?),
+    })
 }
 async fn roster(pool:&PgPool,scene:&Scene,uid:i64,kind:i32)->Result<pb::FriendRsp>{
     if !(0..=3).contains(&kind){return Ok(pb::FriendRsp{status:3,..Default::default()})}

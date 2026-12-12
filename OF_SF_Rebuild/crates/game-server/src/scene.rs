@@ -4,6 +4,7 @@ pub(crate) mod actions;
 mod chairs;
 mod chat;
 mod emotes;
+mod fanout;
 pub(crate) mod federation;
 mod furniture_view;
 pub(crate) mod gomoku;
@@ -13,6 +14,9 @@ mod mod_view;
 pub(crate) use mod_view::{ModAuthority, ModFeed, ModKey, ModScope};
 mod movement;
 mod passengers;
+mod rooms;
+mod public_roster;
+use public_roster::PublicRoster;
 mod starter;
 mod store;
 mod weather;
@@ -69,6 +73,7 @@ struct Member {
 #[derive(Default)]
 struct Room {
     remote: Option<Arc<federation::RemoteView>>,
+    round_sessions: std::sync::Weak<Vec<(u32, u64)>>,
     mod_journal: Option<mod_view::Journal<of_mod_protocol::extension::MemberChanged>>,
     actions: actions::RoomActions,
     passengers: usize,
@@ -76,9 +81,13 @@ struct Room {
     members: BTreeMap<u32, Member>,
     garden: Option<Box<pb::SceneData>>,
     beacons: BTreeMap<u32, pb::MpBeacon>,
-    like_budget: HashMap<u32, u32>,
 }
 struct Cursor {
+    // Replaced whenever the client receives a fresh SceneData snapshot.
+    paused_public: std::cell::Cell<Option<Box<PublicRoster>>>,
+    // This allowance belongs to the visitor, including while temporarily
+    // detached from this garden for a private dungeon.
+    like_budget: u32,
     deposit_after_transfer: bool,
     hud: Hud,
     instance: Option<instance::Visit>,
@@ -90,6 +99,15 @@ struct Cursor {
     mod_consent: Option<mod_view::Consent>,
     intro_device: Option<i32>,
     intro_overlay: pb::SceneData,
+    moon_notice_day: Option<i64>,
+}
+impl Cursor {
+    fn refresh_moons(&mut self, peer: &Peer, day: i64) -> io::Result<()> {
+        let (id, packet, body) = crate::economy::permanent::moon_refresh_notice();
+        peer.send(id, packet, body.into())?;
+        self.moon_notice_day = Some(day);
+        Ok(())
+    }
 }
 #[derive(Default)]
 struct Hud {
@@ -114,7 +132,7 @@ struct ChatChannel {
 pub struct Scene {
     federation_range: std::sync::OnceLock<(u32, u32)>,
     players: Shards<u32, Arc<Connection>>,
-    rooms: Shards<Key, RoomRef>,
+    rooms: rooms::Index,
     world: Shards<u32, Arc<Mutex<ChatChannel>>>,
     nearby: Shards<u32, Arc<Mutex<ChatChannel>>>,
     mod_state: std::sync::OnceLock<Arc<ModAuthority>>,
@@ -171,43 +189,15 @@ fn presence(uid: u32, kind: i32, actor: Option<pb::ScenePlayer>) -> Bytes {
 }
 
 fn publish_actor(room: &Room, source: &Peer, kind: i32, exclude_owner: bool) -> io::Result<()> {
-    use crate::network::Broadcast;
-
     let uid = source.player.uid;
-    let team = source.room_team();
     let actor = &room.members.get(&uid).ok_or_else(gone)?.view;
-    let audience = room.members.values().filter(|member| {
-        member.peer.room_team() == team && (!exclude_owner || member.peer.player.uid != uid)
-    });
-    let notice = Broadcast::new(1208, presence(uid, kind, Some(actor.clone())))?;
-    let legacy = if audience.clone().any(|member| !member.restored) {
-        let mut view = actor.clone();
-        if crate::profile::roster::scene_player(&mut view) {
-            Some(Broadcast::new(1208, presence(uid, kind, Some(view)))?)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-    let mut recipients = 0;
-    for member in audience {
-        let view = if member.restored { &notice } else { legacy.as_ref().unwrap_or(&notice) };
-        view.offer(&member.peer);
-        recipients += 1;
-    }
-    crate::telemetry::room_fanout(uid, 1208, recipients);
-    Ok(())
+    room.publish_view(source, kind, exclude_owner, actor)
 }
 
 fn publish_departure(room: &Room, source: &Peer) {
     let departure = crate::network::Broadcast::new(1208, presence(source.player.uid, 2, None))
         .expect("server-encoded departure");
-    for member in room.members.values().filter(|member|
-        member.peer.player.uid != source.player.uid && member.peer.room_team() == source.room_team()
-    ) {
-        departure.offer(&member.peer);
-    }
+    room.offer_team(source.room_team(), Some(source.player.uid), &departure);
 }
 
 // First authored Born entry from 1.1.12 ScenesConfigAsset, scaled in native units.
@@ -239,16 +229,24 @@ fn spawn(scene: u32) -> Option<(pb::Vector3, pb::Vector3)> {
         },
     ))
 }
+fn projected_actor(m: &Member, mounted: &HashMap<u32, u32>, restored: bool) -> pb::ScenePlayer {
+    let mut actor = m.view.clone();
+    if let Some(template) = mounted.get(&m.peer.player.uid) {
+        actor.vehicle_item_id = *template;
+    }
+    if !restored {
+        crate::profile::roster::scene_player(&mut actor);
+    }
+    actor
+}
 fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> pb::SceneDataNotice {
     // The native client expects its own character at the head of its scene snapshot.
     let own = room.members.get(&peer.player.uid).into_iter();
-    let others = room
-        .members
-        .values()
-        .filter(|member| member.peer.player.uid != peer.player.uid && member.peer.room_team() == peer.room_team());
+    let team = peer.room_team();
+    let others = room.audience(team, Some(peer.player.uid));
     let time = game_time();
     let mut base = starter::scenery(key.0);
-    if cursor.instance.is_none() && peer.mp_room.load(std::sync::atomic::Ordering::Acquire) == 0 {
+    if cursor.instance.is_none() && team == 0 {
         base.moon_spots = crate::management::moonspots::snapshot(key);
         base.camp_fires = actions::snapshot(key);
     }
@@ -269,11 +267,7 @@ fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> pb::SceneDat
     if let Some(g) = &room.garden {
         base.scene_garden_data.clone_from(&g.scene_garden_data);
         if let Some(g) = &mut base.scene_garden_data {
-            g.left_like_num = room
-                .like_budget
-                .get(&peer.player.uid)
-                .copied()
-                .unwrap_or_default()
+            g.left_like_num = cursor.like_budget;
         }
         base.room_decor_list.clone_from(&g.room_decor_list);
         base.placed_characters.clone_from(&g.placed_characters);
@@ -281,15 +275,7 @@ fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> pb::SceneDat
         // The retail furniture picker also consumes the garden section in an empty room.
         base.scene_garden_data.get_or_insert_with(Default::default);
     }
-    base.chair_info_list
-        .extend(room.members.values().filter_map(|m| {
-            m.seat.map(|(chair_id, seat_id)| pb::ChairInfo {
-                chair_id,
-                seat_id,
-                player_id: m.peer.player.uid,
-            })
-        }));
-    let mounted = passengers::snapshot(room, &mut base);
+    let mounted = passengers::snapshot(room, team, &mut base);
     let restored = crate::profile::roster::restored(&peer.resource_version);
     if !restored {
         crate::profile::roster::residents(&mut base.placed_characters);
@@ -348,16 +334,7 @@ fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> pb::SceneDat
                 .collect(),
             players: own
                 .chain(others)
-                .map(|m| {
-                    let mut v = m.view.clone();
-                    if let Some(template) = mounted.get(&m.peer.player.uid) {
-                        v.vehicle_item_id = *template
-                    }
-                    if !restored {
-                        crate::profile::roster::scene_player(&mut v);
-                    }
-                    v
-                })
+                .map(|m| projected_actor(m, &mounted, restored))
                 .collect(),
             ..base
         }),
@@ -366,8 +343,9 @@ fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> pb::SceneDat
 fn send_snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> io::Result<()> {
     let snapshot = snapshot(room, key, peer, cursor);
     peer.send(1016, 0, snapshot.encode_to_vec().into())?;
+    cursor.paused_public.set(None);
     // Deliver the same ENTER events as a live join, using the recipient's projected players.
-    let mut occupants = snapshot
+    let occupants = snapshot
         .data
         .into_iter()
         .flat_map(|scene| scene.players)
@@ -379,8 +357,20 @@ fn send_snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> io::Res
                 Some(actor),
             )
         });
+    send_presence(peer, occupants)?;
+    if peer.room_team() == 0 {
+        if let Some(view) = &room.remote {
+            view.enter(peer);
+        }
+    }
+    Ok(())
+}
+fn send_presence(
+    peer: &Peer,
+    mut changes: impl Iterator<Item = pb::ServerSceneSyncData>,
+) -> io::Result<()> {
     loop {
-        let data: Vec<_> = occupants.by_ref().take(128).collect();
+        let data: Vec<_> = changes.by_ref().take(128).collect();
         if data.is_empty() {
             break;
         }
@@ -389,11 +379,6 @@ fn send_snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> io::Res
             0,
             wire(pb::ServerSceneSyncDataNotice { status: 1, data }),
         )?;
-    }
-    if peer.room_team() == 0 {
-        if let Some(view) = &room.remote {
-            view.enter(peer);
-        }
     }
     Ok(())
 }
@@ -428,7 +413,7 @@ impl Scene {
         Self {
             federation_range: std::sync::OnceLock::new(),
             players: std::array::from_fn(|_| Mutex::default()),
-            rooms: std::array::from_fn(|_| Mutex::default()),
+            rooms: rooms::Index::new(),
             world: std::array::from_fn(|_| Mutex::default()),
             nearby: std::array::from_fn(|_| Mutex::default()),
             mod_state: std::sync::OnceLock::new(),
@@ -443,17 +428,8 @@ impl Scene {
             .cloned()
             .ok_or_else(gone)
     }
-    fn room(&self, key: Key) -> RoomRef {
-        self.rooms[shard(key)]
-            .lock()
-            .unwrap()
-            .entry(key)
-            .or_default()
-            .clone()
-    }
     fn detach(
         &self,
-        key: Key,
         room: &RoomRef,
         peer: &Peer,
         same_scene: bool,
@@ -473,17 +449,7 @@ impl Scene {
         if peer.room_team() == 0 {
             self.mod_member_changed(&mut members, peer.player.uid, old.mod_generation, false);
         }
-        members.like_budget.remove(&peer.player.uid);
         publish_departure(&members, peer);
-        let empty = members.members.is_empty();
-        drop(members);
-        if empty {
-            let mut index = self.rooms[shard(key)].lock().unwrap();
-            if Arc::strong_count(room) == 2 && index.get(&key).is_some_and(|r| Arc::ptr_eq(r, room))
-            {
-                index.remove(&key);
-            }
-        }
         Some(old.view)
     }
     fn attach(
@@ -494,7 +460,12 @@ impl Scene {
         view: pb::ScenePlayer,
         reply: Option<(u32, Bytes)>,
     ) -> io::Result<()> {
-        let room = self.room(key);
+        let (room, left) = self.rooms.enter(key, peer);
+        if let Some(left) = left {
+            cursor.like_budget = left;
+        } else if cursor.location.as_ref().is_none_or(|(old, _)| *old != key) {
+            cursor.like_budget = 0;
+        }
         cursor.room_access = self.mod_revision();
         cursor.location = Some((key, room.clone()));
         let mut members = room.lock().unwrap();
@@ -520,6 +491,13 @@ impl Scene {
             peer.send(1202, packet, body)?;
         }
         send_snapshot(&members, key, peer, cursor)?;
+        if peer.room_team() == 0
+            && cursor.instance.is_none()
+            && crate::economy::permanent::moon_scene_has_collectibles(key.0)
+        {
+            // Retail applies SceneData before dispatching queued notices during a scene load.
+            cursor.refresh_moons(peer, crate::economy::game_day::today())?;
+        }
         actions::enter_pairs(&members, peer)?;
         publish_actor(&members, peer, pb::SceneActionType::Enter as i32, true)
     }
@@ -550,6 +528,8 @@ impl Scene {
                     generation: peer.generation,
                     peer: peer.clone(),
                     cursor: Mutex::new(Cursor {
+                        paused_public: Default::default(),
+                        like_budget: 0,
                         hud: Hud::default(),
                         instance: None,
                         dungeons,
@@ -557,6 +537,7 @@ impl Scene {
                         location: None,
                         intro_device: saved.0,
                         intro_overlay: overlay,
+                        moon_notice_day: None,
                         room_access: 0,
                         world_access: self.mod_revision(),
                         mod_consent: None,
@@ -614,6 +595,11 @@ impl Scene {
         Some(r.members.get(&p.player.uid)?.view.clone())
     }
     pub fn set_round_room(&self, p: &Peer, next: u32) {
+        // Closing a pending round can run during disconnect, before leave().
+        // Detach must retire this session from its old audience only.
+        if p.is_disconnected() {
+            return;
+        }
         let ordering = std::sync::atomic::Ordering::Release;
         if let Ok(entry) = self.entry(p) {
             let mut cursor = entry.cursor.lock().unwrap();
@@ -630,9 +616,15 @@ impl Scene {
                     actions::depart(&mut room, uid);
                     chairs::depart(&mut room, uid);
                     passengers::depart(&mut room, uid);
+                    gomoku::depart(&mut room, uid);
                     // The round's own protocol manages its players. Update
                     // the public room when a role stops or resumes being public.
                     if previous == 0 {
+                        if cursor.instance.is_none() {
+                            cursor
+                                .paused_public
+                                .set(Some(PublicRoster::capture(&mut room, uid)));
+                        }
                         publish_departure(&room, p);
                     }
                     let member = room.members.get_mut(&uid).unwrap();
@@ -648,6 +640,10 @@ impl Scene {
                     if next == 0 {
                         self.mod_member_changed(&mut room, uid, new_generation, true);
                         let _ = publish_actor(&room, p, pb::SceneActionType::Enter as i32, true);
+                        let before = cursor.paused_public.take();
+                        if cursor.instance.is_none() {
+                            let _ = before.unwrap_or_default().resume(&room, p);
+                        }
                     }
                     if cursor.mod_consent.is_some() {
                         self.mod_access_changed();
@@ -715,15 +711,11 @@ impl Scene {
             (_, true) => 18,
             (_, false) => 19,
         };
-        let notice = presence(uid, action, Some(actor));
+        let notice = crate::network::Broadcast::new(1208, presence(uid, action, Some(actor)))?;
         if cursor.instance.is_some() {
-            offer(p, 1208, &notice)
+            notice.offer(p);
         } else {
-            for other in room.members.values() {
-                if other.peer.room_team() == p.room_team() {
-                    offer(&other.peer, 1208, &notice);
-                }
-            }
+            room.offer_team(p.room_team(), None, &notice);
         }
         Ok(())
     }
@@ -799,15 +791,26 @@ impl Scene {
         hud.replay_on_ping |= ready && hud.furniture;
         (hud.tutorial, ready && !hud.furniture)
     }
-    pub fn ping_hud(&self, peer: &Peer) -> (bool, bool) {
+    pub fn ping_hud(&self, peer: &Peer) -> io::Result<(bool, bool)> {
         let Ok(e) = self.entry(peer) else {
-            return (false, false);
+            return Ok((false, false));
         };
         let mut cursor = e.cursor.lock().unwrap();
-        (
+        if peer.room_team() == 0
+            && cursor.instance.is_none()
+            && cursor.location.as_ref().is_some_and(|(key, _)| {
+                crate::economy::permanent::moon_scene_has_collectibles(key.0)
+            })
+        {
+            let day = crate::economy::game_day::today();
+            if cursor.moon_notice_day != Some(day) {
+                cursor.refresh_moons(peer, day)?;
+            }
+        }
+        Ok((
             std::mem::take(&mut cursor.hud.furniture),
             std::mem::take(&mut cursor.hud.replay_on_ping),
-        )
+        ))
     }
     pub fn remember_intro_device(&self, peer: &Peer, state: i32) -> io::Result<()> {
         self.entry(peer)?.cursor.lock().unwrap().intro_device = Some(state);
@@ -920,6 +923,7 @@ impl Scene {
         publish_actor(&room, peer, kind, exclude_owner)
     }
     pub fn leave(&self, peer: &Peer) {
+        self.rooms.cancel_stage(peer);
         let mut players = self.players[peer.player.uid as usize % 64].lock().unwrap();
         if !players
             .get(&peer.player.uid)
@@ -934,7 +938,8 @@ impl Scene {
             self.mod_access_changed();
         }
         if let Some((key, room)) = cursor.location.take() {
-            self.detach(key, &room, peer, false);
+            self.detach(&room, peer, false);
+            self.rooms.release(key, peer);
             self.unsubscribe(peer, key.1, false);
         }
         self.unsubscribe(peer, cursor.world, true);
@@ -974,12 +979,6 @@ impl Scene {
         drop(cursor);
         self.transfer_selected(peer, packet.packet_id, key, status, req.target_player_label)
     }
-    pub fn stage_house(&self, key: Key, peer: &Peer, data: pb::SceneData, left: u32) {
-        let room = self.room(key);
-        let mut r = room.lock().unwrap();
-        r.garden = Some(Box::new(data));
-        r.like_budget.insert(peer.player.uid, left);
-    }
     pub fn take_plaza_deposit(&self, p: &Peer) -> bool {
         self.entry(p)
             .is_ok_and(|e| std::mem::take(&mut e.cursor.lock().unwrap().deposit_after_transfer))
@@ -988,13 +987,7 @@ impl Scene {
         let Some(room) = self.existing_room(key) else { return };
         let Ok(notice) = crate::network::Broadcast::new(id, body) else { return };
         let room = room.lock().unwrap();
-        let mut recipients = 0;
-        for m in room.members.values() {
-            if m.peer.room_team() == 0 && Some(m.peer.player.uid) != except {
-                notice.offer(&m.peer);
-                recipients += 1;
-            }
-        }
+        let recipients = room.offer_team(0, except, &notice);
         crate::telemetry::room_fanout(key.1, id, recipients);
     }
     pub(crate) fn publish_wish_beacon(&self, key: Key, notice: pb::PlaceMoonSpotNotice) {
@@ -1017,8 +1010,7 @@ impl Scene {
     }
     pub fn publish_beacon(&self, b: pb::MpBeacon) {
         let key = (b.scene_id, b.channel_label);
-        let handle = self.rooms[shard(key)].lock().unwrap().get(&key).cloned();
-        if let Some(handle) = handle {
+        if let Some(handle) = self.existing_room(key) {
             let mut r = handle.lock().unwrap();
             let owner = b.owner_id;
             let item = if b.status == 0 {
@@ -1063,7 +1055,7 @@ impl Scene {
             return peer.send(1202, packet_id, reply);
         }
         cursor.deposit_after_transfer = key.0 == 9999;
-        let old = cursor.location.as_ref().ok_or_else(gone)?.1.clone();
+        let old = &cursor.location.as_ref().ok_or_else(gone)?.1;
         if key == oldkey {
             let r = old.lock().unwrap();
             peer.send(1202, packet_id, reply)?;
@@ -1072,8 +1064,9 @@ impl Scene {
             return self.near_history(peer, &cursor);
         }
         let view = self
-            .detach(oldkey, &old, peer, oldkey.0 == key.0)
+            .detach(old, peer, oldkey.0 == key.0)
             .ok_or_else(gone)?;
+        self.rooms.release(oldkey, peer);
         *peer.active_flag.lock().unwrap() = None;
         if oldkey.1 != key.1 {
             self.unsubscribe(peer, oldkey.1, false);

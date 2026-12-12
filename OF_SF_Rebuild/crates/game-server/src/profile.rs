@@ -59,6 +59,11 @@ impl Profiles{
             EXISTS(SELECT FROM of_native_secondary_pin WHERE uid=p.uid) AS pin_open,
             EXISTS(SELECT FROM of_native_secondary_pin WHERE uid=p.uid AND verified_epoch=p.epoch) AS pin_verified,
             p.dye_pending,p.dye_misses,EXISTS(SELECT FROM of_native_permanent_codes WHERE uid=p.uid AND code='OFFULLSAVE') AS permanent_functions,
+            NOT EXISTS(SELECT FROM of_native_recovery WHERE uid=p.uid AND kind='discovery_index' AND key='v1')
+              AND (r.version IS DISTINCT FROM $2 OR EXISTS(SELECT FROM of_native_econ_items WHERE uid=p.uid)
+                   OR EXISTS(SELECT FROM of_native_econ_recruit_log WHERE uid=p.uid)) AS repair_discoveries,
+            (EXISTS(SELECT FROM of_native_learned_abilities WHERE uid=p.uid AND level>0)
+             OR EXISTS(SELECT FROM of_native_panel_state WHERE uid=p.uid AND octet_length(abilities)>0)) AS ability_progress,
             EXISTS(SELECT FROM of_native_bless_nodes WHERE uid=p.uid) AS blessing_progress,
             (SELECT device FROM of_native_intro t WHERE t.uid=p.uid) AS intro_device,
             p.phone_case,p.wallpaper,p.avatar_frame,p.pendant,p.party,p.world_selected,p.exploration_pet,
@@ -122,11 +127,20 @@ impl Profiles{
         }
         if row.get::<bool,_>("permanent_functions"){economy::permanent::functions(&mut main);}
         let furnishings=row.get::<bool,_>("furnishings");
-        let unchanged=row.get::<Option<bool>,_>("starter")==Some(true) && !furnishings && !repaired;
+        let starter_inventory=row.get::<Option<bool>,_>("starter")==Some(true);
+        // A pristine starter already has the permanent node items. Only earned
+        // ability levels can require a repair in this case.
+        let badges_repaired = (!starter_inventory || row.get::<bool,_>("ability_progress"))
+            && crate::story::badges::restore_effects(pool, peer, starter_inventory)
+                .await.map_err(io::Error::other)?;
+        let unchanged=starter_inventory && !furnishings && !repaired && !badges_repaired;
         economy::recovery::on_login(pool,peer,unchanged).await.map_err(io::Error::other)?;
         crate::dungeon::part_time::login(pool,peer,&mut main).await.map_err(io::Error::other)?;
         let prayer=economy::prayer::login(pool,peer,unchanged,&mut main).await.map_err(io::Error::other)?;
         let mut items=if unchanged{Vec::new()}else{economy::inventory(pool,uid).await.map_err(io::Error::other)?};
+        if row.get::<bool,_>("repair_discoveries") {
+            economy::repair_discoveries(pool, uid, peer.player.epoch, &items).await.map_err(io::Error::other)?;
+        }
         main.furniture_item_info.clear();
         if furnishings{
             let occupied=crate::housing::reserved(pool,uid).await.map_err(io::Error::other)?;
@@ -200,7 +214,7 @@ impl Profiles{
         Ok(())
     }
     pub async fn ping_hud(&self,pool:&PgPool,scene:&Scene,p:&Peer)->io::Result<()>{
-        let (unlock,replay)=scene.ping_hud(p);
+        let (unlock,replay)=scene.ping_hud(p)?;
         if unlock{send(p,1600,0,pb::PlayerUnlockFunctionNotice{status:1,unlock_functions:vec![warehouse::FURNITURE]})?}
         if replay{warehouse::replay(pool,p,false).await?}
         Ok(())

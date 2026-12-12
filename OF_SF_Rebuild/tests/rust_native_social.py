@@ -91,7 +91,7 @@ def run(args):
             assert rpc(sock,"SetArchiveInfo",key="ui.density",value="base").status==1
         # Occupy both permitted fallback connections. A third role can write
         # both new and existing keys while the two original row locks remain.
-        c,_=player("social-carol","好友丙")
+        c,carol=player("social-carol","好友丙")
         assert rpc(c,"SetArchiveInfo",key="ui.density",value="base").status==1
         with connection(dsn) as holder, ThreadPoolExecutor(2) as workers:
             holder("BEGIN")
@@ -137,10 +137,18 @@ def run(args):
             assert rpc(a,"GetArchiveInfo",key="ui.density").value=="alice"
             assert query(f"SELECT convert_from(value,'UTF8') FROM of_native_archive WHERE uid={alice} AND key=convert_to('ui.density','UTF8')")==["alice"]
         digest="~ofn1-"+sha256("of-private-name-v1\0strasse".encode()).hexdigest()
-        for k in (digest,"STRASSE",str(alice)):
+        full_width_uid=str(alice).translate(str.maketrans("0123456789","０１２３４５６７８９"))
+        for k in (digest,"STRASSE",str(alice),f"  {full_width_uid}\u3000"):
             hit=rpc(b,"FriendSearch",search_args=k)
             assert hit.status==1 and hit.data.nick_name=="Straße" and hit.data.is_online
-        assert rpc(b,"FriendSearch",search_args="4294967296").status==211
+        for k in ("4294967296", "查无此人"):
+            miss=rpc(b,"FriendSearch",search_args=k)
+            assert miss.status==pb.StatusCode_PLAYER_NOT_FOUND and not miss.HasField("data")
+        assert rpc(b,"FriendSearch",search_args=" \t ").status==pb.StatusCode_BAD_REQ
+        assert rpc(c,"ChangeNickName",nick_name="000000543210").status==pb.StatusCode_OK
+        assert rpc(b,"FriendSearch",search_args="000000543210").data.player_id==carol
+        assert rpc(c,"ChangeNickName",nick_name=str(alice)).status==pb.StatusCode_OK
+        assert rpc(b,"FriendSearch",search_args=str(alice)).data.player_id==alice
         assert rpc(a,"ChangePhoneBackground",phone_background=8055).status==1332
         assert rpc(a,"ChangePhoneBackground",phone_background=8001).phone_background==8001
         assert rpc(a,"ChangePhoneCase",phone_case=7001).phone_case==7001
@@ -234,6 +242,8 @@ def run(args):
         assert not rpc(b,"OtherPlayerInfo",player_id=alice).other_info.sign
         assert rpc(a,"OtherPlayerInfo",player_id=alice).other_info.sign=="私密签名"
         assert rpc(a,"FriendBlack",player_id=bob).status==1
+        search=rpc(b,"FriendSearch",search_args=str(alice))
+        assert search.status==1 and search.friend_status==pb.FriendStatus_BLACK and not search.data.sign
         assert rpc(b,"FriendAdd",player_id=alice).status==790
         assert rpc(b,"SendChatMsg",type=2,player_id=alice,text="test").status==790
         assert rpc(a,"FriendBlack",player_id=bob,is_remove=True).status==1

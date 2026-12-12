@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory, TemporaryFile
-from time import monotonic, sleep
+from time import monotonic, sleep, time
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
@@ -33,6 +33,8 @@ def run(args):
     env = dict(os.environ, OFSF_DATABASE_URL=dsn, OF_ACCOUNT_REGISTRATION="open", OFSF_REQUIRE_ACCOUNT_CHALLENGE="0")
     user = {"username": "story-test", "password": secrets.token_urlsafe(24)}
     visitor = {"username":"name-check","nickname":"Taken","password":secrets.token_urlsafe(20)}
+    login_items = {}
+    login_capacities = []
 
     def post(action, payload):
         with closing(http_client()) as c:
@@ -76,9 +78,20 @@ def run(args):
                     c.sendall(encode(MsgId.PlayerMainDataReq,b"",3))
                     frames=[]
                     tracker=[]
+                    login_items.clear()
+                    login_capacities.clear()
                     for _ in range(256):
                         h,body=receive(c)
                         frames.append(h.msg_id)
+                        if h.msg_id == MsgId.PackNotice:
+                            pack = pb.PackNotice.FromString(body)
+                            if pack.is_clear_temp_pack:
+                                login_capacities.append(pack.temp_pack_max_size)
+                            if not pack.is_clear_temp_pack:
+                                for detail in pack.items:
+                                    item = detail.main_item
+                                    if item.WhichOneof("item") == "base_item":
+                                        login_items[item.item_id] = item.base_item.num
                         if h.msg_id==1720:
                             tracker.append((len(frames)-1,[a.achieve_id for a in pb.AchieveNotice.FromString(body).achieves]))
                         if h.msg_id==1006: main=pb.PlayerMainDataRsp.FromString(body)
@@ -104,7 +117,7 @@ def run(args):
                 host.terminate()
                 host.wait(timeout=15)
 
-    def request(c, kind, n, **kw):
+    def request(c, kind, n, *, pack_notices=None, **kw):
         req = getattr(pb, kind + "Req")(**kw)
         c.sendall(encode(getattr(MsgId, kind + "Req"), req.SerializeToString(), n))
         notices = []
@@ -112,6 +125,8 @@ def run(args):
             head, body = receive(c)
             if head.msg_id == getattr(MsgId, kind + "Rsp") and head.packet_id == n:
                 return getattr(pb, kind + "Rsp").FromString(body), notices
+            if pack_notices is not None and head.msg_id == MsgId.PackNotice:
+                pack_notices.append(pb.PackNotice.FromString(body))
             notices.append(head.msg_id)
         raise AssertionError(kind)
 
@@ -121,6 +136,14 @@ def run(args):
         actor.pos.x, actor.pos.z, actor.pos.y = x, z, y
         c.sendall(encode(MsgId.PlayerSceneRecordReq, req.SerializeToString(), 0))
         next_msg(c, MsgId.PlayerSceneSyncDataNotice, pb.PlayerSceneSyncDataNotice)
+
+    def supply_chest(c, index, packet, *, cooldown=None):
+        before = int(time())
+        opened,_ = request(c,"TreasureBoxOpen",packet,treasure_box_index=index,loc_type=0,box_type=0)
+        assert opened.status == 1
+        if cooldown is not None:
+            assert before + cooldown <= opened.next_refresh_time // 1000 <= int(time()) + cooldown
+        return opened.next_refresh_time
 
     with TemporaryDirectory() as tmp, ExitStack() as cleanup:
         binary = Path(tmp) / args.server.name
@@ -142,6 +165,9 @@ def run(args):
                 raw.main_item.base_item.num=amounts[item]
                 blob=raw.SerializeToString().hex()
                 query(f"INSERT INTO of_native_econ_items VALUES({role},false,{item},decode('{blob}','hex')) ON CONFLICT(uid,instance,item_key) DO UPDATE SET payload=excluded.payload")
+        def quantity(role, item):
+            rows = query(f"SELECT encode(payload,'hex') FROM of_native_econ_inventory WHERE uid={role} AND NOT instance AND item_key={item}")
+            return pb.ItemDetail.FromString(bytes.fromhex(rows[0])).main_item.base_item.num if rows else 0
         story = {"quest_type": 1, "quest_id": 1000001}
         with restart(binary, new=True) as (c, uid, _, scene):
             assert scene.data.scene_id == 100
@@ -256,6 +282,7 @@ def run(args):
             assert request(c,"AcceptQuest",734,**chapter_two)[0].quest.quest_id==100022
             assert request(c,"ChangeSceneChannel",735,scene_id=1)[0].status==1
             next_msg(c, MsgId.SceneDataNotice, pb.SceneDataNotice)
+            first_chest = supply_chest(c,12,896,cooldown=14400)
             assert mechanism(736,1000221)==1
             assert request(c,"ManualFlagUnlock",823,flag_id=15101)[0].flag.flag_id==15101
             assert any(f.flag_id==15101 and f.status==0 for f in request(c,"ManualList",824)[0].flags)
@@ -291,18 +318,82 @@ def run(args):
             assert request(c,"AbilityBadgeAchieveReward",758,achieve_ids=[0])[0].status==12
             assert request(c,"PlayerAbilityLevelUp",759,ability_id=1010)[0].status==1340
             supply(uid,{102000001:1,103:60,100000008:1,301:1})
-            for lvl,cost in enumerate((10,20,30),1):
+            for lvl in range(1,4):
                 seq=835+lvl
-                upgraded,updates=request(c,"PlayerAbilityLevelUp",seq,ability_id=1010)
+                packets = []
+                upgraded,updates=request(c,"PlayerAbilityLevelUp",seq,ability_id=1010,pack_notices=packets)
                 assert upgraded.status==1 and upgraded.ability.level==lvl and 1400 in updates
                 amounts={i.main_item.item_id:i.main_item.base_item.num for i in upgraded.items}
-                assert amounts[103]==60-sum((10,20,30)[:lvl]) and amounts[110001010+lvl]==1
-                if lvl>1:
-                    assert amounts[110001009+lvl]==0
+                assert amounts == {103:60-sum((10,20,30)[:lvl]),110001010+lvl:1}
+                assert [{i.main_item.item_id:i.main_item.base_item.num for i in p.items} for p in packets] == [amounts]
+                assert all(quantity(uid, item) == 1 for item in range(110001011,110001011+lvl))
                 assert request(c,"PlayerAbilityLevelUp",seq,ability_id=1010)==(upgraded,[])
             assert request(c,"PlayerAbilityLevelUp",839,ability_id=1010)[0].status==1341
+            # Legacy pages may have retained permanent items while losing their
+            # activation records. A mixed reward must still deliver its tool.
+            base_capacity = request(c,"TempPackSort",899)[0].temp_pack.max_size
+            query(f"INSERT INTO of_native_badge_pages VALUES({uid},2,ARRAY[1,31,34]::bigint[]),"
+                  f"({uid},3,'{{}}'::bigint[]),({uid},4,'{{}}'::bigint[]) "
+                  "ON CONFLICT(uid,page) DO UPDATE SET nodes=excluded.nodes")
+            supply(uid, {302:3, 303:4, 304:5, 110020701:2, 120030011:0, 120030012:0,
+                         120040005:0, 120040007:0})
+            def activate(seq, page, box):
+                return request(c, "AbilityBadgePageBoxActive", seq, page=page, box_id=box)[0]
+            assert activate(920, 2, 38).status == 1
+            assert quantity(uid, 302) == 1 and quantity(uid, 110020701) == 2
+            assert request(c,"TempPackSort",921)[0].temp_pack.max_size == base_capacity
+            mixed = activate(922, 2, 4)
+            assert mixed.status == 1 and [i.main_item.item_id for i in mixed.items] == [1001001]
+            assert quantity(uid, 302) == 0 and quantity(uid, 100000014) == 1
+            assert not activate(923, 2, 4).items
+
+            # Earn the live tree manuals through their own prerequisites. Neither
+            # an unrelated page nor an unearned manual can unlock the ability.
+            for seq, page, box, ability in [(924, 3, 35, 30120), (926, 4, 14, 40070)]:
+                assert activate(seq, page, box).status == 1392
+                assert request(c, "PlayerAbilityLevelUp", seq+1, ability_id=ability)[0].status == 1340
+            assert activate(928, 3, 31).status == 1 and quantity(uid, 100001005) == 1
+            for seq, page, before, box, manual, ability in [
+                (930, 3, 34, 35, 120030012, 30120),
+                (934, 4, 11, 14, 120040007, 40070),
+            ]:
+                assert activate(seq, page, before).status == 1
+                unlocked = activate(seq+1, page, box)
+                assert unlocked.status == 1 and [i.main_item.item_id for i in unlocked.items] == [manual]
+                listed, notices = request(c, "PlayerAbilityList", seq+2)
+                assert 1616 in notices and {a.ability_id:a.level for a in listed.ability_list}[ability] == 0
+                assert not activate(seq+3, page, box).items
+                assert quantity(uid, 300+page) == 0 and quantity(uid, manual) == 1
+
+            supply(uid,{102000002:1,102000003:1,102000004:1,103:150})
+            # Movement is evaluated by the client from the effect item. Ensure
+            # its scene-limited sprint bonus stays distinct from the global one.
+            movement = {30110:(110031101, 106, [1,3]), 30120:(110031201, 106, []),
+                        40070:(110040701, 102, [])}
+            effect_rows = json.loads((args.legacy/"resources/data/PlayerAbility.json").read_bytes())
+            effects = {row.get("i_d"):row for row in effect_rows["player_ability"]["datas"]}
+            upgrades = (1020,1020,1030,1030,1040,1040,1040,30110,30120,30120,40040,40040,40070,40070)
+            for seq,ability in enumerate(upgrades,940):
+                packets = []
+                response,_ = request(c,"PlayerAbilityLevelUp",seq,ability_id=ability,pack_notices=packets)
+                assert response.status == 1
+                level = response.ability.level
+                if ability == 1040:
+                    assert any(p.temp_pack_max_size == base_capacity + level for p in packets)
+                    assert request(c,"TempPackSort",960+level)[0].temp_pack.max_size == base_capacity + level
+                if ability in movement:
+                    first, kind, scenes = movement[ability]
+                    effect = first + level - 1
+                    assert effects[effect]["new_unlock_ability_type"] == kind
+                    assert effects[effect].get("scene_i_ds", []) == scenes
+                    assert any(d.main_item.item_id == effect and d.main_item.base_item.num == 1
+                               for notice in packets for d in notice.items)
+            assert quantity(uid, 103) == 8
+            for item in (110031101,110031201,110031202,110040401,110040402,110040701,110040702):
+                assert quantity(uid,item) == 1
             # A migrated partial tree must respect adjacency, grant its first
             # unlocked node once, and survive a subsequent native restart.
+            supply(uid, {101000000:0})
             query(f"INSERT INTO of_native_badge_pages VALUES({uid},1,'{{}}'::bigint[]) ON CONFLICT(uid,page) DO UPDATE SET nodes=excluded.nodes")
             assert not request(c,"AbilityBadgeList",840,scene_id=1)[0].ability_badge_pages[0].active_box_ids
             node,_=request(c,"AbilityBadgePageBoxActive",841,page=1,box_id=31)
@@ -311,6 +402,8 @@ def run(args):
             assert mechanism(760,1000341)==3
             assert request(c,"ChangeSceneChannel",761,scene_id=1)[0].status==1
             next_msg(c,MsgId.SceneDataNotice,pb.SceneDataNotice)
+            assert supply_chest(c,12,910) == first_chest
+            second_chest = supply_chest(c,13,911,cooldown=12960)
             assert request(c,"AcceptQuest",762,**chapter_three)[0].quest.quest_id==100034
             assert mechanism(763,1000351)==3
             assert request(c,"NpcTalk",764,id=1000341,talk_type=0)[0].status==3
@@ -413,7 +506,27 @@ def run(args):
             repeat, events = request(c, "NpcTalk", 890, id=1000631, talk_type=1)
             assert repeat.status == 1 and MsgId.QuestNotice not in events and drinks() == supplies + 10
             assert request(c, "AcceptQuest", 891, **chapter_six)[0].quest.quest_id == 100064
+        # Old deployments drained previous tiers and could lose fixed node items.
+        supply(uid,{110001011:0,110001012:0,110001021:2,110001030:0,110001041:0,110001042:0,
+                    110031201:0,110040401:0,110040701:0,101000004:0,110010701:0,110020701:0})
+        imported = pb.PlayerAbilityListRsp(status=1)
+        imported.ability_list.add(ability_id=1020,level=3)
+        snapshot = imported.SerializeToString().hex()
+        query(f"INSERT INTO of_native_panel_state(uid,abilities,gallery,tiers,wishes) VALUES({uid},decode('{snapshot}','hex'),'','','')")
+        repaired = {110001011:1,110001012:1,110001013:1,110001021:2,110001022:1,110001023:1,
+                    110001024:0,110001030:1,110001031:1,110001032:0,110001041:1,110001042:1,110001043:1,
+                    110031201:1,110031202:1,110031203:0,110040401:1,110040402:1,110040403:0,
+                    110040701:1,110040702:1,110040703:0,
+                    101000004:1,110010701:0,110020701:1}
         with restart(binary) as (c,_,main,_):
+            assert {item:login_items.get(item,0) for item in repaired} == repaired
+            assert {item:quantity(uid,item) for item in repaired} == repaired
+            abilities = {a.ability_id:a.level for a in request(c,"PlayerAbilityList",770)[0].ability_list}
+            assert {k:abilities[k] for k in (1010,1020,1030,1040,30120,40070)} == {
+                1010:3,1020:3,1030:2,1040:3,30120:2,40070:2}
+            # Three earned 1040 tiers, less the inactive first-page slot.
+            assert login_capacities[0] == base_capacity + 3 - 1
+            assert request(c,"TempPackSort",964)[0].temp_pack.max_size == login_capacities[0]
             assert any({1000002,1000003,1000004,1000005}<=set(ch.rewarded_story_ids) for ch in main.quest_detail.chapters)
             assert any(q.quest_id == 100064 and q.status == 1 for q in main.quest_detail.quests)
             assert request(c,"ClaimQuestReward",773,**chapter_three)[0].status==207
@@ -425,6 +538,9 @@ def run(args):
             assert request(c,"ChangeSceneChannel",744,scene_id=1)[0].status==1
             snapshot=next_msg(c,MsgId.SceneDataNotice,pb.SceneDataNotice)
             assert any(a.area_id==1001 and a.area_state==1 for a in snapshot.data.areas)
+            assert supply_chest(c,12,912) == first_chest
+            assert supply_chest(c,13,913) == second_chest
+            supply_chest(c,14,914,cooldown=12960)
         assert query(f"SELECT step||':'||awarded||':'||claimed FROM of_native_intro WHERE uid={uid}") == ["4:true:true"]
         assert query("SELECT count(*) FROM of_native_econ_recruit_log WHERE source_origin='tutorial'") == ["1"]
         legacy_step=pb.Quest(quest_id=101066,status=3,complete_count=1)
@@ -436,6 +552,7 @@ def run(args):
         query(f"UPDATE of_native_players SET imported_quest_receipt=true,story_repair_due=true WHERE uid={uid}")
         with restart(binary):
             assert query(receipt)==["0"]
+            assert {item:login_items.get(item,0) for item in repaired} == repaired
         query(f"UPDATE of_native_players SET imported_quest_receipt=false,story_repair_due=true WHERE uid={uid}")
         with restart(binary):
             assert query(receipt)==["1"]
@@ -445,7 +562,7 @@ def run(args):
             assert query(receipt)==["1"]
             raw=query(f"SELECT encode(payload,'hex') FROM of_native_econ_inventory WHERE uid={uid} AND item_key=100000040 AND NOT instance")[0]
             assert pb.ItemDetail.FromString(bytes.fromhex(raw)).main_item.base_item.num==0
-    print("PASS early-story arrivals through story six, handbook, badges, recruitment, newcomer rewards and historical unlock repair with import and replay guards across eight launches.")
+    print("PASS early-story arrivals through story six, handbook, recruitment, newcomer rewards, and persistent star-tree effects and chest refresh across eight launches.")
 
 
 if __name__ == "__main__":

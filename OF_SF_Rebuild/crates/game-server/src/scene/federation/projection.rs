@@ -103,6 +103,18 @@ impl RemoteView {
         self.enters.get_or_init(|| frames(None, Some(self)))
             .offer(peer, crate::profile::roster::restored(&peer.resource_version));
     }
+
+    pub(in crate::scene) fn resume(previous: Option<&Self>, current: Option<&Self>, peer: &Peer) {
+        match (previous, current) {
+            (None, None) => {}
+            (None, Some(view)) => view.enter(peer),
+            (Some(a), Some(b)) if std::ptr::eq(a, b) => {}
+            _ => frames(previous, current).offer(
+                peer,
+                crate::profile::roster::restored(&peer.resource_version),
+            ),
+        }
+    }
 }
 
 pub(super) fn frames(before: Option<&RemoteView>, after: Option<&RemoteView>) -> Frames {

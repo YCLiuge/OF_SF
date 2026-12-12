@@ -1,6 +1,7 @@
 use super::*;
+mod quota;
+pub(crate) use crate::economy::game_day::today as day;
 use crate::economy::{catalog as inventory, prayer};
-use std::time::{SystemTime, UNIX_EPOCH};
 const TYPES: [&str; 6] = ["flower", "wood", "stone", "butterfly", "water", "pick"];
 type Limit = (u32, u32);
 #[derive(Default)]
@@ -81,14 +82,6 @@ pub(super) fn load(dir: &Path) -> Result<(), sqlx::Error> {
     RULES
         .set(g)
         .map_err(|_| invalid("duplicate gathering resources"))
-}
-pub(crate) fn day() -> i64 {
-    ((SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        + 3 * 3600)
-        / 86400) as i64
 }
 pub(crate) async fn chest_fragments(
     tx: &mut Tx<'_>,
@@ -206,10 +199,27 @@ async fn tool(tx: &mut Tx<'_>, uid: i64, actor: Option<pb::SceneCharacter>) -> R
         return Ok(0);
     };
     let key: i64 = {
-        let row:(bool,Option<Vec<u8>>)=sqlx::query_as("SELECT main_snapshot IS NULL,(SELECT payload FROM of_native_econ_characters WHERE uid=p.uid AND character_id=$2) FROM of_native_players p WHERE uid=$1").bind(uid).bind(i64::from(actor.char_id)).fetch_one(&mut **tx).await?;
-        if let Some(b) = row.1 {
+        // Prefer the changed character. Older saves can have only a main snapshot.
+        let (delta, snapshot): (Option<Vec<u8>>, Option<Vec<u8>>) = sqlx::query_as(
+            "SELECT c.payload, CASE WHEN c.uid IS NULL THEN p.main_snapshot END
+             FROM of_native_players p LEFT JOIN of_native_econ_characters c
+             ON c.uid=p.uid AND c.character_id=$2 WHERE p.uid=$1",
+        )
+        .bind(uid)
+        .bind(i64::from(actor.char_id))
+        .fetch_one(&mut **tx)
+        .await?;
+        if let Some(b) = delta {
             i64::from(decode::<pb::Character>(&b)?.gather_weapon)
-        } else if row.0 {
+        } else if let Some(raw) = snapshot {
+            i64::from(
+                decode::<pb::PlayerMainDataRsp>(&raw)?
+                    .characters
+                    .iter()
+                    .find(|c| c.character_id == actor.char_id)
+                    .map_or(0, |c| c.gather_weapon),
+            )
+        } else {
             static STARTER: OnceLock<Map<u32, u32>> = OnceLock::new();
             let r = STARTER.get_or_init(|| {
                 pb::PlayerMainDataRsp::decode(
@@ -222,10 +232,11 @@ async fn tool(tx: &mut Tx<'_>, uid: i64, actor: Option<pb::SceneCharacter>) -> R
                 .collect()
             });
             i64::from(*r.get(&actor.char_id).unwrap_or(&0))
-        } else {
-            0
         }
     };
+    if key == 0 {
+        return Ok(0);
+    }
     let raw: Option<Vec<u8>> = sqlx::query_scalar(
         "SELECT payload FROM of_native_econ_inventory WHERE uid=$1 AND instance AND item_key=$2",
     )
@@ -290,31 +301,19 @@ async fn perform(
             return Ok(1444);
         }
     }
-    let Some(entries) = g.rewards.get(&(point.reward as u32, point.is_lucky)) else {
-        return Ok(3);
-    };
-    let Some(&cap) = g.caps.get(&(sid, kind)) else {
+    let (Some(&cap), Some(&global)) = (g.caps.get(&(sid, kind)), g.group.get(kind as usize)) else {
         return Ok(12);
     };
-    let mut counts = vec![];
-    for (scope, place, caps) in [(0, sid, cap), (1, 0, g.group[kind as usize])] {
-        let raw:Option<(i64,i64,i64,i64)>=sqlx::query_as("SELECT total,day,used,lucky FROM of_native_gather_counts WHERE uid=$1 AND scope=$2 AND place=$3 AND kind=$4").bind(uid).bind(scope).bind(i64::from(place)).bind(kind as i32).fetch_optional(&mut **tx).await?;
-        let (total, day, used, lucky) = raw.unwrap_or_default();
-        let (used, lucky) = if day == now { (used, lucky) } else { (0, 0) };
-        if used >= i64::from(caps.0) || (point.is_lucky && lucky >= i64::from(caps.1)) {
-            return Ok(1445);
-        }
-        counts.push((
-            scope,
-            place,
-            pb::GatherLimit {
-                gather_type: kind,
-                gather_num: (total as u32).saturating_add(1),
-                gather_limit_num: (used + 1) as u32,
-                lucky_gather_limit_num: lucky as u32 + u32::from(point.is_lucky),
-            },
-        ));
-    }
+    let mut counts = quota::Quota::load(tx, uid, sid, kind, now).await?;
+    // The client rolls the bonus. Normal-only points never spend a lucky use.
+    let reward = point.reward as u32;
+    let bonus = point.is_lucky && g.rewards.contains_key(&(reward, true));
+    let Some(lucky) = counts.try_gather(cap, global, bonus) else {
+        return Ok(1445);
+    };
+    let Some(entries) = g.rewards.get(&(reward, lucky)) else {
+        return Ok(3);
+    };
     let picks = entries
         .iter()
         .map(|&(id, n)| {
@@ -338,38 +337,17 @@ async fn perform(
         }
         Err(s) => return Ok(s),
     }
-    for &(scope, place, v) in &counts {
-        sqlx::query("INSERT INTO of_native_gather_counts VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(uid,scope,place,kind) DO UPDATE SET total=excluded.total,day=excluded.day,used=excluded.used,lucky=excluded.lucky").bind(uid).bind(scope).bind(i64::from(place)).bind(kind as i32).bind(i64::from(v.gather_num)).bind(now).bind(i64::from(v.gather_limit_num)).bind(i64::from(v.lucky_gather_limit_num)).execute(&mut **tx).await?;
-    }
+    let [local, group] = counts.save(tx).await?;
     r.item_level = 1;
     r.scene_gather_limit = Some(pb::SceneGatherLimit {
         scene_id: sid,
-        gather_limits: vec![counts[0].2],
+        gather_limits: vec![local],
     });
     r.group_gather_limit = Some(pb::GroupGatherLimit {
         gather_group_id: 0,
-        gather_limit: Some(counts[1].2),
+        gather_limit: Some(group),
     });
-    let cfg = get()?;
-    let career = &cfg.careers[&6];
-    let mut changed = vec![];
-    for &(id, n) in entries {
-        let Some(row) = career.recipes.get(&id) else {
-            continue;
-        };
-        crafts::add_book(tx, uid, 6, id, n).await?;
-        for goal in list(row, career.recipe_tasks) {
-            let aid = num(goal, "achieve_condition_i_d", 0);
-            let max = num(&cfg.goals[&aid], "count_param", 0);
-            let count:Option<i64>=sqlx::query_scalar("INSERT INTO of_native_econ_achievements VALUES($1,$2,least($3,$4)) ON CONFLICT(uid,achievement) DO UPDATE SET count=least(of_native_econ_achievements.count+$3,$4) WHERE of_native_econ_achievements.count<$4 RETURNING count").bind(uid).bind(i64::from(aid)).bind(i64::from(n)).bind(i64::from(max)).fetch_optional(&mut **tx).await?;
-            if let Some(count) = count {
-                changed.push(pb::Achieve {
-                    achieve_id: aid,
-                    count: count as u64,
-                });
-            }
-        }
-    }
+    let changed = pictorial::gather_progress(tx, uid, entries).await?;
     if !changed.is_empty() {
         out.push((
             1378,

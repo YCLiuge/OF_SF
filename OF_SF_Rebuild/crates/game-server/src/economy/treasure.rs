@@ -1,5 +1,8 @@
 use super::{invalid, Tx};
 mod archaeology;
+pub(super) use archaeology::illustrated_items;
+#[cfg(test)]
+pub(super) use archaeology::illustration_regression;
 mod requests;
 pub(crate) use requests::treasure_request;
 use crate::proto::{item_info::Item, ItemDetail, ItemInfo, TreasureInstance};

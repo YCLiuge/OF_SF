@@ -13,13 +13,31 @@ pub(crate) async fn enroll(tx: &mut Tx<'_>, uid: i64) -> Result<(), sqlx::Error>
     sqlx::query("INSERT INTO of_native_econ_removed SELECT $1,false,unnest($2::bigint[]) ON CONFLICT DO NOTHING").bind(uid).bind(manuals).execute(&mut **tx).await?;
     Ok(())
 }
-async fn owns(tx: &mut Tx<'_>, uid: i64, conditions: &[u32]) -> Result<BTreeSet<u32>> {
+async fn owns<'e>(
+    db: impl sqlx::Executor<'e, Database=sqlx::Postgres>,
+    uid: i64,
+    conditions: &[u32],
+) -> Result<BTreeSet<u32>> {
     let terms: Vec<_> = conditions.iter().copied().map(i64::from).collect();
     let manuals: Vec<_> = conditions
         .iter()
         .map(|id| i64::from(rules().manuals[id]))
         .collect();
-    let row=sqlx::query("SELECT full_teaching,ARRAY(SELECT achievement FROM of_native_econ_achievements WHERE uid=$1 AND achievement=ANY($2) AND count>0) AS achieved,ARRAY(SELECT payload FROM of_native_econ_inventory WHERE uid=$1 AND NOT instance AND item_key=ANY($3)) AS manuals FROM of_native_players WHERE uid=$1").bind(uid).bind(terms).bind(manuals).fetch_one(&mut **tx).await?;
+    let row = sqlx::query(
+        "SELECT full_teaching,
+             CASE WHEN NOT full_teaching THEN ARRAY(
+                 SELECT achievement FROM of_native_econ_achievements
+                 WHERE uid=$1 AND achievement=ANY($2) AND count>0) END AS achieved,
+             CASE WHEN NOT full_teaching THEN ARRAY(
+                 SELECT payload FROM of_native_econ_inventory
+                 WHERE uid=$1 AND NOT instance AND item_key=ANY($3)) END AS manuals
+         FROM of_native_players WHERE uid=$1",
+    )
+    .bind(uid)
+    .bind(terms)
+    .bind(manuals)
+    .fetch_one(db)
+    .await?;
     if row.get::<bool, _>("full_teaching") {
         return Ok(conditions.iter().copied().collect());
     }
@@ -53,9 +71,8 @@ pub(crate) async fn login_notice(
         return Ok(());
     }
     let cfg = rules();
-    let mut tx = db.begin().await?;
     let owned = owns(
-        &mut tx,
+        db,
         uid,
         &cfg.manuals.keys().copied().collect::<Vec<_>>(),
     )
@@ -87,7 +104,7 @@ pub(crate) async fn login_notice(
     )
     .bind(uid)
     .bind(now)
-    .fetch_all(&mut *tx)
+    .fetch_all(db)
     .await?;
     for (clip, when) in learned {
         if cfg
@@ -143,10 +160,9 @@ pub(super) async fn handle(db: &PgPool, p: &Peer, q: &Packet, h: &Here) -> Resul
             crate::telemetry::action_repeat(uid, q.msg_id);
             return p.gesture_receipts.ack(p, q, digest);
         }
-        let mut tx = db.begin().await?;
-        let owned = owns(&mut tx, i64::from(uid), &cfg.study[&k]).await?;
+        let owned = owns(db, i64::from(uid), &cfg.study[&k]).await?;
         if owned.is_empty() {
-            let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM of_native_studied_actions WHERE uid=$1 AND clip=$2 AND expires>$3)").bind(i64::from(uid)).bind(i64::from(k)).bind(stamp()).fetch_one(&mut *tx).await?;
+            let ok:bool=sqlx::query_scalar("SELECT EXISTS(SELECT FROM of_native_studied_actions WHERE uid=$1 AND clip=$2 AND expires>$3)").bind(i64::from(uid)).bind(i64::from(k)).bind(stamp()).fetch_one(db).await?;
             if !ok {
                 return reply(p, q, status(1331));
             }
@@ -269,10 +285,10 @@ async fn learn(db: &PgPool, p: &Peer, q: &Packet, h: &Here) -> Result<()> {
     if !offered() {
         return reply(p, q, status(1334));
     }
-    if owns(&mut tx, i64::from(teacher), terms).await?.is_empty() {
+    if owns(&mut *tx, i64::from(teacher), terms).await?.is_empty() {
         return reply(p, q, status(1331));
     }
-    if !owns(&mut tx, i64::from(learner), terms).await?.is_empty() {
+    if !owns(&mut *tx, i64::from(learner), terms).await?.is_empty() {
         return reply(p, q, status(570));
     }
     let now = stamp();

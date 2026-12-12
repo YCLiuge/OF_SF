@@ -1,6 +1,7 @@
 //! Moonstone pages, configured node grants, and the exploration ability ledger.
 //! Untouched characters share the original realm's fully opened starter tree.
 mod ability;
+pub(crate) use ability::levels as ability_levels;
 use super::{native, send, Frames, Tx};
 use crate::{
     economy::{self, payments::Trade},
@@ -50,6 +51,93 @@ struct Rules {
 static RULES: LazyLock<Rules> = LazyLock::new(|| {
     serde_json::from_str(include_str!("badges.json")).expect("checked Moonstone catalog")
 });
+const SPRINT_UNLOCK: u32 = 101000004;
+
+fn permanent_node_item(id: u32) -> Result<bool> {
+    // Sprint is stored as currency even though it unlocks a permanent action.
+    use pb::EBagItemTag::{AbilityItem, UnlockAbilityItem, UnlockItem};
+    Ok(id == SPRINT_UNLOCK
+        || matches!(
+            economy::item_tag(id)?.and_then(|tag| pb::EBagItemTag::try_from(tag).ok()),
+            Some(UnlockItem | AbilityItem | UnlockAbilityItem)
+        ))
+}
+
+async fn active_pages(tx: &mut Tx<'_>, uid: i64) -> Result<Map<u32, Vec<u32>>> {
+    let mut pages: Map<_, _> = RULES
+        .pages
+        .iter()
+        .map(|(&id, page)| {
+            let active = page
+                .boxes
+                .iter()
+                .filter_map(|(&id, node)| (!node.grant.is_empty()).then_some(id))
+                .collect();
+            (id, active)
+        })
+        .collect();
+    let custom: Vec<(i64, Vec<i64>)> =
+        sqlx::query_as("SELECT page,nodes FROM of_native_badge_pages WHERE uid=$1")
+            .bind(uid)
+            .fetch_all(&mut **tx)
+            .await?;
+    for (page, nodes) in custom {
+        pages.insert(page as u32, nodes.into_iter().map(|v| v as u32).collect());
+    }
+    Ok(pages)
+}
+
+pub(crate) async fn restore_effects(
+    pool: &PgPool,
+    p: &Peer,
+    starter_inventory: bool,
+) -> Result<bool> {
+    use std::sync::atomic::Ordering;
+    // Repeated main-data requests on the same peer reuse the repaired inventory.
+    // A failed transaction must leave the next request free to retry.
+    if p.badge_effects_checked.load(Ordering::Acquire) {
+        return Ok(false);
+    }
+    let uid = i64::from(p.player.uid);
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT uid FROM of_native_players WHERE uid=$1 AND epoch=$2 FOR NO KEY UPDATE")
+        .bind(uid)
+        .bind(p.player.epoch)
+        .fetch_one(&mut *tx)
+        .await?;
+    let mut effects = ability::earned_effects(&mut tx, uid).await?;
+    // The current starter warehouse already contains every permanent node item.
+    if !starter_inventory {
+        for (page, nodes) in active_pages(&mut tx, uid).await? {
+            let Some(page) = RULES.pages.get(&page) else {
+                continue;
+            };
+            for &(id, _) in nodes
+                .iter()
+                .filter_map(|node| page.boxes.get(node))
+                .flat_map(|node| &node.grant)
+            {
+                if permanent_node_item(id)? {
+                    effects.insert(id);
+                }
+            }
+        }
+    }
+    let mut repaired = false;
+    if !effects.is_empty() {
+        let keys: Vec<_> = effects.iter().copied().map(i64::from).collect();
+        let mut trade = Trade::load(&mut tx, uid, &keys).await?;
+        let restored = ability::fill_effects(&mut trade, effects)
+            .map_err(|status| anyhow!("badge effect repair returned {status}"))?;
+        if !restored.is_empty() {
+            trade.save(&mut tx, uid).await?;
+            repaired = true;
+        }
+    }
+    tx.commit().await?;
+    p.badge_effects_checked.store(true, Ordering::Release);
+    Ok(repaired)
+}
 
 async fn save_page(tx: &mut Tx<'_>, uid: i64, page: u32, nodes: Vec<u32>) -> Result<()> {
     sqlx::query("INSERT INTO of_native_badge_pages VALUES($1,$2,$3) ON CONFLICT(uid,page) DO UPDATE SET nodes=excluded.nodes")
@@ -90,27 +178,7 @@ struct State {
 }
 impl State {
     async fn load(tx: &mut Tx<'_>, uid: i64) -> Result<Self> {
-        let mut pages: Map<_, _> = RULES
-            .pages
-            .iter()
-            .map(|(&id, p)| {
-                (
-                    id,
-                    p.boxes
-                        .iter()
-                        .filter_map(|(&id, n)| (!n.grant.is_empty()).then_some(id))
-                        .collect(),
-                )
-            })
-            .collect();
-        let custom: Vec<(i64, Vec<i64>)> =
-            sqlx::query_as("SELECT page,nodes FROM of_native_badge_pages WHERE uid=$1")
-                .bind(uid)
-                .fetch_all(&mut **tx)
-                .await?;
-        for (page, nodes) in custom {
-            pages.insert(page as u32, nodes.into_iter().map(|v| v as u32).collect());
-        }
+        let pages = active_pages(tx, uid).await?;
         let history:Vec<(String,i64)>=sqlx::query_as("SELECT system,key FROM of_native_goal_claims WHERE uid=$1 AND system IN ('badge_page','badge_achieve')").bind(uid).fetch_all(&mut **tx).await?;
         let mut claimed = Set::new();
         let mut rewarded = Set::new();
@@ -270,9 +338,14 @@ async fn grant(
     cost: Option<pb::ItemDetail>,
     out: &mut Frames,
 ) -> Result<Vec<pb::ItemDetail>> {
-    let (items, frames) = economy::code_rewards(tx, uid, rewards)
-        .await?
-        .map_err(|e| anyhow!("badge award returned {e}"))?;
+    let (items, frames) = if rewards.is_empty() {
+        // The node may only need to publish its cost for an older inventory.
+        (Vec::new(), Vec::new())
+    } else {
+        economy::code_rewards(tx, uid, rewards)
+            .await?
+            .map_err(|e| anyhow!("badge award returned {e}"))?
+    };
     let mut pack = pb::PackNotice {
         status: 1,
         items: cost.into_iter().collect(),
@@ -287,17 +360,21 @@ async fn grant(
         }
     }
     if !pack.items.is_empty() {
+        crate::dungeon::bag::ability_capacity(tx, uid, &mut pack).await?;
         out.insert(0, native(1400, 0, pack));
     }
-    for (item, _) in rewards {
+    Ok(items)
+}
+async fn unlock_node(tx: &mut Tx<'_>, uid: i64, node: &Node, out: &mut Frames) -> Result<()> {
+    // A pre-existing item can still be missing its learned ability or menu entry.
+    for (item, _) in &node.grant {
         if let Some(&ability) = RULES.learn.get(item) {
             if sqlx::query("INSERT INTO of_native_learned_abilities(uid,ability) VALUES($1,$2) ON CONFLICT DO NOTHING").bind(uid).bind(i64::from(ability)).execute(&mut **tx).await?.rows_affected()==1{
                 out.push(native(1616,0,pb::PlayerAbilityUnlockNotice{status:1,ability_id:ability}));
             }
         }
     }
-    add_functions(tx, uid, rewards.iter().map(|r| r.0).collect(), out).await?;
-    Ok(items)
+    add_functions(tx, uid, node.grant.iter().map(|r| r.0).collect(), out).await
 }
 async fn activate(
     tx: &mut Tx<'_>,
@@ -338,7 +415,18 @@ async fn activate(
         return Ok(r);
     }
     let (item, qty) = node.cost;
-    let mut stock = Trade::load(tx, uid, &[i64::from(item)]).await?;
+    // Use the payment read under the player lock to check legacy inventories.
+    let mut permanent = Vec::new();
+    for &(id, _) in &node.grant {
+        if permanent_node_item(id)? {
+            permanent.push(id);
+        }
+    }
+    let keys: Vec<_> = std::iter::once(item)
+        .chain(permanent.iter().copied())
+        .map(i64::from)
+        .collect();
+    let mut stock = Trade::load(tx, uid, &keys).await?;
     if stock.balance(item) < qty {
         r.status = 13;
         return Ok(r);
@@ -350,8 +438,11 @@ async fn activate(
         .current(item)
         .cloned()
         .ok_or_else(|| anyhow!("missing badge payment stack"))?;
+    let mut rewards = node.grant.clone();
+    rewards.retain(|(id, _)| !permanent.contains(id) || stock.balance(*id) == 0);
     stock.save(tx, uid).await?;
-    r.items = grant(tx, uid, &node.grant, Some(amount), out).await?;
+    r.items = grant(tx, uid, &rewards, Some(amount), out).await?;
+    unlock_node(tx, uid, node, out).await?;
     let mut boxes = s.pages[&q.page].clone();
     boxes.push(q.box_id);
     boxes.sort_unstable();

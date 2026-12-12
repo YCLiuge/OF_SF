@@ -10,27 +10,17 @@ impl Scene {
         let (_, room) = c.location.as_ref().ok_or_else(gone)?;
         let mut r = room.lock().unwrap();
         let owner = r.members.get_mut(&p.player.uid).ok_or_else(gone)?;
-        let mut view = owner.view.clone();
+        // Multiplayer round life is transient. Never persist it into the public actor.
+        let mut preview = (scope < 0).then(|| owner.view.clone());
+        let view = preview.as_mut().unwrap_or(&mut owner.view);
         if let Some(team) = &mut view.team {
             crate::dungeon::life::apply(team, down);
         }
-        if scope >= 0 {
-            owner.view = view.clone();
-        }
-        let wire = presence(p.player.uid, 8, Some(view.clone()));
-        let compatible = if crate::profile::roster::scene_player(&mut view) {
-            presence(p.player.uid, 8, Some(view))
+        if let Some(preview) = preview {
+            r.publish_view(p, 8, false, &preview)
         } else {
-            wire.clone()
-        };
-        for m in r
-            .members
-            .values()
-            .filter(|m| m.peer.room_team() == p.room_team())
-        {
-            offer(&m.peer, 1208, if m.restored { &wire } else { &compatible });
+            publish_actor(&r, p, 8, false)
         }
-        Ok(())
     }
     pub fn dungeon(&self, p: &Peer) -> Option<u32> {
         self.entry(p)
@@ -60,14 +50,16 @@ impl Scene {
         *p.active_flag.lock().unwrap() = None;
         let entry = self.entry(p)?;
         let mut c = entry.cursor.lock().unwrap();
-        let (key, old) = c.location.clone().ok_or_else(gone)?;
+        let &(key, ref old) = c.location.as_ref().ok_or_else(gone)?;
         if c.instance.is_some() {
             let mut room = old.lock().unwrap();
             let m = room.members.get_mut(&p.player.uid).ok_or_else(gone)?;
             m.view.team = Some(team);
             return Ok(());
         }
-        let home = self.detach(key, &old, p, false).ok_or_else(gone)?;
+        // Keep the home reservation (including its garden) while the player
+        // is hidden in a private room. Returning reuses it, disconnect releases it.
+        let home = self.detach(old, p, false).ok_or_else(gone)?;
         let mut view = home.clone();
         view.team = Some(team);
         let mut room = Room::default();

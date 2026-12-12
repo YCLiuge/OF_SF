@@ -55,11 +55,7 @@ impl Mount {
         let (id, body) = self.event(rider, sitting);
         let event =
             crate::network::Broadcast::new(id, body).expect("server-encoded passenger event");
-        for (&uid, m) in &room.members {
-            if m.peer.room_team() == 0 && (echo || uid != rider) {
-                event.offer(&m.peer);
-            }
-        }
+        room.offer_team(0, (!echo).then_some(rider), &event);
     }
 }
 fn equipment(member: &Member, kind: Support) -> Option<u32> {
@@ -108,15 +104,42 @@ pub(super) fn refresh(room: &mut Room, uid: u32) {
         .collect();
     release(room, deletions)
 }
-pub(super) fn snapshot(room: &Room, data: &mut pb::SceneData) -> HashMap<u32, u32> {
+fn public_riders(room: &Room) -> impl Iterator<Item = (u32, Mount)> + '_ {
+    room.audience(0, None).filter_map(|member| {
+        let seat = member.mount?;
+        let owner = room.members.get(&seat.owner)?;
+        (owner.peer.room_team() == 0).then_some((member.peer.player.uid, seat))
+    })
+}
+pub(super) fn vehicle_items(room: &Room) -> HashMap<u32, u32> {
+    if room.passengers == 0 {
+        return HashMap::new();
+    }
+    public_riders(room)
+        .filter(|(_, seat)| seat.kind == Support::Vehicle)
+        .map(|(_, seat)| (seat.owner, seat.item))
+        .collect()
+}
+pub(super) fn snapshot(room: &Room, team: u32, data: &mut pb::SceneData) -> HashMap<u32, u32> {
+    // Chairs, outfit supports and vehicles belong to the public scene only.
+    if team != 0 {
+        return HashMap::new();
+    }
+    data.chair_info_list
+        .extend(room.audience(0, None).filter_map(|m| {
+            m.seat.map(|(chair_id, seat_id)| pb::ChairInfo {
+                chair_id,
+                seat_id,
+                player_id: m.peer.player.uid,
+            })
+        }));
     if room.passengers == 0 {
         return HashMap::new();
     }
     let mut fashion = BTreeMap::new();
     let mut mounted = HashMap::new();
     let mut vehicles = BTreeMap::<u32, pb::VehicleInfo>::new();
-    for (&uid, m) in &room.members {
-        let Some(seat) = m.mount else { continue };
+    for (uid, seat) in public_riders(room) {
         match seat.kind {
             Support::Vehicle => {
                 mounted.insert(seat.owner, seat.item);
@@ -159,7 +182,7 @@ impl Scene {
         let room = self.existing_room(key)?;
         let r = room.lock().unwrap();
         equipment(
-            r.members.get(&uid)?,
+            r.members.get(&uid).filter(|m| m.peer.room_team() == 0)?,
             if vehicle {
                 Support::Vehicle
             } else {

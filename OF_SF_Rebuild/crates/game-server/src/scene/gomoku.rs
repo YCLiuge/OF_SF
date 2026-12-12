@@ -48,9 +48,11 @@ impl Board {
             .map_or(0, |(&id, _)| id)
     }
     fn notice(&self, id: u32, msg: impl Message) {
-        let bytes = wire(msg);
+        let Ok(notice) = crate::network::Broadcast::new(id, wire(msg)) else {
+            return;
+        };
         for (_, p) in self.seats.values() {
-            offer(p, id, &bytes)
+            notice.offer(p);
         }
     }
     fn finish(&mut self, winner: u32, reason: i32) {
@@ -227,9 +229,6 @@ impl Scene {
         }
     }
     pub fn board(&self, key: Key, p: &Peer, q: Query, span: u64, exists: bool) -> Answer {
-        if !exists {
-            return status(1706);
-        }
         let Some(room) = self.existing_room(key) else {
             return status(3);
         };
@@ -238,9 +237,12 @@ impl Scene {
         if !r
             .members
             .get(&uid)
-            .is_some_and(|m| m.peer.generation == p.generation)
+            .is_some_and(|m| m.peer.generation == p.generation && m.peer.room_team() == 0)
         {
             return status(3);
+        }
+        if !exists {
+            return status(1706);
         }
         let id = q.id;
         if let Some(b) = r.boards.get_mut(&id) {
