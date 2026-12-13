@@ -9,6 +9,7 @@ pub(crate) mod federation;
 mod furniture_view;
 pub(crate) mod gomoku;
 mod instance;
+mod loading;
 mod messages;
 mod mod_view;
 pub(crate) use mod_view::{ModAuthority, ModFeed, ModKey, ModScope};
@@ -64,6 +65,7 @@ type Shards<K, V> = [Mutex<HashMap<K, V>>; 64];
 struct Member {
     peer: Peer,
     mod_generation: u64,
+    public_visit: u64,
     restored: bool,
     seat: Option<(i64, i32)>,
     mount: Option<passengers::Mount>,
@@ -72,6 +74,7 @@ struct Member {
 }
 #[derive(Default)]
 struct Room {
+    history: loading::History,
     remote: Option<Arc<federation::RemoteView>>,
     round_sessions: std::sync::Weak<Vec<(u32, u64)>>,
     mod_journal: Option<mod_view::Journal<of_mod_protocol::extension::MemberChanged>>,
@@ -84,6 +87,7 @@ struct Room {
 }
 struct Cursor {
     // Replaced whenever the client receives a fresh SceneData snapshot.
+    loading: std::cell::Cell<Option<Box<loading::Loading>>>,
     paused_public: std::cell::Cell<Option<Box<PublicRoster>>>,
     // This allowance belongs to the visitor, including while temporarily
     // detached from this garden for a private dungeon.
@@ -344,6 +348,8 @@ fn send_snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> io::Res
     let snapshot = snapshot(room, key, peer, cursor);
     peer.send(1016, 0, snapshot.encode_to_vec().into())?;
     cursor.paused_public.set(None);
+    cursor.loading.set((peer.room_team() == 0 && cursor.instance.is_none())
+        .then(|| loading::Loading::begin(room)));
     // Deliver the same ENTER events as a live join, using the recipient's projected players.
     let occupants = snapshot
         .data
@@ -447,6 +453,7 @@ impl Scene {
         passengers::depart(&mut members, peer.player.uid);
         let old = members.members.remove(&peer.player.uid).unwrap();
         if peer.room_team() == 0 {
+            members.history.record(peer.player.uid, false);
             self.mod_member_changed(&mut members, peer.player.uid, old.mod_generation, false);
         }
         publish_departure(&members, peer);
@@ -469,10 +476,16 @@ impl Scene {
         cursor.room_access = self.mod_revision();
         cursor.location = Some((key, room.clone()));
         let mut members = room.lock().unwrap();
+        let public_visit = if peer.room_team() == 0 {
+            members.history.record(peer.player.uid, true)
+        } else {
+            0
+        };
         members.members.insert(
             peer.player.uid,
             Member {
                 peer: peer.clone(),
+                public_visit,
                 mod_generation: cursor.room_access,
                 restored: crate::profile::roster::restored(&peer.resource_version),
                 view,
@@ -528,6 +541,7 @@ impl Scene {
                     generation: peer.generation,
                     peer: peer.clone(),
                     cursor: Mutex::new(Cursor {
+                        loading: Default::default(),
                         paused_public: Default::default(),
                         like_budget: 0,
                         hud: Hud::default(),
@@ -620,6 +634,8 @@ impl Scene {
                     // The round's own protocol manages its players. Update
                     // the public room when a role stops or resumes being public.
                     if previous == 0 {
+                        cursor.loading.set(None);
+                        room.history.record(uid, false);
                         if cursor.instance.is_none() {
                             cursor
                                 .paused_public
@@ -638,6 +654,8 @@ impl Scene {
                         self.mod_member_changed(&mut room, uid, previous_generation, false);
                     }
                     if next == 0 {
+                        let visit = room.history.record(uid, true);
+                        room.members.get_mut(&uid).unwrap().public_visit = visit;
                         self.mod_member_changed(&mut room, uid, new_generation, true);
                         let _ = publish_actor(&room, p, pb::SceneActionType::Enter as i32, true);
                         let before = cursor.paused_public.take();
@@ -796,6 +814,7 @@ impl Scene {
             return Ok((false, false));
         };
         let mut cursor = e.cursor.lock().unwrap();
+        cursor.retry_loading(peer, std::time::Instant::now())?;
         if peer.room_team() == 0
             && cursor.instance.is_none()
             && cursor.location.as_ref().is_some_and(|(key, _)| {

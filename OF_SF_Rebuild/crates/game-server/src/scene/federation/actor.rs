@@ -152,6 +152,10 @@ impl Actor {
             team: Some(pb::SceneTeam {
                 char1: Some(pb::SceneCharacter {
                     char_id: self.character,
+                    // WORLD/1 carries no inventory. Build the same base model
+                    // as a local actor with no saved wardrobe.
+                    outfit_preset: Some(roster::issued_outfit(self.character)),
+                    character_appearance: Some(pb::CharacterAppearance::default()),
                     char_lv: self.level,
                     weapon_id: self.weapon,
                     pos: native(self.position),
@@ -312,7 +316,11 @@ mod tests {
         let old_model = costume(old.try_recv().unwrap());
         assert_eq!(old_model.char_id, 202001);
         assert_eq!(old_model.outfit_preset.unwrap().clothes, 4022013);
-        assert_eq!(costume(current.try_recv().unwrap()).char_id, 202004);
+        let current_model = costume(current.try_recv().unwrap());
+        assert_eq!(current_model.char_id, 202004);
+        let outfit = current_model.outfit_preset.unwrap();
+        assert_eq!((outfit.hat, outfit.hair, outfit.clothes), (4022041, 4022042, 4022043));
+        assert!(current_model.character_appearance.is_some());
 
         let mut next = previous.clone();
         next.get_mut(&uid).unwrap().position[0] = 405;

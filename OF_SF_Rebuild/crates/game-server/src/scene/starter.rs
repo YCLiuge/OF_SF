@@ -25,12 +25,24 @@ fn issued() -> &'static pb::ScenePlayer {
 }
 type Gear<'a> = HashMap<(bool,u32), &'a Item>;
 
-fn outfit(c: &pb::Character, gear: &Gear<'_>) -> pb::SceneCharacterOutfitPreset {
-    static CLOTHING: OnceLock<HashMap<u32, (u32, u32)>> = OnceLock::new();
-    let defaults = CLOTHING.get_or_init(|| {
-        serde_json::from_str(include_str!("templates/clothing.json")).expect("character catalog")
+// Older archives can reference an item in the wrong slot or a placeholder
+// without a model. Keep owned mod items and authorized cross-dressing intact.
+fn fits_slot(id: u32, slot: u8) -> bool {
+    static CLOTHING: OnceLock<HashMap<u32, Option<u8>>> = OnceLock::new();
+    let parts = CLOTHING.get_or_init(|| {
+        serde_json::from_str(include_str!("templates/clothing.json")).expect("fashion catalog")
     });
-    let mut out = pb::SceneCharacterOutfitPreset::default();
+    match parts.get(&id) {
+        Some(None) => false,
+        Some(Some(part)) => *part == slot || (slot == 3 && *part >= 3),
+        None => id != 0,
+    }
+}
+
+fn outfit(c: &pb::Character, gear: &Gear<'_>) -> pb::SceneCharacterOutfitPreset {
+    // Hair and clothes supply the rendered body. A partial preset (for example
+    // a single pendant) or missing inventory row must still produce both.
+    let mut out = crate::profile::roster::issued_outfit(c.character_id);
     let Some(o) = c
         .outfit_presets
         .get(c.in_use_outfit_preset_index as usize)
@@ -38,18 +50,16 @@ fn outfit(c: &pb::Character, gear: &Gear<'_>) -> pb::SceneCharacterOutfitPreset 
     else {
         return out;
     };
-    out.hide_info = o.outfit_hide_info;
-    if let Some((hair, clothes)) = defaults.get(&c.character_id) {
-        if o.hair == *hair {
-            out.hair = o.hair
-        }
-        if o.clothes == *clothes {
-            out.clothes = o.clothes
-        }
+    out.hide_info = o.outfit_hide_info.or(out.hide_info);
+    // A hat is optional even on characters issued with one.
+    if o.hat != out.hat {
+        out.hat = 0;
     }
     macro_rules! equip {
-        ($slot:ident,$choice:ident,$color:ident) => {
-            if let Some(Item::Outfit(fashion)) = gear.get(&(false,o.$slot)) {
+        ($part:literal, $slot:ident, $choice:ident, $color:ident) => {
+            if let Some(Item::Outfit(fashion)) = gear.get(&(false, o.$slot))
+                .filter(|_| fits_slot(o.$slot, $part))
+            {
                 out.$slot = fashion.outfit_id;
                 out.$color = fashion
                     .dye_schemes
@@ -60,47 +70,55 @@ fn outfit(c: &pb::Character, gear: &Gear<'_>) -> pb::SceneCharacterOutfitPreset 
             }
         };
     }
-    equip!(hat, hat_dye_scheme_index, hat_dye_scheme);
-    equip!(hair, hair_dye_scheme_index, hair_dye_scheme);
-    equip!(clothes, clothes_dye_scheme_index, cloth_dye_scheme);
-    equip!(ornament, ornament_dye_scheme_index, orn_dye_scheme);
-    equip!(pend_top, pend_top_dye_scheme_index, pend_top_dye_scheme);
+    equip!(0, hat, hat_dye_scheme_index, hat_dye_scheme);
+    equip!(1, hair, hair_dye_scheme_index, hair_dye_scheme);
+    equip!(2, clothes, clothes_dye_scheme_index, cloth_dye_scheme);
+    equip!(3, ornament, ornament_dye_scheme_index, orn_dye_scheme);
+    equip!(4, pend_top, pend_top_dye_scheme_index, pend_top_dye_scheme);
     equip!(
+        5,
         pend_chest,
         pend_chest_dye_scheme_index,
         pend_chest_dye_scheme
     );
     equip!(
+        6,
         pend_pelvis,
         pend_pelvis_dye_scheme_index,
         pend_pelvis_dye_scheme
     );
     equip!(
+        7,
         pend_up_face,
         pend_up_face_dye_scheme_index,
         pend_up_face_dye_scheme
     );
     equip!(
+        8,
         pend_down_face,
         pend_down_face_dye_scheme_index,
         pend_down_face_dye_scheme
     );
     equip!(
+        9,
         pend_left_hand,
         pend_left_hand_dye_scheme_index,
         pend_left_hand_dye_scheme
     );
     equip!(
+        10,
         pend_right_hand,
         pend_right_hand_dye_scheme_index,
         pend_right_hand_dye_scheme
     );
     equip!(
+        11,
         pend_left_foot,
         pend_left_foot_dye_scheme_index,
         pend_left_foot_dye_scheme
     );
     equip!(
+        12,
         pend_right_foot,
         pend_right_foot_dye_scheme_index,
         pend_right_foot_dye_scheme
@@ -116,7 +134,7 @@ fn equipped(c: &pb::Character, gear: &Gear<'_>) -> pb::SceneCharacter {
         char_lv: c.level,
         char_star: c.star,
         char_break_lv: c.max_level,
-        character_appearance: c.character_appearance.clone(),
+        character_appearance: Some(c.character_appearance.unwrap_or_default()),
         outfit_preset: Some(outfit(c, gear)),
         ..Default::default()
     };
@@ -233,5 +251,85 @@ impl Scene {
             avatar_frame: main.appearance.as_ref().map_or(0, |a| a.avatar_frame),
             ..Default::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::roster;
+
+    #[test]
+    fn every_issued_model_survives_a_missing_wardrobe_and_legacy_projection() {
+        let roster = pb::PlayerMainDataRsp::decode(
+            include_bytes!("../../content/starter-plaza-main.pb").as_slice(),
+        )
+        .unwrap();
+        assert_eq!(roster.characters.len(), 36);
+        for c in roster.characters {
+            let id = c.character_id;
+            let issued = c.outfit_presets[0];
+            assert!(issued.hair != 0 && issued.clothes != 0, "missing base for {id}");
+            assert!(fits_slot(issued.hair, 1) && fits_slot(issued.clothes, 2));
+            let main = pb::PlayerMainDataRsp {
+                characters: vec![pb::Character { character_id: id, ..Default::default() }],
+                team: Some(pb::Team { char1: id, ..Default::default() }),
+                ..Default::default()
+            };
+            let mut actor = Scene::appearance(&main, &[]);
+            let lead = actor.team.as_ref().unwrap().char1.as_ref().unwrap();
+            assert!(lead.character_appearance.is_some());
+            let out = lead.outfit_preset.as_ref().unwrap();
+            assert_eq!((out.hat, out.hair, out.clothes), (issued.hat, issued.hair, issued.clothes));
+            assert_eq!(roster::scene_player(&mut actor), roster::hidden(id));
+            let lead = actor.team.unwrap().char1.unwrap();
+            assert_eq!(lead.char_id, roster::retail_id(id));
+            let out = lead.outfit_preset.unwrap();
+            assert!(out.hair != 0 && out.clothes != 0 && !roster::hidden(lead.char_id));
+        }
+    }
+
+    #[test]
+    fn partial_presets_keep_owned_accessories_dyes_and_hide_flags() {
+        let item = |id| Item::Outfit(pb::Outfit {
+            outfit_id: id,
+            dye_schemes: vec![pb::OutfitDyeScheme {
+                is_un_lock: true,
+                scheme_index: 1,
+                ..Default::default()
+            }],
+        });
+        let (pendant, clothes, placeholder, custom) =
+            (item(4645001), item(4100013), item(4300013), item(9999999));
+        let gear = Gear::from([
+            ((false, 4645001), &pendant),
+            ((false, 4100013), &clothes),
+            ((false, 4300013), &placeholder),
+            ((false, 9999999), &custom),
+        ]);
+        let mut c = pb::Character {
+            character_id: 102004,
+            outfit_presets: vec![pb::OutfitPreset {
+                pend_pelvis: 4645001,
+                outfit_hide_info: Some(pb::OutfitHideInfo { hide_orn: true, hide_braid: false }),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        for (hair, clothes) in [(0, 0), (4645001, 4300013), (4100013, 4200013)] {
+            c.outfit_presets[0].hair = hair;
+            c.outfit_presets[0].clothes = clothes;
+            let out = outfit(&c, &gear);
+            assert_eq!((out.hat, out.hair, out.clothes), (0, 4012022, 4012023));
+            assert!(out.hair_dye_scheme.is_none() && out.cloth_dye_scheme.is_none());
+            assert!(out.hide_info.unwrap().hide_orn);
+            assert_eq!(out.pend_pelvis, 4645001);
+            assert_eq!(out.pend_pelvis_dye_scheme.unwrap().scheme_index, 1);
+        }
+        c.outfit_presets[0].hair = 9999999;
+        c.outfit_presets[0].clothes = 4100013;
+        let out = outfit(&c, &gear);
+        assert_eq!((out.hair, out.clothes), (9999999, 4100013));
+        assert_eq!(out.cloth_dye_scheme.unwrap().scheme_index, 1);
     }
 }

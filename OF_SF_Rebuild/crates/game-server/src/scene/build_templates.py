@@ -6,6 +6,15 @@ import sys
 from tempfile import TemporaryDirectory
 
 
+def build_clothing(source, dest):
+    # Null marks a known placeholder without a model. Unknown IDs may be
+    # supplied by a custom client. Character defaults come from starter-main.pb.
+    catalog = json.loads((source / "resources/data/Fashion.json").read_text(encoding="utf-8-sig"))
+    clothing = {r["i_d"]: r.get("new_fashion_type", 0) if r.get("asset_full_name") else None
+                for r in catalog["fashion_info"]["datas"]}
+    (dest / "clothing.json").write_text(json.dumps(clothing, sort_keys=True, separators=(",", ":")) + "\n", encoding="ascii")
+
+
 def build(source, dest):
     platform = "win64" if sys.platform == "win32" else "linux-x86_64"
     sys.path[:0] = [str(source / p) for p in ("app", "app/upstream", "tests", "vendor/common", "vendor/" + platform)]
@@ -32,10 +41,7 @@ def build(source, dest):
                     member.ClearField("pos")
                     member.ClearField("rot")
                 (dest / "actor.pb").write_bytes(actor.SerializeToString(deterministic=True))
-                catalog = json.loads((source / "resources/data/Character.json").read_text(encoding="utf-8-sig"))
-                clothing = {r["i_d"]: [r.get("hair_i_d", 0), r.get("cloth_i_d", 0)]
-                            for r in catalog["character"]["datas"]}
-                (dest / "clothing.json").write_text(json.dumps(clothing, sort_keys=True, separators=(",", ":")) + "\n", encoding="ascii")
+                build_clothing(source, dest)
                 for scene in sorted(service.scene_ids):
                     if scene == first.data.scene_id:
                         data = first.data

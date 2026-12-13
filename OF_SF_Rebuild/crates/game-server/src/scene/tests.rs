@@ -240,6 +240,9 @@ fn snapshot_movement_transfer_and_old_disconnect() {
         },
     );
     assert!(scene.handle(&a, &packet).unwrap());
+    let recovered = a_out.try_recv().unwrap();
+    assert_eq!(recovered.msg_id, 1208);
+    assert_eq!(pb::ServerSceneSyncDataNotice::decode(recovered.body).unwrap(), joined_later);
     for reader in [&mut a_out, &mut b_out] {
         let p = reader.try_recv().unwrap();
         assert_eq!((p.msg_id, p.packet_id), (1206, 0));
@@ -533,6 +536,9 @@ fn legacy_visitors_observe_donors_while_restored_actor_and_mod_fields_stay_intac
             ),
         )
         .unwrap();
+    let recovered = ar.try_recv().unwrap();
+    assert_eq!(recovered.msg_id, 1208);
+    assert_eq!(pb::ServerSceneSyncDataNotice::decode(recovered.body).unwrap().data[0].player_id, c.player.uid);
     for (reader, id) in [(&mut ar, 102003), (&mut br, 102001), (&mut cr, 102001)] {
         let notice = messages::MovementNotice::decode(reader.try_recv().unwrap().body).unwrap();
         assert_eq!(notice.data.unwrap().data, build(id));

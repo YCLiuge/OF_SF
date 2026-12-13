@@ -3,7 +3,9 @@ use crate::proto as pb;
 use prost::{
     bytes::Bytes,
     encoding::{decode_key, decode_varint, skip_field, WireType},
+    Message,
 };
+use std::{collections::HashMap, sync::OnceLock};
 
 pub fn restored(label: &str) -> bool {
     let b = label.as_bytes();
@@ -23,24 +25,37 @@ pub fn restored(label: &str) -> bool {
         .iter()
         .any(|&y| (y..=y + 136).contains(&year))
 }
-// (retail donor, retail hat, hair, clothes), from national Character.json.
-type Model = (u32, u32, u32, u32);
-const CHARS_102: [Model; 2] = [
-    (102001, 4012011, 4012012, 4012013),
-    (102002, 4012021, 4012022, 4012023),
-];
-fn models(id: u32) -> &'static [Model] {
+// The issued presets include the restored character overrides. In particular
+// 102004 borrows 102002's body and has no hair or clothing in Character.json.
+pub(crate) fn issued_outfit(id: u32) -> pb::SceneCharacterOutfitPreset {
+    static PRESETS: OnceLock<HashMap<u32, pb::OutfitPreset>> = OnceLock::new();
+    let presets = PRESETS.get_or_init(|| {
+        pb::PlayerMainDataRsp::decode(super::INTRO)
+            .expect("bundled starter roster")
+            .characters
+            .into_iter()
+            .filter_map(|c| Some((c.character_id, *c.outfit_presets.first()?)))
+            .collect()
+    });
+    let preset = presets.get(&id).copied().unwrap_or_default();
+    pb::SceneCharacterOutfitPreset {
+        hat: preset.hat,
+        hair: preset.hair,
+        clothes: preset.clothes,
+        hide_info: preset.outfit_hide_info,
+        ..Default::default()
+    }
+}
+
+fn models(id: u32) -> &'static [u32] {
     match id {
-        102003 => &CHARS_102,
-        102004 => &[CHARS_102[1], CHARS_102[0]],
-        103001 => &[(103002, 0, 4013022, 4013023)],
-        202003 | 202004 => &[
-            (202001, 4022011, 4022012, 4022013),
-            (202002, 4022021, 4022022, 4022023),
-        ],
-        302001 => &[(302003, 4032031, 4032032, 4032033), (302002, 0, 4032022, 4032023)],
-        402001 => &[(402002, 0, 4042022, 4042023), (402003, 0, 4042032, 4042033)],
-        403003 | 403004 => &[(403001, 0, 4043012, 4043013), (403002, 4043021, 4043022, 4043023)],
+        102003 => &[102001, 102002],
+        102004 => &[102002, 102001],
+        103001 => &[103002],
+        202003 | 202004 => &[202001, 202002],
+        302001 => &[302003, 302002],
+        402001 => &[402002, 402003],
+        403003 | 403004 => &[403001, 403002],
         _ => &[],
     }
 }
@@ -49,7 +64,7 @@ pub fn hidden(id: u32) -> bool {
 }
 
 pub(crate) fn retail_id(id: u32) -> u32 {
-    models(id).first().map_or(id, |m| m.0)
+    models(id).first().copied().unwrap_or(id)
 }
 
 pub fn main_view(main: &mut pb::PlayerMainDataRsp, label: &str) {
@@ -86,15 +101,6 @@ pub fn main_view(main: &mut pb::PlayerMainDataRsp, label: &str) {
     }
     *team = pb::Team { char1: visible[0], char2: visible[1], char3: visible[2] };
 }
-fn outfit(id: &mut u32, out: &mut Option<pb::SceneCharacterOutfitPreset>, (new, hat, hair, clothes): Model) {
-    *id = new;
-    *out = Some(pb::SceneCharacterOutfitPreset {
-        hat,
-        hair,
-        clothes,
-        ..Default::default()
-    });
-}
 
 /// Assign unique retail IDs and give the rendered lead priority. If there
 /// aren't enough same-weapon donors, old viewers omit a secondary slot.
@@ -111,14 +117,14 @@ impl LegacyTeam {
         let mut display = source.map(|id| if hidden(id) { 0 } else { id });
         for (slot, id) in source.into_iter().enumerate() {
             let choices = models(id);
-            if let Some(candidate) = choices.iter().find(|c| !display.contains(&c.0)) {
-                display[slot] = candidate.0;
+            if let Some(&candidate) = choices.iter().find(|c| !display.contains(c)) {
+                display[slot] = candidate;
             } else if slot == 0 {
-                if let Some(candidate) = choices.first() {
-                    if let Some(previous) = display.iter_mut().find(|id| **id == candidate.0) {
+                if let Some(&candidate) = choices.first() {
+                    if let Some(previous) = display.iter_mut().find(|id| **id == candidate) {
                         *previous = 0;
                     }
-                    display[0] = candidate.0;
+                    display[0] = candidate;
                 }
             }
         }
@@ -148,8 +154,8 @@ pub fn scene_player(view: &mut pb::ScenePlayer) -> bool {
         if visible == 0 {
             *member = None;
         } else if let Some(c) = member {
-            let donor = *models(source).iter().find(|m| m.0 == visible).expect("selected donor");
-            outfit(&mut c.char_id, &mut c.outfit_preset, donor);
+            c.char_id = visible;
+            c.outfit_preset = Some(issued_outfit(visible));
         }
     }
     projection.changes()
@@ -158,7 +164,8 @@ pub fn scene_player(view: &mut pb::ScenePlayer) -> bool {
 pub fn residents(actors: &mut [pb::ScenePlacedCharacter]) {
     for a in actors {
         if let Some(&model) = models(a.character_id).first() {
-            outfit(&mut a.character_id, &mut a.outfit_preset, model);
+            a.character_id = model;
+            a.outfit_preset = Some(issued_outfit(model));
         }
     }
 }

@@ -196,6 +196,7 @@ fn round_visibility_spans_multiple_words_and_native_notice_batches() {
                     player_id: uid,
                     ..Default::default()
                 },
+                public_visit: u64::from(uid),
                 mod_generation: 0,
                 restored: false,
                 seat: None,
@@ -329,4 +330,102 @@ async fn entering_a_round_vacates_gomoku_and_blocks_public_board_queries() {
     assert_eq!(board(&a, ready()), 3);
     scene.set_round_room(&a, 37);
     assert!(drain(&mut b_out).is_empty());
+}
+
+#[test]
+fn idle_loading_recovers_only_public_deltas_then_stops_on_lead() {
+    use std::time::{Duration, Instant};
+
+    let scene = Scene::new();
+    let (viewer, mut out) = peer(1000001, 1, 1);
+    let (stable, _stable_out) = peer(1000002, 2, 1);
+    let (arrival, mut newcomer_out) = peer(1000003, 3, 1);
+    let (other, _other_out) = peer(1000004, 4, 2);
+    for p in [&stable, &viewer, &arrival, &other] {
+        scene.join(p).unwrap();
+    }
+    drain(&mut out);
+    drain(&mut newcomer_out);
+    let start = Instant::now();
+    let ping = |seconds| {
+        let e = scene.entry(&viewer).unwrap();
+        let cursor = e.cursor.lock().unwrap();
+        cursor
+            .retry_loading(&viewer, start + Duration::from_secs(seconds))
+            .unwrap();
+    };
+    let movement = |char_id| {
+        scene
+            .handle(
+                &viewer,
+                &request(
+                    1203,
+                    pb::PlayerSceneRecordReq {
+                        data: Some(pb::PlayerRecorderData {
+                            char_recorder_data_lst: vec![pb::CharacterRecorderData {
+                                char_id,
+                                ..Default::default()
+                            }],
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                ),
+            )
+            .unwrap();
+    };
+    ping(0);
+    assert!(drain(&mut out).is_empty());
+    ping(3);
+    assert_eq!(actions(&roster(&mut out)), [(arrival.player.uid, ENTER)]);
+    assert!(drain(&mut newcomer_out).is_empty());
+    movement(999999);
+    assert_eq!(
+        drain(&mut out).iter().map(|p| p.msg_id).collect::<Vec<_>>(),
+        [1206]
+    );
+    ping(5);
+    assert!(drain(&mut out).is_empty());
+    scene.set_round_room(&arrival, 37);
+    drain(&mut out);
+    ping(18);
+    assert_eq!(actions(&roster(&mut out)), [(arrival.player.uid, LEAVE)]);
+    ping(19);
+    assert!(drain(&mut out).is_empty());
+    scene.set_round_room(&arrival, 0);
+    drain(&mut out);
+    movement(101001);
+    let frames = drain(&mut out);
+    assert_eq!(
+        frames.iter().map(|p| p.msg_id).collect::<Vec<_>>(),
+        [1208, 1206]
+    );
+    let changes = pb::ServerSceneSyncDataNotice::decode(frames[0].body.clone()).unwrap();
+    assert_eq!(
+        actions(&changes.data),
+        [(arrival.player.uid, LEAVE), (arrival.player.uid, ENTER)]
+    );
+    ping(50);
+    assert!(drain(&mut out).is_empty());
+}
+
+#[test]
+fn round_resume_replaces_same_connection_after_public_reentry() {
+    let scene = Scene::new();
+    let (viewer, mut out) = peer(1000001, 1, 1);
+    let (other, _out) = peer(1000002, 2, 1);
+    scene.join(&other).unwrap();
+    scene.join(&viewer).unwrap();
+    drain(&mut out);
+    scene.set_round_room(&viewer, 37);
+    scene
+        .transfer_selected(&other, 11, (9999, 2), 1, 0)
+        .unwrap();
+    scene.transfer_selected(&other, 12, KEY, 1, 0).unwrap();
+    assert!(drain(&mut out).is_empty());
+    scene.set_round_room(&viewer, 0);
+    assert_eq!(
+        actions(&roster(&mut out)),
+        [(other.player.uid, LEAVE), (other.player.uid, ENTER)]
+    );
 }

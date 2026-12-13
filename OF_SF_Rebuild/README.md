@@ -14,6 +14,8 @@ cargo build --release --locked -p of-game-server
 
 `--runtime-info` 查看运行时配置，`--list-routes` 列出请求路由。协议回归使用独立 PostgreSQL 数据库，涉及旧版对照和冷备转换时需准备完整原版运行包。默认目录为仓库根目录的 `OverField-Server/`，支持 `--legacy` 的工具也可指定其他路径。[源码架构](ARCHITECTURE.md) · [原生回归清单](tests/NATIVE_SUITE.md) · [角色可见性回归](tests/rust_scene_visibility.py)
 
+同地图同频道的联机回归包括[客户端加载期间的进出通知](tests/rust_scene_launchers.py)和[服装缺件及新旧客户端显示](tests/rust_scene_outfit.py)。测试使用独立的本机 PostgreSQL 和原服资源。前者还需指定两版启动器与各自的客户端资源目录，参数见 `--help`。
+
 ## 部署与维护
 
 部署时为区服准备 PostgreSQL 数据库，并用 `--resources` 指定服务端玩法配置目录。运行说明提供新服启动、TLS 参数、健康检查、管理和备份流程。Python 用于数据转换、旧服对照和回归测试。[运行说明](RUST_SERVER.md) · [玩法资源与客户端镜像](crates/game-server/RETAIL_RESOURCES.md)

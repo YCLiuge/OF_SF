@@ -11,7 +11,7 @@ use std::{
 pub(super) struct Catalog {
     fashion: HashMap<u32, (u32, u32, u32)>,
     sex: HashMap<u32, u32>,
-    fallback: HashMap<u32,(u32,u32)>,
+    fallback: HashMap<u32, [u32; 3]>,
     fashion_sex: HashMap<u32,u32>,
     tools: HashMap<u32, u32>,
     umbrellas: HashSet<u32>,
@@ -30,6 +30,17 @@ fn rows(root: &Path, file: &str, key: &str) -> Result<Vec<Value>> {
         .context("wardrobe catalog")
 }
 impl Catalog {
+    fn add_character(&mut self, row: &Value) {
+        let id = num(row, "i_d");
+        self.sex.insert(id, num(row, "new_sex_type"));
+        let mut defaults = [num(row, "hat_i_d"), num(row, "hair_i_d"), num(row, "cloth_i_d")];
+        if roster::hidden(id) && defaults[1..] == [0, 0] {
+            let issued = roster::issued_outfit(id);
+            defaults = [issued.hat, issued.hair, issued.clothes];
+        }
+        self.fallback.insert(id, defaults);
+    }
+
     pub(super) fn load(root: &Path) -> Result<Self> {
         let mut s = Self::default();
         for r in rows(root, "Fashion", "fashion_info")? {
@@ -46,8 +57,7 @@ impl Catalog {
             }
         }
         for r in rows(root, "Character", "character")? {
-            s.sex.insert(num(&r, "i_d"), num(&r, "new_sex_type"));
-            s.fallback.insert(num(&r,"i_d"),(num(&r,"hair_i_d"),num(&r,"cloth_i_d")));
+            s.add_character(&r);
         }
         for r in rows(root, "Weapon", "weapon")? {
             if num(&r, "new_weapon_system_type") == 6 {
@@ -119,18 +129,48 @@ pub(crate) async fn worn_dyes(tx:&mut sqlx::Transaction<'_,sqlx::Postgres>,uid:i
     Ok([t.char1,t.char2,t.char3].into_iter().flatten().filter_map(|c|Some((c.char_id,c.outfit_preset?))).collect())
 }
 impl Catalog {
+    fn reset_cross_dress(&self, c: &mut pb::Character, sex: u32) -> bool {
+        let [hat, hair, clothes] = self.fallback.get(&c.character_id).copied().unwrap_or_default();
+        let mut changed = false;
+        for o in &mut c.outfit_presets {
+            // The issued donor pieces of 102004 are tagged with the donor's sex.
+            // They remain wearable, including their saved dyes, when a buff ends.
+            macro_rules! reset {
+                ($slot:ident, $dye:ident, $value:expr) => {
+                    if o.$slot != $value
+                        && self.fashion_sex.get(&o.$slot).is_some_and(|v| *v != 0 && *v != sex)
+                    {
+                        o.$slot = $value;
+                        o.$dye = 0;
+                        changed = true;
+                    }
+                };
+            }
+            if o.hat != hat {
+                reset!(hat, hat_dye_scheme_index, 0);
+            }
+            reset!(hair, hair_dye_scheme_index, hair);
+            reset!(clothes, clothes_dye_scheme_index, clothes);
+            reset!(ornament, ornament_dye_scheme_index, 0);
+            reset!(pend_top, pend_top_dye_scheme_index, 0);
+            reset!(pend_chest, pend_chest_dye_scheme_index, 0);
+            reset!(pend_pelvis, pend_pelvis_dye_scheme_index, 0);
+            reset!(pend_up_face, pend_up_face_dye_scheme_index, 0);
+            reset!(pend_down_face, pend_down_face_dye_scheme_index, 0);
+            reset!(pend_left_hand, pend_left_hand_dye_scheme_index, 0);
+            reset!(pend_right_hand, pend_right_hand_dye_scheme_index, 0);
+            reset!(pend_left_foot, pend_left_foot_dye_scheme_index, 0);
+            reset!(pend_right_foot, pend_right_foot_dye_scheme_index, 0);
+        }
+        changed
+    }
+
     pub(super) async fn remove_expired(&self,tx:&mut sqlx::Transaction<'_,sqlx::Postgres>,uid:i64,expired:&[u32])->Result<Vec<pb::Character>>{
         let mut updates=vec![];
         for mut c in crate::economy::characters(&mut **tx,uid).await?{
             let sex=self.sex.get(&c.character_id).copied().unwrap_or(0);
             if !((sex==1 && expired.contains(&481)) || (sex==2 && expired.contains(&491))){continue}
-            let (hair,clothes)=self.fallback.get(&c.character_id).copied().unwrap_or_default();
-            let mut changed=false;
-            for o in &mut c.outfit_presets{
-                macro_rules! reset {($(($slot:ident,$dye:ident,$value:expr)),*)=>{$(if self.fashion_sex.get(&o.$slot).is_some_and(|v|*v!=0 && *v!=sex){o.$slot=$value;o.$dye=0;changed=true;})*}}
-                reset!((hat,hat_dye_scheme_index,0),(hair,hair_dye_scheme_index,hair),(clothes,clothes_dye_scheme_index,clothes),(ornament,ornament_dye_scheme_index,0),(pend_top,pend_top_dye_scheme_index,0),(pend_chest,pend_chest_dye_scheme_index,0),(pend_pelvis,pend_pelvis_dye_scheme_index,0),(pend_up_face,pend_up_face_dye_scheme_index,0),(pend_down_face,pend_down_face_dye_scheme_index,0),(pend_left_hand,pend_left_hand_dye_scheme_index,0),(pend_right_hand,pend_right_hand_dye_scheme_index,0),(pend_left_foot,pend_left_foot_dye_scheme_index,0),(pend_right_foot,pend_right_foot_dye_scheme_index,0));
-            }
-            if changed{
+            if self.reset_cross_dress(&mut c, sex) {
                 sqlx::query("INSERT INTO of_native_econ_characters(uid,character_id,payload) VALUES($1,$2,$3) ON CONFLICT(uid,character_id) DO UPDATE SET payload=excluded.payload").bind(uid).bind(i64::from(c.character_id)).bind(c.encode_to_vec()).execute(&mut **tx).await?;
                 updates.push(c);
             }
@@ -139,12 +179,23 @@ impl Catalog {
     }
     fn valid(&self, bag: &Bag, cid: u32, look: &pb::OutfitPreset, cross: bool) -> bool {
         let sex = self.sex.get(&cid).copied().unwrap_or(0);
-        outfits(look).into_iter().enumerate().all(|(slot,(id,dye))|{
-            if id==0{return dye==0}
-            let Some(&(part,gender,wearer))=self.fashion.get(&id)else{return false};
-            let opposite=gender!=0 && gender!=sex;
-            if (opposite&&!cross) || ((wearer!=0 && wearer!=cid) && !(cross&&opposite&&slot==1)) || (if slot==3{part<3}else{part!=slot as u32}){return false}
-            matches!(bag.get(&(false,id)).and_then(|d|d.main_item.as_ref()).and_then(|m|m.item.as_ref()),Some(Item::Outfit(o)) if o.outfit_id==id && o.dye_schemes.get(dye as usize).is_some_and(|d|d.is_un_lock))
+        let defaults = self.fallback.get(&cid).copied().unwrap_or_default();
+        outfits(look).into_iter().enumerate().all(|(slot, (id, dye))| {
+            if id == 0 {
+                return dye == 0;
+            }
+            let Some(&(part, gender, wearer)) = self.fashion.get(&id) else {
+                return false;
+            };
+            let fits = part == slot as u32 || (slot == 3 && part >= 3);
+            let opposite = gender != 0 && gender != sex;
+            let restricted = wearer != 0 && wearer != cid && !(cross && opposite && slot == 1);
+            if !fits || (defaults.get(slot) != Some(&id) && ((opposite && !cross) || restricted)) {
+                return false;
+            }
+            let item = bag.get(&(false, id)).and_then(|d| d.main_item.as_ref()).and_then(|m| m.item.as_ref());
+            matches!(item, Some(Item::Outfit(o)) if o.outfit_id == id
+                && o.dye_schemes.get(dye as usize).is_some_and(|d| d.is_un_lock))
         })
     }
     fn appearance(&self, bag: &Bag, legacy: &HashSet<u32>, a: &pb::CharacterAppearance) -> bool {
@@ -464,4 +515,38 @@ impl Catalog {
         }
         choice.reply(p, packet, cid, 1)
     }
+}
+
+#[test]
+fn restored_body_keeps_its_issued_outfit_after_cross_dress_expires() {
+    let mut catalog = Catalog::default();
+    catalog.add_character(&serde_json::json!({"i_d": 102004, "new_sex_type": 1}));
+    let mut bag = Bag::new();
+    for (id, part, wearer) in [(4012021, 0, 0), (4012022, 1, 102002), (4012023, 2, 0), (4200013, 2, 0)] {
+        catalog.fashion.insert(id, (part, 2, wearer));
+        catalog.fashion_sex.insert(id, 2);
+        let item = Scene::starter_inventory(true)
+            .iter()
+            .find(|d| d.main_item.as_ref().is_some_and(|i| i.item_id == id))
+            .unwrap();
+        bag.insert((false, id), item.clone());
+    }
+    let mut c = pb::PlayerMainDataRsp::decode(INTRO)
+        .unwrap()
+        .characters
+        .into_iter()
+        .find(|c| c.character_id == 102004)
+        .unwrap();
+    let issued = c.outfit_presets[0];
+    assert!(catalog.valid(&bag, c.character_id, &issued, false));
+    assert!(!catalog.reset_cross_dress(&mut c, 1));
+    c.outfit_presets[0].clothes = 4200013;
+    assert!(!catalog.valid(&bag, c.character_id, &c.outfit_presets[0], false));
+    assert!(catalog.valid(&bag, c.character_id, &c.outfit_presets[0], true));
+    c.outfit_presets[0].hair_dye_scheme_index = 1;
+    c.outfit_presets[0].clothes_dye_scheme_index = 1;
+    assert!(catalog.reset_cross_dress(&mut c, 1));
+    assert_eq!(c.outfit_presets[0], pb::OutfitPreset { hair_dye_scheme_index: 1, ..issued });
+    bag.remove(&(false, issued.hair));
+    assert!(!catalog.valid(&bag, c.character_id, &issued, false));
 }

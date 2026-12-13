@@ -11,7 +11,7 @@ pub(super) struct PublicRoster {
 }
 impl PublicRoster {
     pub(super) fn capture(room: &mut Room, uid: u32) -> Box<Self> {
-        let keys = room.members.iter().map(|(&id, m)| (id, m.peer.generation));
+        let keys = room.members.iter().map(|(&id, m)| (id, m.public_visit));
         let sessions = match room.round_sessions.upgrade() {
             Some(old)
                 if old.len() == room.members.len() && old.iter().copied().eq(keys.clone()) =>
@@ -46,10 +46,10 @@ impl PublicRoster {
             .sessions
             .iter()
             .enumerate()
-            .filter_map(|(i, &(id, generation))| {
+            .filter_map(|(i, &(id, visit))| {
                 (self.seen(i)
                     && !room.members.get(&id).is_some_and(|m| {
-                        m.peer.generation == generation && m.peer.room_team() == 0
+                        m.public_visit == visit && m.peer.room_team() == 0
                     }))
                 .then(|| presence_data(id, pb::SceneActionType::Leave as i32, None))
             });
@@ -57,7 +57,7 @@ impl PublicRoster {
         let mounted = passengers::vehicle_items(room);
         let added = room.audience(0, Some(peer.player.uid)).filter_map(|m| {
             let id = m.peer.player.uid;
-            let key = (id, m.peer.generation);
+            let key = (id, m.public_visit);
             if self
                 .sessions
                 .binary_search(&key)
@@ -72,7 +72,7 @@ impl PublicRoster {
                 Some(actor),
             ))
         });
-        // A reconnect can reuse a UID. Remove its old generation before ENTER.
+        // A channel round trip can reuse a connection. Remove its old visit before ENTER.
         send_presence(peer, removed.chain(added))?;
         federation::RemoteView::resume(self.remote.as_deref(), room.remote.as_deref(), peer);
         Ok(())

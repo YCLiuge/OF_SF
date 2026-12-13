@@ -5,7 +5,7 @@ impl Scene {
     pub(super) fn record(&self, peer: &Peer, packet: &Packet) -> io::Result<()> {
         let entry = self.entry(peer)?;
         let cursor = entry.cursor.lock().unwrap();
-        let (_, room) = cursor.location.as_ref().ok_or_else(gone)?;
+        let (key, room) = cursor.location.as_ref().ok_or_else(gone)?;
         let uid = peer.player.uid;
         let team = peer.room_team();
         let (lead_id, projection) = {
@@ -27,6 +27,7 @@ impl Scene {
         // unrelated players can update their movement in parallel.
         let raw = RecordReq::decode(packet.body.clone()).map_err(bad)?.data;
         let record = Record::decode(raw.clone()).map_err(bad)?;
+        let mut has_lead = false;
         let (mut new_position, mut new_rotation) = (None, None);
         let mut may_need_projection = projection.changes() || record.actors.len() > 1;
         for actor in record.actors {
@@ -35,6 +36,7 @@ impl Scene {
             if actor.char_id != lead_id {
                 continue;
             }
+            has_lead = true;
             let (mut position, mut rotation) = (actor.pos, actor.rot);
             // Batches can report the last genuine movement in an inner sample.
             for frame in actor.frames.into_iter().rev() {
@@ -98,6 +100,9 @@ impl Scene {
         // animation events, even when the current position is identical.
         member.last_record = (packet.packet_id != 0 && packet.body.len() <= 4096)
             .then(|| (packet.packet_id, packet.body.clone()));
+        if has_lead {
+            cursor.ready(&room, *key, peer)?;
+        }
         let recipients = room.offer_views(team, None, &notice, legacy.as_ref());
         crate::telemetry::room_fanout(uid, 1206, recipients);
         Ok(())

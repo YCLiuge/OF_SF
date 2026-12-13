@@ -68,6 +68,7 @@ impl Scene {
             p.player.uid,
             Member {
                 peer: p.clone(),
+                public_visit: 0,
                 mod_generation: c.room_access,
                 restored: crate::profile::roster::restored(&p.resource_version),
                 view,
@@ -76,6 +77,7 @@ impl Scene {
                 last_record: None,
             },
         );
+        c.loading.set(None);
         c.instance = Some(Visit { did, home });
         c.location = Some((key, Arc::new(Mutex::new(room))));
         if c.mod_consent.is_some() {
