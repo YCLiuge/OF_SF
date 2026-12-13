@@ -17,10 +17,16 @@ fn signals() -> &'static Signals {
         serde_json::from_str(include_str!("../signals.json")).expect("checked story colliders")
     })
 }
-fn rotated(x: f64, z: f64, cos: f64, sin: f64, half: f64) -> bool {
-    (x * cos - z * sin).abs().max((x * sin + z * cos).abs()) <= half
+// NpcTalkReq carries the client's collider event but no position or frame.
+// The last recorder sample can still be on the lower floor or above the
+// landing. Check the horizontal distance to the rotated footprint, allowing
+// at most one local marker range of movement since the previous sample.
+fn near_footprint(x: f64, z: f64, cos: f64, sin: f64, half: f64, range: f64) -> bool {
+    let dx = ((x * cos - z * sin).abs() - half).max(0.);
+    let dz = ((x * sin + z * cos).abs() - half).max(0.);
+    dx * dx + dz * dz <= range * range
 }
-fn in_entry(index: u32, map: u32, pos: pb::Vector3) -> bool {
+fn in_entry(index: u32, map: u32, pos: pb::Vector3, range: f64) -> bool {
     let (x, y, z) = (
         pos.x as f64 / 100.,
         pos.y as f64 / 100.,
@@ -29,12 +35,13 @@ fn in_entry(index: u32, map: u32, pos: pb::Vector3) -> bool {
     match index {
         0 => {
             map == 9999
-                && rotated(
+                && near_footprint(
                     x - 15.03,
                     z + 17.87,
                     0.58494,
                     (1. - 0.58494_f64.powi(2)).sqrt(),
                     2.,
+                    range,
                 )
         }
         1 => map == 1 && x.abs().max(y.abs()).max(z.abs()) <= 1500.,
@@ -45,32 +52,80 @@ fn in_entry(index: u32, map: u32, pos: pb::Vector3) -> bool {
                 (-35.1500015, 14.8299999, 0.9998114, -0.01942035)
             };
             map == 1
-                && rotated(
+                && near_footprint(
                     x - cx,
                     z - cz,
                     1. - 2. * quat_y * quat_y,
                     2. * quat_w * quat_y,
                     2.,
+                    range,
                 )
         }
         _ => false,
     }
 }
-fn in_field(t: &Trigger, pos: pb::Vector3) -> bool {
+fn in_field(t: &Trigger, pos: pb::Vector3, range: f64) -> bool {
     let Some([x, y, z]) = t.2 else { return true };
     let dy = f64::from(pos.y) / 100. - y;
-    rotated(
+    // Scene-wide triggers keep their original 3D bounds. For a local
+    // landing, a stale Y indicates neither entry nor failure to enter.
+    let local = t.3 < 1500. && range > 0.;
+    near_footprint(
         f64::from(pos.x) / 100. - x,
         f64::from(pos.z) / 100. - z,
         t.5[0],
         t.5[1],
         t.3,
-    ) && dy >= -t.4 - 1.
-        && dy <= t.4
+        if local { range } else { 0. },
+    ) && if local {
+        dy.abs() <= 1500.
+    } else {
+        dy >= -t.4 - 1. && dy <= t.4
+    }
 }
 
-/// Match only the earliest unfinished phase, using the active quests as they
-/// were at the start of the event. An event cannot also finish its new successor.
+/// The client's quest_condition_set entries are alternatives. Every condition
+/// inside the chosen set must be met. Missing / empty sets never count as wins.
+fn satisfied(sets: &[Vec<u32>], q: &pb::Quest) -> bool {
+    sets.iter().any(|set| {
+        !set.is_empty()
+            && set.iter().all(|id| {
+                q.conditions
+                    .iter()
+                    .any(|c| c.condition_id == *id && c.status == 3)
+            })
+    })
+}
+
+#[test]
+fn prologue_choice_requires_one_whole_nonempty_set() {
+    let mut q = pb::Quest {
+        conditions: vec![
+            pb::Condition {
+                condition_id: 11000531,
+                status: 3,
+                progress: 1,
+            },
+            pb::Condition {
+                condition_id: 11000532,
+                status: 1,
+                progress: 0,
+            },
+        ],
+        ..Default::default()
+    };
+    let alternatives = [vec![11000531], vec![11000532]];
+    assert!(satisfied(&alternatives, &q));
+    assert!(!satisfied(&[vec![], vec![11000531, 11000532]], &q));
+    assert!(!satisfied(&[vec![11000531, 11000541]], &q));
+    q.conditions[0].status = 1;
+    assert!(!satisfied(&alternatives, &q));
+    q.conditions[1].status = 3;
+    assert!(satisfied(&alternatives, &q));
+}
+
+/// Match only quests active at the start of the event. An event cannot also
+/// finish its new successor.
 pub(super) async fn advance(
     tx: &mut Tx<'_>,
     p: &Peer,
@@ -114,14 +169,7 @@ async fn previous(tx: &mut Tx<'_>, uid: i64, quests: &[pb::Quest]) -> Result<Vec
             .filter(|g| g.status == 1)
             .map(|g| g.condition_id)
             .collect();
-        let Some(phase) = step
-            .phases
-            .iter()
-            .find(|v| v.iter().any(|k| pending.contains(k)))
-        else {
-            continue;
-        };
-        for &id in phase.iter().filter(|k| pending.contains(k)) {
+        for &id in step.phases.iter().flatten().filter(|k| pending.contains(k)) {
             let Some(prior) = cfg().prior.get(&id) else {
                 continue;
             };
@@ -146,6 +194,13 @@ pub(in crate::story) async fn restore(
     p: &Peer,
     d: &mut pb::QuestDetail,
 ) -> Result<()> {
+    restore_progress(pool, p, d).await?;
+    p.story_battle.load(&d.quests);
+    Ok(())
+}
+
+async fn restore_progress(pool: &PgPool, p: &Peer, d: &mut pb::QuestDetail) -> Result<()> {
+    let stranded = prologue::stranded(d);
     let active: Vec<_> = d
         .quests
         .iter()
@@ -158,12 +213,15 @@ pub(in crate::story) async fn restore(
         })
         .cloned()
         .collect();
-    if active.is_empty() {
+    if active.is_empty() && stranded.is_none() {
         return Ok(());
     }
     let mut tx = store::lock(pool, p).await?;
     let uid = i64::from(p.player.uid);
     let mut frames = vec![];
+    if let Some(q) = stranded {
+        prologue::repair(&mut tx, p, q, &mut frames).await?;
+    }
     if active.iter().any(|q| q.quest_id == 100032) {
         learned(&mut tx, p, &mut frames).await?;
     }
@@ -234,17 +292,12 @@ async fn apply(
             continue;
         }
         let def = &rule.steps[&id];
-        let pending = def.phases.iter().find(|phase| {
-            phase.iter().any(|cid| {
-                q.conditions
-                    .iter()
-                    .any(|c| c.condition_id == *cid && c.status != 3)
-            })
-        });
-        let Some(phase) = pending else { continue };
         let mut adjusted = false;
         for c in &mut q.conditions {
-            if c.status == 1 && phase.contains(&c.condition_id) && hits.contains(&c.condition_id) {
+            if c.status == 1
+                && hits.contains(&c.condition_id)
+                && def.phases.iter().any(|set| set.contains(&c.condition_id))
+            {
                 let target = rule
                     .objectives
                     .get(&c.condition_id)
@@ -265,7 +318,7 @@ async fn apply(
         if !adjusted {
             continue;
         }
-        let finished = q.conditions.iter().all(|c| c.status == 3);
+        let finished = satisfied(&def.phases, &q);
         if finished {
             let manual = rule.extra_ends.contains(&id)
                 || (rule.commissions.contains_key(&id)
@@ -277,6 +330,10 @@ async fn apply(
             } else {
                 q.status = 3;
                 q.complete_count = q.complete_count.max(1);
+                // Retire alternative trackers without fabricating their progress.
+                for c in &mut q.conditions {
+                    c.status = 3;
+                }
             }
             if def.is_immed_reward
                 && def.reward != 0
@@ -480,6 +537,11 @@ pub(super) async fn talk(
     }
     let (map, _, raw, _) = scene.pose(p).context("missing player pose")?;
     let pos = pb::Vector3::decode(raw)?;
+    let range = cfg()
+        .mechanism_ranges
+        .get(&(map, id))
+        .copied()
+        .unwrap_or_default();
     let entry = match id {
         1000211 => Some(0),
         1000221 => Some(1),
@@ -488,7 +550,7 @@ pub(super) async fn talk(
         _ => None,
     };
     if let Some(i) = entry {
-        if !open || q.talk_type != 1 || !in_entry(i, map, pos) {
+        if !open || q.talk_type != 1 || !in_entry(i, map, pos, range) {
             return Ok(3);
         }
         let states = store::quests(tx, i64::from(p.player.uid), &[100013, 100020 + i]).await?;
@@ -512,11 +574,7 @@ pub(super) async fn talk(
         } else {
             1
         };
-        // These arrival prefabs report entry independently of the movement
-        // recorder. NpcTalkReq can arrive before the next position sample.
-        let client_arrival = matches!(id, 1000421 | 1000541 | 1000631);
-        if !open || q.talk_type != 1 || map != trigger_map || (!client_arrival && !in_field(t, pos))
-        {
+        if !open || q.talk_type != 1 || map != trigger_map || !in_field(t, pos, range) {
             return Ok(3);
         }
         return checked(tx, p, t.0, t.1, frames).await;
@@ -589,8 +647,24 @@ pub(crate) async fn entered(
     }
     let mut tx = store::lock(db, p).await?;
     let mut out = vec![];
-    advance(&mut tx, p, &hits, &mut out).await?;
+    let changed = advance(&mut tx, p, &hits, &mut out).await?;
+    let battle = if changed && map == 1 {
+        Some(
+            store::quests(&mut tx, i64::from(p.player.uid), &[100053, 100054, 100055])
+                .await?
+                .into_values()
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        None
+    };
     tx.commit().await?;
     send(p, out)?;
+    if let Some(quests) = battle {
+        p.story_battle.load(&quests);
+        if let Some((1, _, raw, _)) = scene.pose(p) {
+            p.story_battle.moved(p, pb::Vector3::decode(raw)?)?;
+        }
+    }
     Ok(())
 }

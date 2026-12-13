@@ -104,6 +104,12 @@ impl Scene {
             cursor.ready(&room, *key, peer)?;
         }
         let recipients = room.offer_views(team, None, &notice, legacy.as_ref());
+        drop(room);
+        if key.0 == 1 && cursor.instance.is_none() {
+            if let Some(pos) = new_position {
+                peer.story_battle.moved(peer, pos)?;
+            }
+        }
         crate::telemetry::room_fanout(uid, 1206, recipients);
         Ok(())
     }

@@ -1,5 +1,6 @@
 //! Character-owned overworld flags, puzzle and encounter prizes.
 use super::*;
+use crate::story::directory::prologue;
 use catalog::num;
 use rand::Rng;
 use serde_json::Value;
@@ -293,7 +294,10 @@ impl Catalog {
         } else {
             let active = *p.active_flag.lock().unwrap();
             if r.battle_state == 0 {
-                if active.is_some_and(|v| v != key) {
+                if active.is_some_and(|v| v != key)
+                    || (point == prologue::BATTLE && active.is_none()
+                        && !p.story_battle.can_start(s, p))
+                {
                     fail(p, q, 3)?;
                     return Ok(true);
                 }
@@ -342,6 +346,9 @@ impl Catalog {
             *p.active_flag.lock().unwrap() = next;
         }
         if info.state == 1 {
+            if point == prologue::BATTLE {
+                p.story_battle.finish(p)?;
+            }
             p.field_view
                 .lock()
                 .unwrap()

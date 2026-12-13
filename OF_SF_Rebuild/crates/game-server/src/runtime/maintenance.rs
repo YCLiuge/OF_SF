@@ -21,6 +21,7 @@ impl Runtime {
         let mut previous = HashMap::new();
         loop {
             tokio::select! {_=shutdown.changed()=>return,_=tokio::time::sleep(Duration::from_secs(15))=>{}}
+            self.accounts.prune_releases();
             if let Err(e) = self.refresh_abyss().await {
                 eprintln!("abyss title refresh failed: {e}")
             }

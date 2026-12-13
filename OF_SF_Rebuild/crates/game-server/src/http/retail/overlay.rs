@@ -12,6 +12,7 @@ use std::{
 };
 mod calendar;
 mod recipe;
+mod stage;
 use recipe::{Dates, Files, Recipe};
 
 #[derive(Deserialize)]
@@ -37,7 +38,7 @@ struct View {
 #[derive(Default)]
 struct Live {
     last: Option<(i64, Value, String)>,
-    dates: Option<(bool, Dates)>,
+    dates: Option<(bool, u32, Dates)>,
 }
 #[derive(Deserialize)]
 struct Index {
@@ -224,11 +225,18 @@ impl Mirror {
             }
         }
         let permanent = plan["activity_mode"] == "permanent";
-        let dates = calendar::dates(&view.recipe.meta, plan, now)?;
+        let stage = u32::try_from(
+            plan["plaza_stage"]
+                .as_u64()
+                .context("missing plaza stage")?,
+        )?;
+        let mut dates = calendar::dates(&view.recipe.meta, plan, now)?;
+        // The edition's own Scene rows are resolved by prefab at publication.
+        dates.retain(|(name, _), _| name != "Scene");
         let id = if state
             .dates
             .as_ref()
-            .is_some_and(|(p, d)| *p == permanent && *d == dates)
+            .is_some_and(|(p, s, d)| *p == permanent && *s == stage && *d == dates)
         {
             view.published
                 .read()
@@ -238,12 +246,12 @@ impl Mirror {
                 .0
                 .clone()
         } else {
-            let (id, files) = view.recipe.publish(objects, &dates, permanent)?;
+            let (id, files) = view.recipe.publish(objects, &dates, permanent, stage)?;
             let mut published = view.published.write().unwrap();
             published.retain(|(k, _)| k != &id);
             published.push_front((id.clone(), files));
             published.truncate(2);
-            state.dates = Some((permanent, dates));
+            state.dates = Some((permanent, stage, dates));
             id
         };
         state.last = Some((now, plan.clone(), id.clone()));
@@ -289,7 +297,9 @@ impl Mirror {
     }
     fn publish_current(&self) -> Result<(String, String)> {
         let (now, release, policy) = self.selection();
-        let plan = crate::management::calendar::client_plan(true);
+        let (mut plan, stage) = crate::management::calendar::client_projection(true);
+        // Old, precompiled windows do not include an edition-specific stage.
+        plan["plaza_stage"] = Value::from(stage);
         let version = self.window(&release, &plan, now)?;
         if let Some(view) = self
             .projected

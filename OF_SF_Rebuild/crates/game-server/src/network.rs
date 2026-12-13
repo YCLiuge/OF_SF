@@ -202,6 +202,7 @@ pub struct Peer {
     pub(crate) update_warning: Arc<std::sync::atomic::AtomicI64>,
     pub(crate) field_challenge: Arc<Mutex<Option<(u32, u32, u32)>>>,
     pub(crate) active_flag: Arc<Mutex<Option<(u32, u32, u32)>>>,
+    pub(crate) story_battle: Arc<crate::story::directory::prologue::Battle>,
     pub(crate) field_data: Arc<Mutex<crate::economy::life::field::Field>>,
     pub(crate) field_view: Arc<Mutex<crate::dungeon::field::Views>>,
     pub(crate) field_bests: Arc<
@@ -308,6 +309,7 @@ impl Peer {
                 field_view: Arc::default(),
                 field_bests: Arc::default(),
                 active_flag: Arc::default(),
+                story_battle: Arc::default(),
                 field_data: Arc::default(),
                 plaza_on_login: Arc::default(),
                 badge_effects_checked: Arc::default(),
@@ -557,14 +559,17 @@ async fn writer<W: AsyncWrite + Unpin>(
         }
         let result = timeout(write_timeout, async {
             write_batch(&mut socket, &batch, &mut sequence, &mut small).await?;
-            socket.flush().await
+            socket.flush().await?;
+            if final_frame.is_some() {
+                socket.shutdown().await?;
+            }
+            Ok::<_, io::Error>(())
         })
         .await;
         delay::WRITE.record(batch[0].packet.msg_id, started.elapsed());
         result??;
         batch.clear();
         if final_frame.is_some() {
-            socket.shutdown().await?;
             break;
         }
     }
@@ -732,6 +737,9 @@ async fn gameplay<R: GameRuntime, S: AsyncRead + Unpin>(
             delay::DISPATCH.record(message, started.elapsed());
             result?;
             if logout {
+                // Logout has revoked this epoch's grant. A blocked final write
+                // must not hold the dispatch gate against a fresh login.
+                drop(_dispatch);
                 // Writer closes only after the ordered 1010 was written, or
                 // when its bounded I/O deadline or a socket error is reached.
                 timeout(WRITE_TIMEOUT, stopped(&mut close)).await?;
@@ -777,30 +785,53 @@ async fn connection<
     mut shutdown: watch::Receiver<bool>,
 ) -> io::Result<()> {
     let auth_deadline = Instant::now() + HELLO;
-    let (packet_id, player, profile_token, channel) = tokio::select! {
-        biased;
-        _ = stopped(&mut shutdown) => return Ok(()),
-        result = timeout_at(auth_deadline, async {
-            if let Some((packet_id,token))=public_ticket{
-                return Ok((packet_id,runtime.consume_ticket(&token,None).await?,fingerprint(&token),None));
-            }
-            let (packet, _memory) = wire::read(&mut reader, &server.input).await?;
-            if packet.msg_id != auth::VERIFY_REQ {
-                return Err(io::Error::from(io::ErrorKind::InvalidData));
-            }
-            let req = VerifyLoginTokenReq::decode(packet.body).map_err(|_| io::ErrorKind::InvalidData)?;
-            if (crate::accounts::seats::enabled()||crate::accounts::sdk::enabled()) && !req.login_token.starts_with("oft_") && !req.login_token.starts_with("ofh_") {
-                if let Some(socket)=endpoints{
-                    let player=runtime.local_launcher(socket,&req).await?;
-                    return Ok((packet.packet_id,player,fingerprint(&req.login_token),Some((req.sdk_uid,req.account_type,req.os))));
-                }
-            }
+    // Bound the untrusted read, but do not discard a SQL reservation mid-COMMIT.
+    // A late reservation still fails the deadline check before promotion below,
+    // and now goes through the normal release of its own resume epoch.
+    let (packet_id, player, profile_token, channel) = if let Some((id, token)) = public_ticket {
+        let player = runtime.consume_ticket(&token, None).await?;
+        (id, player, fingerprint(&token), None)
+    } else {
+        let (packet, _memory) = tokio::select! {
+            biased;
+            _ = stopped(&mut shutdown) => return Ok(()),
+            result = timeout_at(auth_deadline, wire::read(&mut reader, &server.input)) => result??,
+        };
+        if packet.msg_id != auth::VERIFY_REQ {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let req =
+            VerifyLoginTokenReq::decode(packet.body).map_err(|_| io::ErrorKind::InvalidData)?;
+        let profile = fingerprint(&req.login_token);
+        if let Some(socket) = endpoints.filter(|_| {
+            (crate::accounts::seats::enabled() || crate::accounts::sdk::enabled())
+                && !req.login_token.starts_with("oft_")
+                && !req.login_token.starts_with("ofh_")
+        }) {
+            let player = timeout_at(auth_deadline, runtime.local_launcher(socket, &req)).await??;
+            (
+                packet.packet_id,
+                player,
+                profile,
+                Some((req.sdk_uid, req.account_type, req.os)),
+            )
+        } else {
             let slot = (!req.sdk_uid.is_empty()).then_some(req.sdk_uid.as_str());
-            let player = if req.login_token.is_empty() || req.login_token.len() > 1024 || req.sdk_uid.len() > 256 {
+            let player = if req.login_token.is_empty()
+                || req.login_token.len() > 1024
+                || req.sdk_uid.len() > 256
+            {
                 None
-            } else { runtime.consume_ticket(&req.login_token, slot).await? };
-            Ok((packet.packet_id, player.filter(|p| slot.is_none_or(|s| s == p.slot)),fingerprint(&req.login_token),None))
-        }) => result??,
+            } else {
+                runtime.consume_ticket(&req.login_token, slot).await?
+            };
+            (
+                packet.packet_id,
+                player.filter(|p| slot.is_none_or(|s| s == p.slot)),
+                profile,
+                None,
+            )
+        }
     };
     async fn reject<W: AsyncWrite + Unpin>(w: &mut W, packet_id: u32) -> io::Result<()> {
         let denied = Packet {
@@ -853,9 +884,7 @@ async fn connection<
         && matches!(runtime.activate(&peer.player).await, Ok(true));
     if !activated {
         drop(handoff);
-        let result = reject(&mut w, packet_id).await;
-        drop(w);
-        runtime.disconnected(&peer).await;
+        let (result, ()) = tokio::join!(reject(&mut w, packet_id), runtime.disconnected(&peer));
         server
             .active
             .lock()
@@ -914,7 +943,6 @@ async fn connection<
         Err(e) => Err(e),
     };
     peer.disconnect();
-    let _ = pump.await;
     let _release = lane.lock().await;
     let owned = {
         let mut registry = server.active.lock().expect("owner registry");
@@ -941,6 +969,11 @@ async fn connection<
         .lock()
         .expect("owner registry")
         .forget_idle(uid);
+    drop(_release);
+    drop(lane);
+    // The writer owns its bounded final batch, never live game authority.
+    // Drain it only after cleanup and ticket release have finished.
+    let _ = pump.await;
     result
 }
 

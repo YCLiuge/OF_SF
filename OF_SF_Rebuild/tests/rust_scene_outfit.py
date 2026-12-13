@@ -4,12 +4,14 @@ from contextlib import ExitStack, closing
 import os
 from pathlib import Path
 import secrets
+from socket import create_connection
 import sys
 from time import monotonic, sleep
 from urllib.parse import urlsplit
 
 from archive_roundtrip import of_rebuild, test_ports
-from rust_scene_federation import database, native_process, request
+from rust_native_tls import http_json
+from rust_scene_federation import database, native_process
 
 
 def run(binary, legacy, baseline):
@@ -26,7 +28,9 @@ def run(binary, legacy, baseline):
     def post(action, **fields):
         deadline = monotonic() + 5
         while True:
-            status, result = request(http, "POST", "/local/v1/accounts/" + action, fields)
+            # A debug build's password hash can exceed the health probe's 3s timeout.
+            with create_connection(("127.0.0.1", http), timeout=30) as sock:
+                status, result = http_json(sock, "POST", "/local/v1/accounts/" + action, fields)
             # LEAVE reaches peers before the disconnect transaction clears the resume ticket's epoch.
             if (action == "launch" and "resume" in fields and status == 409
                     and result.get("error") == "game_session_active" and monotonic() < deadline):
@@ -126,6 +130,62 @@ def run(binary, legacy, baseline):
             viewer, again, _, data = enter(observer, restored)
             assert again == viewer_id
             check(snapshot(data, actor_id), restored, "viewer re-login")
+
+        if not baseline:
+            # Use the actual worn item and independently observe every committed region.
+            clothes = 4011013
+            preset = pb.OutfitPreset(clothes=clothes)
+            reply = call(actor, "OutfitPresetUpdate", 7100, char_id=party.char1, preset=preset)
+            assert reply.status == pb.StatusCode_OK
+            event(viewer, actor_id, pb.SceneActionType_UPDATE_FASHION)
+            for item, count in ((404, 4), (402, 1)):
+                stack_item = pb.ItemDetail(main_item=pb.ItemInfo(
+                    item_id=item, base_item=pb.BaseItem(item_id=item, num=count)))
+                query(f"INSERT INTO of_native_econ_items VALUES({actor_id},false,{item},"
+                      f"decode('{stack_item.SerializeToString().hex()}','hex')) "
+                      "ON CONFLICT(uid,instance,item_key) DO UPDATE SET payload=excluded.payload")
+
+            expected = {}
+
+            def check_colors(scheme):
+                assert scheme.is_un_lock and not scheme.scheme_index
+                assert len(scheme.colors) == len(expected)
+                assert {color.pos: color for color in scheme.colors} == expected
+
+            def check_view(player):
+                assert player.player_id == actor_id
+                look = player.team.char1.outfit_preset
+                assert look.clothes == clothes
+                check_colors(look.cloth_dye_scheme)
+
+            # Keep the low regions, add the two previously rejected regions, then repaint one.
+            for i, pos in enumerate((0, 4, 5, 6, 5)):
+                seq = 7110 + 3 * i
+                dye = 404 if i < 4 else 402
+                select = call(actor, "OutfitColorantSelect", seq, outfit_id=clothes, colorant_item_id=dye)
+                assert select.status == pb.StatusCode_OK
+                drawn = call(actor, "OutfitDye", seq + 1, outfit_id=clothes, pos=pos, uvy=.5)
+                assert drawn.status == pb.StatusCode_OK and drawn.pos_color.pos == pos, (pos, drawn)
+                if pos in expected:
+                    assert expected[pos] != drawn.pos_color
+                expected[pos] = drawn.pos_color
+                saved = call(actor, "OutFitDyeSave", seq + 2, outfit_id=clothes, pos=pos,
+                             is_save_dye_result=True)
+                assert saved.status == pb.StatusCode_OK and saved.pos_color == drawn.pos_color
+                check_colors(saved.items[0].main_item.outfit.dye_schemes[0])
+                check_view(event(viewer, actor_id, pb.SceneActionType_UPDATE_FASHION))
+
+            actor.close()
+            event(viewer, actor_id, pb.SceneActionType_LEAVE)
+            actor, again, main, data = enter(owner, True)
+            assert again == actor_id and not main.un_save_outfit_dye_scheme.outfit_id
+            check_view(snapshot(data, actor_id))
+            check_view(event(viewer, actor_id, pb.SceneActionType_ENTER))
+            viewer.close()
+            event(actor, viewer_id, pb.SceneActionType_LEAVE)
+            viewer, _, _, data = enter(observer, False)
+            check_view(snapshot(data, actor_id))
+            print("PASS dye regions 0/4/5/6, replacement, live broadcast, owner and legacy viewer re-entry")
 
     if baseline:
         print("REPRO pendant-only presets produced zero hair and clothes on live updates and re-login")

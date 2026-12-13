@@ -35,6 +35,12 @@ def exercise(args, op, owner, worker, tls, http, player, slot, pb, encode, recei
     assert op("plaza.set",dict(plaza,activities=[0]),token=owner)[0]==400
     assert set_("plaza.set",plaza)==get("plaza.get")==plaza
     assert json.loads(public("/private/plaza")[1])==plaza
+    assert {"plaza_stage","plaza_stage_path"}.isdisjoint(json.loads(public("/private/resource-plan")[1]))
+    stage_plan=lambda:json.loads(public("/private/resource-plan",**{"X-OF-Resource-Plan":"plaza"})[1])
+    assert stage_plan()["plaza_stage"]==plaza["theme"] and stage_plan()["plaza"]==plaza
+    catalog = json.loads((args.legacy/"resources/data/Scene.json").read_bytes())["scene_theme"]["datas"]
+    paths = {row["i_d"]: row["asset_path"] for row in catalog}
+    assert stage_plan()["plaza_stage_path"]==paths[plaza["theme"]]
     for path in ("/private/resource-plan","/private/plaza"):
         with closing(HTTPConnection("127.0.0.1",http,timeout=10)) as local:
             local.request("HEAD",path);r=local.getresponse()
@@ -44,6 +50,7 @@ def exercise(args, op, owner, worker, tls, http, player, slot, pb, encode, recei
     assert "activity_mode" not in json.loads(public("/private/plaza")[1])
     plan=json.loads(public("/private/resource-plan",**{"X-OF-Resource-Plan":"plaza"})[1])
     assert plan["plaza"]["activity_mode"]=="permanent"
+    assert plan["plaza_stage"]==plaza["theme"] and "plaza_stage" not in plan["plaza"]
     set_("events.set",dict(mode="calendar",events=[]))
     trees={"trees":[dict(id=101,enabled=True,opens_at=plaza["opens_at"],closes_at=plaza["closes_at"])]}
     assert set_("blessings.set",trees)==get("blessings.get")==trees
@@ -85,6 +92,9 @@ def exercise(args, op, owner, worker, tls, http, player, slot, pb, encode, recei
     else:raise AssertionError("Missing stock fireworks notice in the public plaza")
     set_("fireworks.set",{"mode":"disabled"})
     set_("plaza.set",{});set_("blessings.set",{"trees":[]})
+    automatic = stage_plan()
+    assert automatic["plaza_stage"] in {row["id"] for row in get("plaza.catalog")["themes"]}
+    assert automatic["plaza_stage_path"] == paths[automatic["plaza_stage"]]
     source=json.loads((ROOT/"crates/game-server/content/manager-calendar.json").read_bytes())
     base,latest=source["patch"],max(source["deltas"])
     assert not any(v["available"] for v in get("resources.catalog")["versions"])

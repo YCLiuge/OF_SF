@@ -160,6 +160,46 @@ async fn stalled_partial_frame_ends_the_stream_and_releases_budget() {
 }
 
 #[tokio::test]
+async fn read_eof_releases_the_session_while_the_last_write_is_blocked() {
+    let server = Arc::new(Server::new());
+    let rt = Arc::new(TestAuthority {
+        available: Mutex::new(["one".into()].into()),
+        departed: Mutex::default(),
+    });
+    let (_stop, shutdown) = watch::channel(false);
+    let (mut client, input) = tokio::io::duplex(16);
+    let (output, mut stalled) = tokio::io::duplex(1);
+    let old = tokio::spawn(connection(
+        input,
+        output,
+        Some((1, "one".into())),
+        None,
+        server.clone(),
+        rt.clone(),
+        shutdown,
+    ));
+    // The transport has started (but cannot finish) the verification reply.
+    let first = stalled.read_u8().await.unwrap();
+    client.shutdown().await.unwrap();
+    timeout(Duration::from_millis(500), async {
+        while rt.departed.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("stalled output held the resume ticket after EOF");
+    assert!(!old.is_finished());
+    assert!(server.active.lock().unwrap().by_uid[&player().uid]
+        .active
+        .is_none());
+    let mut frame = vec![first];
+    stalled.read_to_end(&mut frame).await.unwrap();
+    old.await.unwrap().unwrap_err(); // EOF at the next frame header
+    assert_eq!(rt.departed.lock().unwrap().as_slice(), &[1]);
+    assert!(frame.len() > 2);
+}
+
+#[tokio::test]
 async fn native_login_prelogin_archive_sequences_takeover_and_shutdown() {
     timeout(Duration::from_secs(10), async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

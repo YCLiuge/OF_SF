@@ -650,8 +650,9 @@ fn authored_scenery_and_owned_appearance_match_pristine_native_role() {
         .unwrap();
     assert_eq!(
         (snapshot.flag_ids.len(), snapshot.collections.len()),
-        (60, 12)
+        (59, 12)
     );
+    assert!(!snapshot.flag_ids.contains(&11021));
     assert!(snapshot
         .collections
         .iter()

@@ -1,4 +1,4 @@
-"""Play the opening and first recruitment through real Rust TCP, with process restarts."""
+"""Play the entire prologue through real Rust TCP, with process restarts."""
 from argparse import ArgumentParser
 from contextlib import closing, contextmanager, ExitStack
 import json
@@ -20,6 +20,23 @@ from archive_roundtrip import test_ports
 from of_rebuild import load_legacy
 
 
+def prologue_mechanisms(resources):
+    """Derive wire IDs from conditions, not the resource-group IDs swapped in story 4."""
+    def data(name):
+        return json.loads((resources / "data" / (name + ".json")).read_bytes())
+
+    story = data("Story")
+    chapter = next(row for row in story["story_chapter"]["datas"] if row["i_d"] == 10000)
+    heads = {row["quest_i_d"] for row in story["story"]["datas"] if row["i_d"] in chapter["story_list"]}
+    quests = data("Quest")
+    groups = {row["condition_set_group_i_d"] for row in quests["quest"]["datas"]
+              if row.get("quest_group") in heads}
+    conditions = {key for group in quests["condition_set_group"]["datas"] if group["i_d"] in groups
+                  for option in group["quest_condition_set"] for key in option["achieve_condition_i_d"]}
+    return {goal["param"][0] for goal in data("Achieve")["achieve"]["datas"]
+            if goal.get("i_d") in conditions and goal.get("new_achieve_condition") == 40}
+
+
 def run(args):
     load_legacy(args.legacy)
     sys.path.insert(0, str(args.legacy / "tests"))
@@ -35,6 +52,8 @@ def run(args):
     visitor = {"username":"name-check","nickname":"Taken","password":secrets.token_urlsafe(20)}
     login_items = {}
     login_capacities = []
+    expected_mechanisms = prologue_mechanisms(args.legacy / "resources")
+    advanced_mechanisms = set()
 
     def post(action, payload):
         with closing(http_client()) as c:
@@ -124,7 +143,11 @@ def run(args):
         for _ in range(256):
             head, body = receive(c)
             if head.msg_id == getattr(MsgId, kind + "Rsp") and head.packet_id == n:
-                return getattr(pb, kind + "Rsp").FromString(body), notices
+                reply = getattr(pb, kind + "Rsp").FromString(body)
+                if kind == "NpcTalk" and req.talk_type == 1 and reply.status == 1 and MsgId.QuestNotice in notices:
+                    assert notices.count(MsgId.QuestNotice) == 1
+                    advanced_mechanisms.add(req.id)
+                return reply, notices
             if pack_notices is not None and head.msg_id == MsgId.PackNotice:
                 pack_notices.append(pb.PackNotice.FromString(body))
             notices.append(head.msg_id)
@@ -277,7 +300,7 @@ def run(args):
             def mechanism(n,which):
                 return request(c,"NpcTalk",n,id=which,talk_type=1)[0].status
             assert mechanism(732,1000211)==3
-            move(c,1503,-1787)
+            move(c,1793,-1787)
             assert mechanism(733,1000211)==1
             assert request(c,"AcceptQuest",734,**chapter_two)[0].quest.quest_id==100022
             assert request(c,"ChangeSceneChannel",735,scene_id=1)[0].status==1
@@ -292,9 +315,9 @@ def run(args):
             opened=request(c,"AreaUnlock",737,area_id=1001)[0]
             assert opened.status==1 and {b.item_id:b.num for b in opened.area.items}=={1:300,102:10,101:1000},opened
             assert not request(c,"AreaUnlock",738,area_id=1001)[0].area.items
-            move(c,-3918,3442)
+            move(c,-4218,3442)
             assert mechanism(739,1000241)==1
-            move(c,-3515,1483)
+            move(c,-3215,1483)
             assert mechanism(740,1000251)==1
             assert request(c,"ChangeSceneChannel",741,scene_id=9999)[0].status==1
             next_msg(c,MsgId.SceneDataNotice,pb.SceneDataNotice)
@@ -448,10 +471,10 @@ def run(args):
             assert mechanism(861, 1000431) == 3
             assert mechanism(862, 1000451) == 1
             assert mechanism(863, 1000431) == 3
-            move(c, -3716, 573, -19)
+            move(c, -4016, 573, -19)
             assert mechanism(864, 1000431) == 1
             assert mechanism(865, 1000441) == 3
-            move(c, -3066, 201, -19)
+            move(c, -2766, 201, -19)
             assert mechanism(866, 1000441) == 1
             fourth_reward = request(c, "ClaimQuestReward", 867, **chapter_four)[0]
             assert fourth_reward.status == 1 and fourth_reward.quest.quest_id == 100045 and fourth_reward.items
@@ -459,37 +482,119 @@ def run(args):
 
             def story_scene(n, scene_id):
                 assert request(c, "ChangeSceneChannel", n, scene_id=scene_id)[0].status == 1
-                next_msg(c, MsgId.SceneDataNotice, pb.SceneDataNotice)
+                return next_msg(c, MsgId.SceneDataNotice, pb.SceneDataNotice).data
 
             chapter_five = dict(quest_id=1000005, quest_type=1)
             assert request(c, "AcceptQuest", 869, **chapter_five)[0].quest.quest_id == 100051
             story_scene(870, 9999)
             move(c, -2538, -2614, 278)
             assert request(c, "NpcTalk", 871, id=11000511)[0].status == 1
-            story_scene(872, 1)
-            assert request(c, "AcceptQuest", 873, **chapter_five)[0].quest.quest_id == 100053
+            assert 11021 not in story_scene(872, 1).flag_ids
+            branch = request(c, "AcceptQuest", 873, **chapter_five)[0].quest
+            assert branch.quest_id == 100053 and branch.status == 1
+            assert [goal.condition_id for goal in branch.conditions] == [11000531, 11000532]
             assert mechanism(874, 1000532) == 3
-            move(c, -1997, -3775, -18)
-            assert mechanism(875, 1000532) == 3
+            # SceneBattle001 flag 11021 is neither a permanent scene marker
+            # nor the gathering position. Check approach, exit and re-entry.
+            assert request(c, "FlagBattleStateUpdate", 875, battle_id=110210, battle_state=pb.Start)[0].status == 3
+            move(c, -3750, -4958, -39)
+            assert list(next_msg(c, MsgId.FlagUnlockAddNotice, pb.FlagUnlockAddNotice).flag_ids) == [11021]
+            move(c, -3650, -4958, -39)
+            assert MsgId.FlagUnLockRemoveNotice not in request(c, "AcceptQuest", 1080, **chapter_five)[1]
+            move(c, -3600, -4958, -39)
+            assert list(next_msg(c, MsgId.FlagUnLockRemoveNotice, pb.FlagUnLockRemoveNotice).flag_ids) == [11021]
+            move(c, -3750, -4958, -39)
+            assert list(next_msg(c, MsgId.FlagUnlockAddNotice, pb.FlagUnlockAddNotice).flag_ids) == [11021]
             assert request(c, "FlagBattleStateUpdate", 876, battle_id=110210, battle_state=pb.Start)[0].status == 1
-            assert request(c, "FlagBattleStateUpdate", 877, battle_id=110210, battle_state=pb.Finish)[0].status == 1
-            assert mechanism(878, 1000532) == 1
+            assert request(c, "AcceptQuest", 1081, **chapter_five)[0].quest == branch
+            win, events = request(c, "FlagBattleStateUpdate", 877, battle_id=110210, battle_state=pb.Finish)
+            assert win.status == 1 and events.count(MsgId.QuestNotice) == events.count(MsgId.FlagUnLockRemoveNotice) == 1
+            assert request(c, "FlagBattleStateUpdate", 877, battle_id=110210, battle_state=pb.Finish) == (win, [])
             assert request(c, "AcceptQuest", 879, **chapter_five)[0].quest.quest_id == 100054
-            move(c, -4825, -7538, 700)
+            assert mechanism(1082, 1000541) == 3
+            # A late second route doesn't advance the retreat or the reward.
+            move(c, -1997, -3775, -18)
+            repeat, events = request(c, "NpcTalk", 878, id=1000532, talk_type=1)
+            assert repeat.status == 1 and MsgId.QuestNotice not in events
+            assert request(c, "ClaimQuestReward", 1083, **chapter_five)[0].status == 3
+            # The battle branch must also reach the retreat. Test a descending
+            # sample above the platform, wrong map, wrong event type and replay.
+            story_scene(1100, 9999)
+            move(c, -4825, -7538, 955)
+            assert mechanism(1101, 1000541) == 3
+            story_scene(1102, 1)
+            move(c, -4825, -7770, 1180)
+            assert request(c, "NpcTalk", 1103, id=1000541, talk_type=0)[0].status == 3
+            arrived, events = request(c, "NpcTalk", 1104, id=1000541, talk_type=1)
+            assert arrived.status == 1 and events.count(MsgId.QuestNotice) == 1
+            assert request(c, "NpcTalk", 1105, id=1000541, talk_type=1) == (arrived, [])
+            assert request(c, "AcceptQuest", 1106, **chapter_five)[0].quest.quest_id == 100055
+            assert request(c, "ClaimQuestReward", 1107, **chapter_five)[0].status == 3
+
+        # Replay old journal shapes in the disposable DB before claiming anything.
+        def seed_branch(*completed):
+            old = pb.Quest.FromString(branch.SerializeToString())
+            for goal in old.conditions:
+                if goal.condition_id in completed:
+                    goal.status, goal.progress = 3, 1
+            raw = old.SerializeToString().hex()
+            query(f"DELETE FROM of_native_journal_quests WHERE uid={uid} AND quest IN (100054,100055)")
+            query(f"UPDATE of_native_journal_quests SET payload=decode('{raw}','hex') WHERE uid={uid} AND quest=100053")
+
+        # First check a win present only in the authoritative battle ledger.
+        seed_branch()
+        with restart(binary) as (c, _, main, _):
+            saved = {q.quest_id: q for q in main.quest_detail.quests}
+            assert saved[100053].status == 3 and saved[100054].status == 1
+            assert [g.progress for g in saved[100053].conditions] == [1, 0]
+        query(f"DELETE FROM of_native_field_counters WHERE uid={uid} AND scene=1 AND kind='flag_wins' AND point=110210")
+        for finished in [(11000531,), (11000532,), (11000531, 11000532)]:
+            seed_branch(*finished)
+            with restart(binary) as (c, _, main, _):
+                saved = {q.quest_id: q for q in main.quest_detail.quests}
+                assert saved[100053].status == 3 and saved[100053].complete_count == 1
+                assert {g.condition_id for g in saved[100053].conditions if g.progress} == set(finished)
+                assert saved[100054].status == 1 and 100055 not in saved
+                assert request(c, "ClaimQuestReward", 1084, **chapter_five)[0].status == 3
+
+        seed_branch()
+        with restart(binary) as (c, _, main, scene):
+            saved = {q.quest_id: q for q in main.quest_detail.quests}
+            assert saved[100053] == branch and 100054 not in saved
+            if scene.data.scene_id != 1:
+                story_scene(1085, 1)
+            move(c, -2297, -3775, -18)
+            gather, events = request(c, "NpcTalk", 1086, id=1000532, talk_type=1)
+            assert gather.status == 1 and events.count(MsgId.QuestNotice) == 1
+            assert request(c, "NpcTalk", 1086, id=1000532, talk_type=1) == (gather, [])
+            assert request(c, "AcceptQuest", 1087, **chapter_five)[0].quest.quest_id == 100054
+            move(c, -4025, -4958, -39)
+            blocked, events = request(c, "FlagBattleStateUpdate", 1091, battle_id=110210, battle_state=pb.Start)
+            assert blocked.status == 3 and MsgId.FlagUnlockAddNotice not in events
+            assert mechanism(1088, 1000541) == 3
+            assert request(c, "ClaimQuestReward", 1089, **chapter_five)[0].status == 3
+            # The client may detect the landing before the movement batch
+            # catches up. Its last feet sample can be above or below the ledge.
+            move(c, -4545, -7538, 0)
             approach, events = request(c, "NpcTalk", 880, id=1000541, talk_type=1)
             assert approach.status == 1 and events.count(MsgId.QuestNotice) == 1, (approach, events)
             move(c, -4825, -7538, 955)
+            assert request(c, "NpcTalk", 1108, id=1000541, talk_type=1) == (approach, [])
             assert request(c, "AcceptQuest", 881, **chapter_five)[0].quest.quest_id == 100055
             story_scene(882, 9999)
             move(c, -2538, -2614, 278)
             assert request(c, "NpcTalk", 883, id=11000551)[0].status == 1
-            assert request(c, "ClaimQuestReward", 884, **chapter_five)[0].status == 1
+            reward, _ = request(c, "ClaimQuestReward", 884, **chapter_five)
+            assert reward.status == 1 and reward.quest.quest_id == 100055
+            assert {i.main_item.item_id: i.main_item.base_item.num for i in reward.items} == {
+                1: 350, 102: 50, 101: 400, 190: 6, 100000024: 1, 104: 1}
+            assert request(c, "ClaimQuestReward", 1090, **chapter_five)[0].status == 207
 
             chapter_six = dict(quest_id=1000006, quest_type=1)
             assert request(c, "AcceptQuest", 885, **chapter_six)[0].quest.quest_id == 100061
             move(c, -2801, -2291, 240)
             assert request(c, "NpcTalk", 886, id=11000611)[0].status == 1
-            story_scene(887, 1)
+            assert 11021 not in story_scene(887, 1).flag_ids
             assert request(c, "AcceptQuest", 888, **chapter_six)[0].quest.quest_id == 100063
 
             def drinks():
@@ -506,6 +611,93 @@ def run(args):
             repeat, events = request(c, "NpcTalk", 890, id=1000631, talk_type=1)
             assert repeat.status == 1 and MsgId.QuestNotice not in events and drinks() == supplies + 10
             assert request(c, "AcceptQuest", 891, **chapter_six)[0].quest.quest_id == 100064
+            # Complete the remaining stories through their real transition
+            # events. Only ingredients for the recipe are fixture inventory.
+            def stage(n, story_id, expected):
+                result, _ = request(c, "AcceptQuest", n, quest_type=1, quest_id=story_id)
+                assert result.status == 1 and result.quest.quest_id == expected, (story_id, expected, result)
+                return result.quest
+
+            def claim(n, story_id):
+                result, _ = request(c, "ClaimQuestReward", n, quest_type=1, quest_id=story_id)
+                assert result.status == 1 and result.items, (story_id, result)
+                assert request(c, "ClaimQuestReward", n + 1, quest_type=1, quest_id=story_id)[0].status == 207
+
+            def talk(n, actor, x, z, y=0):
+                move(c, x, z, y)
+                assert request(c, "NpcTalk", n, id=actor)[0].status == 1, actor
+
+            def arrive(n, trigger, x, z, y):
+                move(c, x, z, y)
+                reply, events = request(c, "NpcTalk", n, id=trigger, talk_type=1)
+                assert reply.status == 1 and events.count(MsgId.QuestNotice) == 1, (trigger, reply, events)
+                assert request(c, "NpcTalk", n + 1, id=trigger, talk_type=1) == (reply, [])
+
+            for n, phase in enumerate((pb.Start, pb.Finish), 1110):
+                assert request(c, "FlagBattleStateUpdate", n, battle_id=110300, battle_state=phase)[0].status == 1
+            stage(1112, 1000006, 100065)
+            story_scene(1113, 9999)
+            talk(1114, 11000661, -2801, -2291, 240)
+            claim(1115, 1000006)
+
+            stage(1120, 1000007, 100071)
+            talk(1121, 11000711, -2538, -2614, 278)
+            story_scene(1122, 1)
+            stage(1123, 1000007, 100073)
+            # All three distinct triggers are required. Replays must not
+            # advance the remaining conditions or grant the chapter early.
+            for i, (trigger, x, z, y) in enumerate(((1000731, 4890, -7383, 702),
+                                                    (1000732, 213, 7776, 549),
+                                                    (1000733, -7386, 7312, 709))):
+                n = 1124 + 3 * i
+                arrive(n, trigger, x, z, y)
+                current = stage(n + 2, 1000007, 100073 if i < 2 else 100074)
+                if i < 2:
+                    assert sum(g.progress for g in current.conditions) == i + 1
+            shot, _ = request(c, "FlagBattleStateUpdate", 1133, battle_id=1002,
+                              battle_state=pb.Start, mission_type=pb.EMissionType_ScenicSpot)
+            assert shot.status == 1
+            stage(1134, 1000007, 100075)
+            assert mechanism(1135, 1000751) == 3
+            arrive(1136, 1000751, -1002, -2998, 3780)
+            claim(1138, 1000007)
+
+            stage(1140, 1000008, 100081)
+            story_scene(1141, 9999)
+            talk(1142, 11000811, -2801, -2291, 240)
+            talk(1143, 11000821, 1992, -2666)
+            stage(1144, 1000008, 100083)
+            arrive(1145, 1000831, 4589, 1166, -586)
+            talk(1147, 11000841, 2570, -2187)
+            talk(1148, 11000851, 140, 4044)
+            stage(1149, 1000008, 100086)
+            supply(uid, {6026: 1, 6027: 5, 6028: 3})
+            # Recipe 6029 has 100% success, so this event is deterministic.
+            cooked, _ = request(c, "CookingFood", 1150, food_id=6029)
+            assert cooked.status == 1 and cooked.life_common_result.is_success, cooked
+            talk(1151, 11000871, 140, 4044)
+            talk(1152, 11000881, -2538, -2614, 278)
+            stage(1153, 1000008, 100089)
+            for i, marker in enumerate((1000891, 1000901, 1000981)):
+                arrive(1154 + 2 * i, marker, 2954, 5203, -594)
+            claim(1160, 1000008)
+            assert advanced_mechanisms == expected_mechanisms, advanced_mechanisms ^ expected_mechanisms
+
+            stage(1162, 1000009, 100091)
+            talk(1163, 11000911, -2538, -2614, 278)
+            story_scene(1164, 1)
+            stage(1165, 1000009, 100093)
+            points = json.loads((args.legacy / "resources/data/StoryMapPoints.json").read_bytes())
+            for n, crystal in enumerate(points["1"]["3"], 1200):
+                found, events = request(c, "Collecting", n, item_id=crystal)
+                assert found.status == 1, (crystal, found)
+                if MsgId.QuestNotice in events and request(
+                        c, "AcceptQuest", n + 400, quest_type=1, quest_id=1000009)[0].quest.quest_id == 100094:
+                    break
+            stage(1901, 1000009, 100094)
+            story_scene(1902, 9999)
+            talk(1903, 11000941, -2538, -2614, 278)
+            claim(1904, 1000009)
         # Old deployments drained previous tiers and could lose fixed node items.
         supply(uid,{110001011:0,110001012:0,110001021:2,110001030:0,110001041:0,110001042:0,
                     110031201:0,110040401:0,110040701:0,101000004:0,110010701:0,110020701:0})
@@ -527,8 +719,12 @@ def run(args):
             # Three earned 1040 tiers, less the inactive first-page slot.
             assert login_capacities[0] == base_capacity + 3 - 1
             assert request(c,"TempPackSort",964)[0].temp_pack.max_size == login_capacities[0]
-            assert any({1000002,1000003,1000004,1000005}<=set(ch.rewarded_story_ids) for ch in main.quest_detail.chapters)
-            assert any(q.quest_id == 100064 and q.status == 1 for q in main.quest_detail.quests)
+            assert any(set(range(1000001, 1000010)) <= set(ch.rewarded_story_ids) for ch in main.quest_detail.chapters)
+            branch_done = next(q for q in main.quest_detail.quests if q.quest_id == 100053)
+            assert branch_done.status == 3 and [g.progress for g in branch_done.conditions] == [0, 1]
+            assert request(c, "ClaimQuestReward", 1092, **chapter_five)[0].status == 207
+            done = {q.quest_id for q in main.quest_detail.quests if q.status == 3 and q.complete_count == 1}
+            assert {100054, 100055, 100064, 100073, 100075, 100083, 100089, 100090, 100098, 100094} <= done
             assert request(c,"ClaimQuestReward",773,**chapter_three)[0].status==207
             assert any(f.flag_id==15101 and f.status==1 for f in request(c,"ManualList",827)[0].flags)
             assert request(c,"ActivityQuestReward",828,activity_id=1001,param=1,is_progress=True)[0].status==207
@@ -562,7 +758,8 @@ def run(args):
             assert query(receipt)==["1"]
             raw=query(f"SELECT encode(payload,'hex') FROM of_native_econ_inventory WHERE uid={uid} AND item_key=100000040 AND NOT instance")[0]
             assert pb.ItemDetail.FromString(bytes.fromhex(raw)).main_item.base_item.num==0
-    print("PASS early-story arrivals through story six, handbook, recruitment, newcomer rewards, and persistent star-tree effects and chest refresh across eight launches.")
+    print(f"PASS nine prologue stories, {len(advanced_mechanisms)} configured mechanisms, both retreat routes, "
+          "legacy recovery, handbook, recruitment, newcomer rewards, star-tree effects and chest refresh.")
 
 
 if __name__ == "__main__":

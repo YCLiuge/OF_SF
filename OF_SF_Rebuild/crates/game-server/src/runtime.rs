@@ -103,7 +103,6 @@ impl GameRuntime for Runtime {
         if let Some(old)=self.scene.location(p){if let Err(e)=self.housing.leave(&self.accounts.pool,&self.scene,p,old,true).await{eprintln!("private home cleanup uid={} failed: {e}",p.player.uid)}}
         self.scene.leave(p);
         if let Err(e)=self.checkpoint(p,pose).await{eprintln!("position checkpoint uid={} failed: {e}",p.player.uid)}
-        if let Err(e)=sqlx::query("UPDATE of_native_tickets SET epoch=NULL,reconnect_until=least(expires,now()+interval '15 minutes') WHERE uid=$1 AND kind='resume' AND epoch=$2")
-            .bind(i64::from(p.player.uid)).bind(p.player.epoch).execute(&self.accounts.pool).await{eprintln!("resume cleanup uid={} failed: {e}",p.player.uid)}
+        self.accounts.release_resume(&p.player).await;
     }
 }

@@ -9,10 +9,12 @@ use rand::{rngs::OsRng, RngCore};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Row, Transaction};
+use std::{collections::HashMap, sync::Mutex, time::{Duration, Instant}};
 use tokio::sync::Semaphore;
 use unicode_normalization::UnicodeNormalization;
 
 pub const REALM: &str = "overfield-local-v1";
+const RESUME_GRACE: Duration = Duration::from_secs(15 * 60);
 pub struct Accounts {
     pub pool: PgPool,
     hashes: password_workers::PasswordWorkers,
@@ -20,6 +22,9 @@ pub struct Accounts {
     local_registration: bool,
     challenges:challenge::Challenges,
     require_challenge:bool,
+    // Only for a confirmed disconnect whose final SQL write failed. Absence
+    // from the online list alone is not proof (a verification may be in flight).
+    failed_releases: Mutex<HashMap<(i64, i64), Instant>>,
 }
 pub struct Failure(pub u16, pub &'static str);
 type Result<T> = std::result::Result<T, Failure>;
@@ -115,7 +120,23 @@ impl Accounts {
         };
         let local_registration = policy("OF_REGISTRATION", true)?;
         let open = policy("OF_ACCOUNT_REGISTRATION", local_registration)?;
-        Ok(Self {pool,hashes:password_workers::PasswordWorkers::configured()?,open,local_registration,challenges:Default::default(),require_challenge:std::env::var("OFSF_REQUIRE_ACCOUNT_CHALLENGE").as_deref()==Ok("1")})
+        Ok(Self {pool,hashes:password_workers::PasswordWorkers::configured()?,open,local_registration,challenges:Default::default(),require_challenge:std::env::var("OFSF_REQUIRE_ACCOUNT_CHALLENGE").as_deref()==Ok("1"),failed_releases:Default::default()})
+    }
+    pub(crate) async fn release_resume(&self, player: &Player) {
+        let uid = i64::from(player.uid);
+        let closed = Instant::now();
+        if let Err(e) = sqlx::query("UPDATE of_native_tickets SET epoch=NULL,
+               reconnect_until=least(expires,now()+make_interval(secs=>$3::int))
+               WHERE uid=$1 AND kind='resume' AND epoch=$2")
+            .bind(uid).bind(player.epoch).bind(RESUME_GRACE.as_secs() as i32)
+            .execute(&self.pool).await
+        {
+            self.failed_releases.lock().expect("resume releases").insert((uid, player.epoch), closed);
+            eprintln!("resume cleanup uid={uid} failed: {e}");
+        }
+    }
+    pub(crate) fn prune_releases(&self) {
+        self.failed_releases.lock().expect("resume releases").retain(|_, at| at.elapsed() < RESUME_GRACE);
     }
     pub(crate) fn password_workers(&self)->Value{self.hashes.telemetry()}
     pub(crate) fn registration_open(&self) -> bool { self.open }
@@ -273,14 +294,36 @@ impl Accounts {
         let key=keys[0];
         let value=field(v,key)?;
         let kind=match key{"ticket"|"prepare"=>"login",x=>x};
-        let mut tx=self.pool.begin().await?;
-        let owner=sqlx::query("SELECT uid,of_native_admission(uid) AS admission FROM of_native_players WHERE slot=$1 FOR UPDATE").bind(slot).fetch_optional(&mut *tx).await?.ok_or_else(invalid)?;
-        let uid:i64=owner.get("uid");
-        let grant=sqlx::query("SELECT epoch,economic_session,coalesce(reconnect_until>now(),false) AS in_grace,extract(epoch FROM expires-now())::int AS ttl FROM of_native_tickets WHERE uid=$1 AND digest=$2 AND kind=$3 AND expires>now() FOR UPDATE")
-            .bind(uid).bind(digest(value)).bind(kind).fetch_optional(&mut *tx).await?.ok_or_else(invalid)?;
-        if kind=="resume" && grant.get::<Option<i64>,_>("epoch").is_some(){return Err(Failure(409,"game_session_active"))}
-        if kind=="resume" && !grant.get::<bool,_>("in_grace"){return Err(invalid())}
-        Self::check_admission(owner.get("admission"))?;
+        let mut waited = false;
+        let (mut tx, uid, grant) = loop {
+            let mut tx=self.pool.begin().await?;
+            let owner=sqlx::query("SELECT uid,of_native_admission(uid) AS admission FROM of_native_players WHERE slot=$1 FOR UPDATE").bind(slot).fetch_optional(&mut *tx).await?.ok_or_else(invalid)?;
+            let uid:i64=owner.get("uid");
+            let grant=sqlx::query("SELECT epoch,economic_session,coalesce(reconnect_until>now(),false) AS in_grace,extract(epoch FROM expires-now())::int AS ttl FROM of_native_tickets WHERE uid=$1 AND digest=$2 AND kind=$3 AND expires>now() FOR UPDATE")
+                .bind(uid).bind(digest(value)).bind(kind).fetch_optional(&mut *tx).await?.ok_or_else(invalid)?;
+            if kind == "resume" {
+                if let Some(epoch) = grant.get::<Option<i64>, _>("epoch") {
+                    let released = self.failed_releases.lock().expect("resume releases")
+                        .get(&(uid, epoch)).is_some_and(|at| at.elapsed() < RESUME_GRACE);
+                    if !released {
+                        // Readers leave the registry before their final checkpoint.
+                        // Never wait for that checkpoint while holding PG row locks.
+                        if epoch > 0 && !waited && !crate::network::online(uid as u32) {
+                            tx.rollback().await?;
+                            if let Ok(Some(_)) = crate::network::acquire_owner(uid as u32).await {
+                                waited = true;
+                                continue; // revalidate ticket, expiry and admission
+                            }
+                        }
+                        return Err(Failure(409,"game_session_active"));
+                    }
+                } else if !grant.get::<bool,_>("in_grace") {
+                    return Err(invalid());
+                }
+            }
+            Self::check_admission(owner.get("admission"))?;
+            break (tx,uid,grant);
+        };
         sqlx::query("DELETE FROM of_native_tickets WHERE digest=$1").bind(digest(value)).execute(&mut *tx).await?;
         if key=="prepare" {
             sqlx::query("DELETE FROM of_native_tickets WHERE uid=$1 AND kind='pending'").bind(uid).execute(&mut *tx).await?;

@@ -65,6 +65,7 @@ impl Recipe {
         objects: &Objects,
         dates: &Dates,
         permanent: bool,
+        stage: u32,
     ) -> Result<(String, Files)> {
         let template = if permanent {
             self.permanent.as_ref().unwrap_or(&self.normal)
@@ -73,6 +74,7 @@ impl Recipe {
         };
         let original = object(objects, &template.node)?;
         let mut node = original.to_vec();
+        super::stage::apply(&mut node, stage)?;
         for ((name, id), times) in dates {
             let Some(positions) = self.slots.get(name).and_then(|sheet| sheet.get(id)) else {
                 continue;

@@ -30,18 +30,26 @@ def exercise(legacy,peer,dsn,pb,connect):
         assert request("OutfitColorantSelect",14,colorant_item_id=99999).status==12
         assert request("OutfitColorantSelect",15,colorant_item_id=404).status==1
         assert request("OutfitRandomColor",16,uvy=.25).status==1400
-        params=dict(pos=1,scheme_index=1,add_rate_color_index=1,uvy=.5)
+        # Region IDs are independent of the 1-based preferred swatch index.
+        params=dict(pos=5,scheme_index=1,add_rate_color_index=1,uvy=.5)
+        invalid=(dict(pos=64),dict(pos=0xffffffff),dict(pos=5,add_rate_color_index=6))
+        for seq,bad in enumerate(invalid,210):
+            assert request("OutfitDye",seq,**bad).status==pb.StatusCode_BAD_REQ
+        assert amount(404)==1
         fixed=request("OutfitDye",17,**params)
-        assert fixed.status==1 and fixed.pos_color==pb.PosColor(pos=1,red=255,green=135,blue=182)
+        assert fixed.status==1 and fixed.pos_color==pb.PosColor(pos=5,red=255,green=135,blue=182),fixed
         assert request("OutfitDye",17,**params)==fixed
         assert (amount(404),amount(102))==(0,0)
         other,_=connect(True,"dye-witness")
-        assert call(other.stream,"OutFitDyeSave",18,outfit_id=clothes,pos=1,scheme_index=1,is_save_dye_result=True).status!=1
+        assert call(other.stream,"OutFitDyeSave",18,outfit_id=clothes,pos=5,scheme_index=1,is_save_dye_result=True).status!=1
         peer.stream.close();peer,main=connect(False)
-        assert main.un_save_outfit_dye_scheme.color==fixed.pos_color
-        saved=request("OutFitDyeSave",18,pos=1,scheme_index=1,is_save_dye_result=True)
+        assert main.un_save_outfit_dye_scheme.pos==5 and main.un_save_outfit_dye_scheme.color==fixed.pos_color
+        assert request("OutFitDyeSave",213,pos=6,scheme_index=1,is_save_dye_result=True).status==1404
+        saved=request("OutFitDyeSave",18,pos=5,scheme_index=1,is_save_dye_result=True)
         assert saved.status==1 and saved.pos_color==fixed.pos_color and len(saved.items)==1
-        assert request("OutFitDyeSave",19,pos=1,scheme_index=1,is_save_dye_result=True).status==1404
+        assert list(saved.items[0].main_item.outfit.dye_schemes[1].colors)==[fixed.pos_color]
+        assert request("OutFitDyeSave",18,pos=5,scheme_index=1,is_save_dye_result=True)==saved
+        assert request("OutFitDyeSave",19,pos=5,scheme_index=1,is_save_dye_result=True).status==1404
         sel=request("OutfitColorantSelect",20,colorant_item_id=401)
         assert sel.status==1 and len(sel.param.params)==64 and request("OutfitColorantSelect",21,colorant_item_id=401).param==sel.param
         rgb=colors(legacy/"resources/swirlnoisetexture",sel.param,.5)
@@ -53,13 +61,18 @@ def exercise(legacy,peer,dsn,pb,connect):
         custom=pb.PosColor(red=12,green=15,blue=18)
         assert request("OutfitDye",25,specify_color=custom).status==13 and amount(401)==3
         query(f"UPDATE of_native_players SET dye_misses=5 WHERE uid={uid}")
+        params.update(pos=6,add_rate_color_index=5)
         guaranteed=request("OutfitDye",26,**params)
         assert guaranteed.status==1 and guaranteed.total_guarantee_dye_num==0
-        v=guaranteed.pos_color;assert (v.red,v.green,v.blue)==rgb[0]
-        assert request("OutFitDyeSave",27,pos=1,scheme_index=1,is_save_dye_result=False).status==1
+        v=guaranteed.pos_color;assert v.pos==6 and (v.red,v.green,v.blue)==rgb[4]
+        assert request("OutFitDyeSave",27,pos=6,scheme_index=1,is_save_dye_result=False).status==1
         set_balance(102,100)
-        assert request("OutfitDye",28,specify_color=custom).pos_color==custom
-        assert request("OutFitDyeSave",29,pos=0,scheme_index=0,is_save_dye_result=True).pos_color==custom
+        expected=pb.PosColor(pos=6,red=12,green=15,blue=18)
+        assert request("OutfitDye",28,pos=6,specify_color=custom).pos_color==expected
+        applied=request("OutFitDyeSave",29,pos=6,scheme_index=0,is_save_dye_result=True)
+        assert applied.pos_color==expected
+        schemes=applied.items[0].main_item.outfit.dye_schemes
+        assert list(schemes[0].colors)==[expected] and list(schemes[1].colors)==[fixed.pos_color]
         assert (amount(401),amount(102))==(1,0)
         assert call(peer.stream,"GenericGameA",30,generic_msg_id=7,params=[key]).status==1
         assert request("OutfitRandomColor",31,uvy=.5).status==3

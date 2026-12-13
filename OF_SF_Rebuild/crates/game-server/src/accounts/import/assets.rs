@@ -139,9 +139,11 @@ pub(super) fn validate(
             let s = array(scheme, 2)?;
             let index = n(&s[0])?;
             let mut colors = Map::new();
-            for value in rows(&s[1], 64)? {
+            for value in rows(&s[1], economy::dye::REGION_LIMIT)? {
                 let rgba = ns(value, 4)?;
-                if rgba[0] < 64 && rgba[1..].iter().all(|&v| v <= 255) {
+                if (rgba[0] as usize) < economy::dye::REGION_LIMIT
+                    && rgba[1..].iter().all(|&v| v <= 255)
+                {
                     colors.insert(rgba[0], rgba);
                 }
             }

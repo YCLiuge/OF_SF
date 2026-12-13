@@ -163,6 +163,9 @@ def exercise(args, state, dsn, query):
         assert ready.pending
         grant = original.activate(ready)
         assert grant.resume_token
+        # Epoch zero has not reached game verification. Absence from the
+        # online list must not make a not-yet-used grant resumable.
+        assert account("launch", {"slot": slot, "resume": grant.resume_token})[0] == 409
         with tls.open(game) as channel:
             proof = pb.VerifyLoginTokenReq(login_token=grant.ticket).SerializeToString()
             channel.sendall(encode(MsgId.VerifyLoginTokenReq, proof + b"\xa2\x06\x80\x20"+b"x"*4096, 1))
@@ -218,12 +221,39 @@ def exercise(args, state, dsn, query):
             while query("SELECT count(*) FROM of_native_archive WHERE key IN(convert_to('unread-existing','UTF8'),convert_to('unread-new','UTF8')) AND value=convert_to('committed','UTF8')")!=["2"]:
                 assert monotonic()<deadline,"settings did not commit before disconnect"
                 sleep(.02)
-        renewed = original.resume(grant)
+            if args.handoff:
+                # Simulate the cleanup statement failing after a real TLS
+                # disconnect. The service and the other account SQL stay up.
+                query("""CREATE FUNCTION test_fail_release() RETURNS trigger LANGUAGE plpgsql AS $$
+                         BEGIN RAISE EXCEPTION 'fixture interrupted resume cleanup'; END $$""")
+                query("""CREATE TRIGGER test_fail_release BEFORE UPDATE OF epoch ON of_native_tickets
+                         FOR EACH ROW WHEN (OLD.kind='resume' AND OLD.epoch>0 AND NEW.epoch IS NULL)
+                         EXECUTE FUNCTION test_fail_release()""")
+            if args.idle:
+                # Leave a partial header with no EOF. Account traffic is on
+                # separate TLS streams and must not extend the game's timer.
+                started = monotonic()
+                channel.sendall(b"\x00")
+                sleep(145)
+                assert account("launch", {"slot": slot, "resume": grant.resume_token})[0] == 409
+                channel.settimeout(12)
+                while channel.recv(65536):
+                    assert monotonic() - started < 157
+                elapsed = monotonic() - started
+                assert 148 < elapsed < 157, elapsed
+                print(f"PASS half-open TLS closed after {elapsed:.3f}s", flush=True)
+        try:
+            renewed = original.resume(grant)
+            assert account("launch", {"slot": slot, "resume": grant.resume_token})[0] == 401
+        finally:
+            if args.handoff:
+                query("DROP TRIGGER test_fail_release ON of_native_tickets")
         with original.connect(renewed) as player:
             assert player.player_id == verified.user_id and login(player.stream, True) == 100
             assert get(player.stream, "community-setting").value == "enabled"
             assert get(player.stream,"unread-existing").value=="committed"
             assert get(player.stream,"unread-new").value=="committed"
+            assert account("launch", {"slot": slot, "resume": renewed.resume_token})[0] == 409
             player.stream.sendall(replay)
             for pid in (155,156):
                 head,raw=receive(player.stream)
@@ -272,7 +302,23 @@ def exercise(args, state, dsn, query):
                     ping_and_write(player.stream,"after-activation-failure")
                 finally:
                     query("DROP TRIGGER test_deny_activation ON of_native_players")
-                replacement=original.resume(rejected)
+                delayed=original.resume(rejected)
+                # Lose the hello deadline inside COMMIT of the ticket
+                # reservation, before any promotion of the candidate.
+                query("""CREATE FUNCTION test_delay_reservation() RETURNS trigger LANGUAGE plpgsql AS $$
+                         BEGIN PERFORM pg_sleep(8.25); RETURN NULL; END $$""")
+                query("""CREATE CONSTRAINT TRIGGER test_delay_reservation AFTER UPDATE ON of_native_tickets
+                         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+                         WHEN (OLD.kind='resume' AND OLD.epoch=0 AND NEW.epoch>0)
+                         EXECUTE FUNCTION test_delay_reservation()""")
+                try:
+                    reservation_seconds=denied(delayed)
+                    assert reservation_seconds >= 8
+                    assert query(f"SELECT epoch::text FROM of_native_players WHERE {owner}") == [previous]
+                    ping_and_write(player.stream,"after-activation-failure")
+                finally:
+                    query("DROP TRIGGER test_delay_reservation ON of_native_tickets")
+                replacement=original.resume(delayed)
                 # Cross the 8s socket hello deadline inside a real successful SQL
                 # promotion. Discarding the SQL future here would fence the wrong owner.
                 query("""CREATE FUNCTION test_delay_activation() RETURNS trigger LANGUAGE plpgsql AS $$
@@ -306,7 +352,8 @@ def exercise(args, state, dsn, query):
                         player.stream.settimeout(3)
                         assert not player.stream.recv(1), "Previous game stream still active after successful takeover"
                         logout(next_player.stream,replacement)
-                    print(f"PASS contention: previous game stream survived {takeover_seconds:.3f}s timeout and SQL failure; "
+                    print(f"PASS contention: old stream survived {takeover_seconds:.3f}s timeout, SQL failure "
+                          f"and {reservation_seconds:.3f}s late reservation; "
                           f"late commit verified after {activation_seconds:.3f}s, old heartbeat {heartbeat_seconds:.3f}s; FIFO 1010 flushed and resume invalidated")
                 finally:
                     query("DROP TRIGGER test_delay_activation ON of_native_players")
@@ -336,6 +383,7 @@ def main():
     parser.add_argument("--manager", action="store_true", help="Check the isolated native loopback Manager and public route boundaries")
     parser.add_argument("--workers",type=int,help="Verify the configured Tokio worker count on the running authority")
     parser.add_argument("--handoff", action="store_true", help="Hold a test PG lock across reconnect and verify the previous active epoch and commit")
+    parser.add_argument("--idle", action="store_true", help="Wait out the real 150s idle deadline on a partial TLS game frame")
     args = parser.parse_args()
     if args.package:
         args.package=args.package.resolve(strict=True)

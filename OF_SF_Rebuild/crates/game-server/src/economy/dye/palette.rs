@@ -124,11 +124,12 @@ pub(super) fn generate() -> OutfitDyeParam {
     }
     v
 }
-pub(super) fn swatches(param: &OutfitDyeParam, y: f32) -> [[u32; 3]; 5] {
+pub(super) const SWATCH_COUNT: usize = 5;
+pub(super) fn swatches(param: &OutfitDyeParam, y: f32) -> [[u32; 3]; SWATCH_COUNT] {
     let (w, h, pixels) = &get().pixels[param.picture_id as usize - 1];
     let exponent = -1.3f32 * y + 1.5;
     std::array::from_fn(|i| {
-        let (mut u, mut v) = ((i + 1) as f32 / 6.0, y);
+        let (mut u, mut v) = ((i + 1) as f32 / (SWATCH_COUNT + 1) as f32, y);
         for p in param.params.chunks_exact(4) {
             let (cx, cy, z, w) = (p[0] as f32, p[1] as f32, p[2] as f32, p[3] as f32);
             if w <= 0.0 {

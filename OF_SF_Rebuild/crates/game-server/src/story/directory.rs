@@ -3,6 +3,7 @@
 mod completion;
 mod config;
 mod events;
+pub(crate) mod prologue;
 pub(crate) mod regions;
 mod store;
 use super::{native, notice, send, Frames, Tx, STEPS, STORY};
@@ -411,6 +412,7 @@ pub(super) async fn handle(db: &PgPool, scene: &Scene, p: &Peer, req: &Packet) -
     }
     let mut tx = store::lock(db, p).await?;
     let mut out = Vec::new();
+    let mut gathered = false;
     match req.msg_id {
         1723 => {
             let rsp = accept(
@@ -435,12 +437,14 @@ pub(super) async fn handle(db: &PgPool, scene: &Scene, p: &Peer, req: &Packet) -
         }
         1803 => {
             let q = pb::NpcTalkReq::decode(req.body.clone())?;
+            let gathering = q.id == prologue::GATHER;
             let mut after = Vec::new();
             let status = if q.id == 11000311 {
                 events::starter(&mut tx, scene, p, q, &mut out, &mut after).await?
             } else {
                 events::talk(&mut tx, scene, p, q, &mut out).await?
             };
+            gathered = gathering && status == 1;
             out.push(native(
                 1804,
                 req.packet_id,
@@ -456,6 +460,9 @@ pub(super) async fn handle(db: &PgPool, scene: &Scene, p: &Peer, req: &Packet) -
         }
     }
     tx.commit().await?;
+    if gathered {
+        p.story_battle.finish(p)?;
+    }
     send(p, out)?;
     Ok(true)
 }

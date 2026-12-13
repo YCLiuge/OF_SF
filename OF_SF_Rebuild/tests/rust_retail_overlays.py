@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import hashlib
 from http.client import HTTPConnection
+from inspect import signature
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,47 @@ from uuid import uuid4
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT/"tests"),str(ROOT),str(ROOT/"tools")]
+
+
+def stage_dates(node, stage, path):
+    """Resolve the edition's own dated Scene rows by prefab in the reference bundle."""
+    from plaza_assets import _fields, edit_dates, OFF_START, OFF_END
+    from realm_permanent_events import WINDOW
+
+    marker = b"\x05\0\0\0Scene\0\0\0"
+    assert node.count(marker) == 1
+    pos = node.index(marker) + len(marker)
+    length = int.from_bytes(node[pos:pos+4], "little")
+    pos += 4
+    dated = {}
+    for group, start, end in _fields(node, pos, pos+length):
+        if group != 4:
+            continue
+        for _, begin, stop in _fields(node, start, end):
+            row = {field: (i, j) for field, i, j in _fields(node, begin, stop)}
+            if 3 in row or 4 in row:
+                dated[row[1][0]] = node[slice(*row[2])]
+    assert dated
+    matches = [key for key, value in dated.items() if value == path.encode("utf-8")]
+    selected = stage if stage in matches else next(iter(matches), None)
+    edit_dates(node, {"Scene": (pos, length)}, "Scene", 4, 3,
+               {key: WINDOW if key == selected else (OFF_START, OFF_END) for key in dated})
+
+
+def reference_version(view, plan, instant, stage, path):
+    if "stage" in signature(view.select_plaza).parameters:
+        return view.select_plaza(plan, instant=instant, stage=stage)
+    # The published legacy API predates stage selection. Run the comparison
+    # on the in-memory node just before the reference compiler repacks it.
+    import hidden_character_assets
+    restore = hidden_character_assets.apply
+
+    def finish(node):
+        restore(node)
+        stage_dates(node, stage, path)
+
+    with patch.object(hidden_character_assets, "apply", finish):
+        return view.select_plaza(plan, instant=instant)
 
 
 def run(args):
@@ -63,7 +105,15 @@ def run(args):
             if view is None:
                 view=ReleaseView(stock,release,dpaths[release].read_bytes(),dpaths[PATCH].read_bytes())
                 private_backup(view,scratch);cache[release]=view
-            version=view.select_plaza(plan,instant=datetime.now(CN))
+            code,body=req(http,"GET","/private/resource-plan",headers={"X-OF-Resource-Plan":"plaza"})
+            assert code==200
+            projection=json.loads(body)
+            stage=projection["plaza_stage"]
+            from realm_plaza import themes
+            assert projection["plaza_stage_path"]==themes()[stage]["asset_path"]
+            if "theme" in plan:
+                assert stage==plan["theme"]
+            version=reference_version(view,plan,datetime.now(CN),stage,projection["plaza_stage_path"])
             code,body=req(http,"POST","/dispatch/client_hot_update",{})
             assert code==200,body
             body=json.loads(body)

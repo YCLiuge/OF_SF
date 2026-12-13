@@ -250,6 +250,12 @@ fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> pb::SceneDat
     let others = room.audience(team, Some(peer.player.uid));
     let time = game_time();
     let mut base = starter::scenery(key.0);
+    if key.0 == 1 {
+        let pos = own.clone().next()
+            .filter(|_| cursor.instance.is_none())
+            .and_then(|m| m.view.team.as_ref()?.char1.as_ref()?.pos);
+        peer.story_battle.snapshot(&mut base.flag_ids, pos);
+    }
     if cursor.instance.is_none() && team == 0 {
         base.moon_spots = crate::management::moonspots::snapshot(key);
         base.camp_fires = actions::snapshot(key);

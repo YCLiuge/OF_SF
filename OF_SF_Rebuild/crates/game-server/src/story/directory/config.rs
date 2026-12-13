@@ -97,6 +97,7 @@ pub(super) struct Config {
     pub commissions: Map<u32, Commission>,
     pub event_quests: BTreeSet<u32>,
     pub mechanisms: Map<u32, Vec<u32>>,
+    pub mechanism_ranges: Map<(u32, u32), f64>,
     pub entries: Map<u32, Vec<u32>>,
     pub by_condition: Map<u32, Vec<u32>>,
     pub special_dialogues: BTreeSet<u32>,
@@ -256,6 +257,27 @@ pub(crate) fn load(root: &Path) -> anyhow::Result<()> {
             }
         }
     }
+    // A resource group is not necessarily the mechanism sent over the wire.
+    // For example group 1000431 contains the rewind mechanism 1000451.
+    let mut mechanism_ranges = Map::new();
+    for group in table(&quest, "quest_resource")? {
+        for item in group["quest_resource_items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            if item["new_quest_resource_type"] != 2 {
+                continue;
+            }
+            if let (Some(scene), Some(trigger), Some(show)) = (
+                item["scene_i_d"].as_u64(),
+                item["quest_resource_i_d"].as_u64(),
+                item["track_show"].as_f64(),
+            ) {
+                mechanism_ranges.insert((scene as u32, trigger as u32), show.clamp(0., 6.5));
+            }
+        }
+    }
     let mut mechanisms = Map::<u32, Vec<u32>>::new();
     let mut entries = Map::<u32, Vec<u32>>::new();
     let mut facts = Map::<(u32, Option<u32>), Vec<u32>>::new();
@@ -351,6 +373,7 @@ pub(crate) fn load(root: &Path) -> anyhow::Result<()> {
             commissions,
             event_quests,
             mechanisms,
+            mechanism_ranges,
             entries,
             by_condition,
             special_dialogues,

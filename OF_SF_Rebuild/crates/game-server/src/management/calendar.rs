@@ -227,19 +227,36 @@ pub(super) fn series(v: &Value, t: i64) -> Vec<(u32, i64, i64)> {
         .map(|(id, s, e)| (id, s + by, e + by))
         .collect()
 }
-fn legacy(v: &Value, selected: &[u32], t: i64) -> Value {
-    let active = seconds(&v["opens_at"]).is_some_and(|s| s <= t)
-        && seconds(&v["closes_at"]).is_some_and(|s| s >= t);
-    let current = |group: &str, fallback: u32| {
-        series(&DATA[group], t)
-            .into_iter()
-            .find(|(_, s, e)| *s <= t && t <= *e)
-            .map_or(fallback, |r| r.0)
-    };
-    let (theme, arcade) = if active {
-        (num(&v["theme"]), num(&v["arcade"]))
+fn active_plaza(v: &Value, t: i64) -> bool {
+    seconds(&v["opens_at"]).is_some_and(|s| s <= t)
+        && seconds(&v["closes_at"]).is_some_and(|s| s >= t)
+}
+fn current(group: &str, t: i64, fallback: u32) -> u32 {
+    series(&DATA[group], t)
+        .into_iter()
+        .find(|(_, s, e)| *s <= t && t <= *e)
+        .map_or(fallback, |r| r.0)
+}
+// Canonical Scene.scene_theme ID. Releases have different date ranges and
+// sometimes give the very same row number to completely different prefabs.
+fn selected_stage(v: &Value, t: i64) -> u32 {
+    if active_plaza(v, t)
+        && entries(&STATS["plaza.catalog"]["themes"])
+            .iter()
+            .any(|r| r["id"] == v["theme"])
+    {
+        num(&v["theme"])
     } else {
-        (current("themes", 2), current("arcades", 0))
+        current("themes", t, 1) // Default stage, including gaps in the stock calendar.
+    }
+}
+fn legacy(v: &Value, selected: &[u32], t: i64) -> Value {
+    let active = active_plaza(v, t);
+    let theme = selected_stage(v, t);
+    let arcade = if active {
+        num(&v["arcade"])
+    } else {
+        current("arcades", t, 0)
     };
     let mut preferred = if active {
         entries(&v["activities"])
@@ -347,7 +364,10 @@ pub(crate) fn permanent_entrances(preferred: &[u32], arcade: u32, t: i64) -> BTr
         .collect()
 }
 pub(crate) fn client_plan(modern: bool) -> Value {
-    static PLANS: [std::sync::Mutex<Option<(i64, Arc<Value>, Value)>>; 2] =
+    client_projection(modern).0
+}
+pub(crate) fn client_projection(modern: bool) -> (Value, u32) {
+    static PLANS: [std::sync::Mutex<Option<(i64, Arc<Value>, (Value, u32))>>; 2] =
         [const { std::sync::Mutex::new(None) }; 2];
     let config = policy();
     let t = now();
@@ -380,8 +400,33 @@ pub(crate) fn client_plan(modern: bool) -> Value {
     if !entries(&config["blessings"]).is_empty() {
         out["blessings"] = config["blessings"].clone();
     }
-    *cache = Some((t, config, out.clone()));
-    out
+    let projection = (out, selected_stage(&config["plaza"], t));
+    *cache = Some((t, config, projection.clone()));
+    projection
+}
+
+#[cfg(test)]
+mod stage_tests {
+    use super::*;
+
+    #[test]
+    fn calendar_override_boundaries_and_replay() {
+        let now = parse("2026-12-13 12:00:00").unwrap();
+        let mut plan = json!({"theme":4,"opens_at":format(now),"closes_at":format(now+10)});
+        assert_eq!(selected_stage(&plan, now - 1), 47);
+        assert_eq!(selected_stage(&plan, now), 4);
+        assert_eq!(selected_stage(&plan, now + 10), 4);
+        assert_eq!(selected_stage(&plan, now + 11), 47);
+        plan["theme"] = json!(1);
+        assert_eq!(selected_stage(&plan, now), 1);
+        plan["theme"] = json!(999);
+        assert_eq!(selected_stage(&plan, now), 47);
+        assert_eq!(selected_stage(&json!({}), 0), 1);
+        let series = series(&DATA["themes"], now);
+        let first = series.iter().map(|r| r.1).min().unwrap();
+        let last = series.iter().map(|r| r.2).max().unwrap();
+        assert_eq!(selected_stage(&json!({}), now + last - first + 1), 47);
+    }
 }
 
 /// Current national fashion competition, cycle identity, and last permitted upload instant.

@@ -9,6 +9,11 @@ use prost::Message;
 use rand::Rng;
 use sqlx::PgPool;
 
+// PosColor.pos is a model region key, independent of both swatches and saved
+// scheme slots. The stock renderer has seven regions. Fashion.json doesn't
+// specify per-model regions, so share the portable save format's safety bound.
+pub(crate) const REGION_LIMIT: usize = 64;
+
 #[derive(Debug)]
 struct Status(i32);
 impl std::fmt::Display for Status {
@@ -178,7 +183,7 @@ async fn execute(
             let (d, param) = selected(tx, p, q.outfit_id, q.uvy).await?;
             check(cfg.dyes[&d].is_none(), 1400)?;
             let swatches = palette::swatches(&param, q.uvy);
-            let [red, green, blue] = swatches[rand::thread_rng().gen_range(0..5)];
+            let [red, green, blue] = swatches[rand::thread_rng().gen_range(0..swatches.len())];
             pb::OutfitRandomColorRsp {
                 status: 1,
                 outfit_id: q.outfit_id,
@@ -200,7 +205,8 @@ async fn execute(
                     .is_some_and(|s| s.is_un_lock),
                 1401,
             )?;
-            check(q.pos < 5 && q.add_rate_color_index <= 5, 3)?;
+            check((q.pos as usize) < REGION_LIMIT, 3)?;
+            check(q.add_rate_color_index as usize <= palette::SWATCH_COUNT, 3)?;
             let (mut misses, pending): (i32, Option<Vec<u8>>) =
                 sqlx::query_as("SELECT dye_misses,dye_pending FROM of_native_players WHERE uid=$1")
                     .bind(uid)
@@ -226,14 +232,14 @@ async fn execute(
                 let key = q.add_rate_color_index as usize;
                 let mut rng = rand::thread_rng();
                 if key == 0 {
-                    candidates[rng.gen_range(0..5)]
+                    candidates[rng.gen_range(0..candidates.len())]
                 } else if misses as u32 >= cfg.threshold
-                    || rng.gen_range(0..100u32) < 20 + cfg.bonus
+                    || rng.gen_range(0..100u32) < 100 / candidates.len() as u32 + cfg.bonus
                 {
                     misses = 0;
                     candidates[key - 1]
                 } else {
-                    let pick = rng.gen_range(0..4);
+                    let pick = rng.gen_range(0..candidates.len() - 1);
                     let rgb = candidates[if pick >= key - 1 { pick + 1 } else { pick }];
                     misses = if rgb == candidates[key - 1] {
                         0

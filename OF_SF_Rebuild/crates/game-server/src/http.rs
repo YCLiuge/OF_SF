@@ -175,7 +175,10 @@ async fn serve_one(
         if path=="/private/resource-plan"{
             let mut plan=json!({"release":crate::management::resources::selected()});
             if include_plaza{
-                plan["plaza"]=crate::management::calendar::client_plan(true);
+                let (calendar, stage)=crate::management::calendar::client_projection(true);
+                plan["plaza"]=calendar;
+                plan["plaza_stage"]=json!(stage);
+                plan["plaza_stage_path"]=crate::management::calendar::DATA["stage_paths"][stage.to_string()].clone();
                 return public_payload(&mut stream,method,"application/json; charset=utf-8",&crate::feature_assets::plan(&mut plan)?).await
             }
             return public_payload(&mut stream,method,"application/json; charset=utf-8",&serde_json::to_vec(&plan)?).await
