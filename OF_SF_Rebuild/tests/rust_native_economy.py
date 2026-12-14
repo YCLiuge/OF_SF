@@ -103,6 +103,16 @@ def run(args):
         with serve():
             slot,access=new_ticket("register")
             stream,uid=entered(access["ticket"])
+            if args.fishing:
+                from rust_native_fishing import prepare, verify
+                with closing(stream):
+                    prepare(pb, stream, uid, call, query)
+                _, fresh = new_ticket("login")
+                stream, same = entered(fresh["ticket"])
+                assert same == uid
+                with closing(stream):
+                    verify(pb, MsgId, stream, uid, call, query, amount)
+                return
             if args.equipment_boxes:
                 from rust_native_equipment_boxes import verify
                 with closing(stream):
@@ -332,5 +342,7 @@ if __name__=="__main__":
     parser=ArgumentParser(description=__doc__)
     parser.add_argument("--legacy",type=Path,default=ROOT.parent/"OverField-Server")
     parser.add_argument("--server",type=Path,default=ROOT/"target"/"debug"/("of-game-server.exe" if os.name=="nt" else "of-game-server"))
-    parser.add_argument("--equipment-boxes", action="store_true", help="Run the isolated ItemUse equipment-box regression")
+    cases = parser.add_mutually_exclusive_group()
+    cases.add_argument("--equipment-boxes", action="store_true", help="Run the isolated ItemUse equipment-box regression")
+    cases.add_argument("--fishing", action="store_true", help="Check fishing tool selection on a restored role")
     run(parser.parse_args())

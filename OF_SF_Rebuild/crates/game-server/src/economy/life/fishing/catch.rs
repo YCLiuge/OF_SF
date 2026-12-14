@@ -161,7 +161,7 @@ pub(super) async fn settle(
         }
     }
     if cast.instance != 0 {
-        let Some(mut item) = weapon(tx, uid, cast.instance).await? else {
+        let Some(mut item) = rod::weapon(tx, uid, cast.instance).await? else {
             return Ok(1443);
         };
         let Some(pb::item_info::Item::Weapon(w)) =
@@ -169,7 +169,7 @@ pub(super) async fn settle(
         else {
             return Ok(1443);
         };
-        if w.weapon_id != cast.rod {
+        if w.weapon_id != cast.rod || w.instance_id != cast.instance {
             return Ok(1443);
         }
         if w.durability == 0 {

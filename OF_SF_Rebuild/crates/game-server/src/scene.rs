@@ -454,6 +454,7 @@ impl Scene {
         if same_scene {
             furniture_view::clear(&members, peer);
         }
+        crate::economy::life::fishing::cancel_on_departure(peer);
         gomoku::depart(&mut members, peer.player.uid);
         actions::depart(&mut members, peer.player.uid);
         passengers::depart(&mut members, peer.player.uid);
@@ -640,6 +641,7 @@ impl Scene {
                     // The round's own protocol manages its players. Update
                     // the public room when a role stops or resumes being public.
                     if previous == 0 {
+                        crate::economy::life::fishing::cancel_on_departure(p);
                         cursor.loading.set(None);
                         room.history.record(uid, false);
                         if cursor.instance.is_none() {

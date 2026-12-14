@@ -198,42 +198,9 @@ async fn tool(tx: &mut Tx<'_>, uid: i64, actor: Option<pb::SceneCharacter>) -> R
     let Some(actor) = actor.filter(|a| a.char_id != 0 && !a.is_dead) else {
         return Ok(0);
     };
-    let key: i64 = {
-        // Prefer the changed character. Older saves can have only a main snapshot.
-        let (delta, snapshot): (Option<Vec<u8>>, Option<Vec<u8>>) = sqlx::query_as(
-            "SELECT c.payload, CASE WHEN c.uid IS NULL THEN p.main_snapshot END
-             FROM of_native_players p LEFT JOIN of_native_econ_characters c
-             ON c.uid=p.uid AND c.character_id=$2 WHERE p.uid=$1",
-        )
-        .bind(uid)
-        .bind(i64::from(actor.char_id))
-        .fetch_one(&mut **tx)
-        .await?;
-        if let Some(b) = delta {
-            i64::from(decode::<pb::Character>(&b)?.gather_weapon)
-        } else if let Some(raw) = snapshot {
-            i64::from(
-                decode::<pb::PlayerMainDataRsp>(&raw)?
-                    .characters
-                    .iter()
-                    .find(|c| c.character_id == actor.char_id)
-                    .map_or(0, |c| c.gather_weapon),
-            )
-        } else {
-            static STARTER: OnceLock<Map<u32, u32>> = OnceLock::new();
-            let r = STARTER.get_or_init(|| {
-                pb::PlayerMainDataRsp::decode(
-                    include_bytes!("../../../../content/starter-main.pb").as_slice(),
-                )
-                .expect("embedded player")
-                .characters
-                .into_iter()
-                .map(|c| (c.character_id, c.gather_weapon))
-                .collect()
-            });
-            i64::from(*r.get(&actor.char_id).unwrap_or(&0))
-        }
-    };
+    let key = crate::economy::gear::saved_actor(tx, uid, actor.char_id)
+        .await?
+        .map_or(0, |c| i64::from(c.gather_weapon));
     if key == 0 {
         return Ok(0);
     }

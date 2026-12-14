@@ -331,7 +331,7 @@ impl Catalog {
             Choice::Set(Some(o)) => keys.extend(outfits(o).into_iter().map(|(id, _)| id)),
             Choice::Appearance(Some(a)) => {
                 keys.extend(tools(a).into_iter().map(|(id, _, _)| id));
-                keys.extend([a.umbrella_id, a.badge])
+                keys.extend([a.umbrella_id, a.badge, role.gather_weapon])
             }
             _ => {}
         }
@@ -413,6 +413,17 @@ impl Catalog {
                 if next == original {
                     return choice.reply(p, packet, cid, 1);
                 }
+                // A new rod choice supersedes a previously held rod. An unrelated
+                // outfit edit, or changing rods while holding a net, must not equip it.
+                if next.fishing_rod_instance_id != original.fishing_rod_instance_id
+                    && next.fishing_rod_instance_id != 0
+                    && bag.get(&(true, role.gather_weapon))
+                        .and_then(|d| d.main_item.as_ref())
+                        .is_some_and(|m| self.tools.get(&m.item_id) == Some(&18))
+                    && bag.contains_key(&(true, next.fishing_rod_instance_id))
+                {
+                    role.gather_weapon = next.fishing_rod_instance_id;
+                }
                 role.character_appearance = Some(next);
                 if cid==lead && next.badge!=original.badge{sqlx::query("UPDATE of_native_players SET team_leader_badge=$2 WHERE uid=$1").bind(uid).bind(i64::from(next.badge)).execute(&mut *tx).await?;}
                 if !issued.is_empty() {
@@ -462,6 +473,7 @@ impl Catalog {
             char1: cid,
             ..Default::default()
         });
+        let hand_changed = previous.gather_weapon != role.gather_weapon;
         main.characters = vec![role];
         let fresh = Scene::appearance(&main, &bag.into_values().collect::<Vec<_>>())
             .team
@@ -503,6 +515,9 @@ impl Catalog {
                 {
                     if member.char_id == cid {
                         if equipment {
+                            if hand_changed {
+                                member.gather_weapon = fresh.gather_weapon;
+                            }
                             member.character_appearance = fresh.character_appearance
                         } else {
                             member.outfit_preset = fresh.outfit_preset.clone()

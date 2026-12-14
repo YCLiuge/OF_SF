@@ -70,6 +70,8 @@ fn place(scene: &Scene, p: &Peer) -> Option<Place> {
 #[derive(Clone)]
 pub(crate) struct Cast {
     place: Place,
+    lead: u32,
+    pond: u32,
     rod: u32,
     instance: u32,
     bait: u32,
@@ -119,146 +121,9 @@ fn daylight(cfg: &Resources, scene: &Scene, place: Place, p: &Peer) -> bool {
     );
     (21600..64800).contains(&(time % 86400))
 }
-async fn weapon(
-    tx: &mut Tx<'_>,
-    uid: i64,
-    key: u32,
-) -> Result<Option<pb::ItemDetail>, sqlx::Error> {
-    let raw: Option<Vec<u8>> = sqlx::query_scalar(
-        "SELECT payload FROM of_native_econ_inventory WHERE uid=$1 AND instance AND item_key=$2",
-    )
-    .bind(uid)
-    .bind(i64::from(key))
-    .fetch_optional(&mut **tx)
-    .await?;
-    raw.as_deref().map(decode).transpose()
-}
-fn rod(item: &pb::ItemDetail, config: &Resources) -> Option<(u32, u32, u32)> {
-    let pb::item_info::Item::Weapon(w) = item.main_item.as_ref()?.item.as_ref()? else {
-        return None;
-    };
-    (num(config.weapons.get(&w.weapon_id)?, "new_weapon_type", 0) == 18).then_some((
-        w.weapon_id,
-        w.instance_id,
-        w.durability,
-    ))
-}
-async fn wear(tx: &mut Tx<'_>, uid: i64, id: u32) -> Result<i64, sqlx::Error> {
-    if id == 1006001 {
-        sqlx::query_scalar(
-            "SELECT coalesce((SELECT legacy_wear FROM of_native_econ_tool_wear WHERE uid=$1),0)",
-        )
-        .bind(uid)
-        .fetch_one(&mut **tx)
-        .await
-    } else {
-        sqlx::query_scalar("SELECT coalesce((SELECT wear FROM of_native_life_rod_wear WHERE uid=$1 AND item=$2),0)").bind(uid).bind(i64::from(id)).fetch_one(&mut **tx).await
-    }
-}
-async fn equipped(
-    tx: &mut Tx<'_>,
-    uid: i64,
-    request: u32,
-    team: &pb::SceneTeam,
-    cfg: &Resources,
-) -> Result<Option<(u32, u32, u32)>, sqlx::Error> {
-    if request == 0 {
-        return Ok(None);
-    }
-    if let Some(real) = weapon(tx, uid, request)
-        .await?
-        .as_ref()
-        .and_then(|i| rod(i, cfg))
-    {
-        return Ok(Some(real));
-    }
-    let Some(template) = cfg
-        .weapons
-        .get(&request)
-        .filter(|r| num(r, "new_weapon_type", 0) == 18)
-    else {
-        return Ok(None);
-    };
-    let members = [&team.char1, &team.char2, &team.char3];
-    if let Some(lead) = &team.char1 {
-        let saved: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT payload FROM of_native_econ_characters WHERE uid=$1 AND character_id=$2",
-        )
-        .bind(uid)
-        .bind(i64::from(lead.char_id))
-        .fetch_optional(&mut **tx)
-        .await?;
-        let selected = saved
-            .as_deref()
-            .map(decode::<pb::Character>)
-            .transpose()?
-            .map(|c| c.gather_weapon)
-            .unwrap_or(lead.gather_weapon);
-        for id in [
-            selected,
-            lead.character_appearance
-                .as_ref()
-                .map_or(0, |a| a.fishing_rod_instance_id),
-        ] {
-            if id != 0 && id != request {
-                if let Some(w) = weapon(tx, uid, id)
-                    .await?
-                    .as_ref()
-                    .and_then(|i| rod(i, cfg))
-                    .filter(|i| i.0 == request)
-                {
-                    return Ok(Some(w));
-                }
-            }
-        }
-    }
-    // The shared template is pre-indexed once. Only this player's sparse overrides
-    // require inspection when an old picker supplies a template in place of an instance.
-    let baseline = starter_rods()?;
-    let keys = baseline.get(&request).cloned().unwrap_or_default();
-    let rows:Vec<(i64,Vec<u8>)>=sqlx::query_as("SELECT item_key,payload FROM of_native_econ_items WHERE uid=$1 AND instance UNION ALL SELECT item_key,payload FROM of_native_econ_inventory v WHERE uid=$1 AND instance AND item_key=ANY($2) AND NOT EXISTS(SELECT FROM of_native_econ_items i WHERE i.uid=v.uid AND i.instance AND i.item_key=v.item_key) ORDER BY item_key").bind(uid).bind(keys).fetch_all(&mut **tx).await?;
-    let mut empty = None;
-    for (_, raw) in rows {
-        if let Some(w) = rod(&decode(&raw)?, cfg).filter(|w| w.0 == request) {
-            if w.2 > 0 {
-                return Ok(Some(w));
-            }
-            empty = Some(w);
-        }
-    }
-    if empty.is_some() {
-        return Ok(empty);
-    }
-    let legacy = members.into_iter().flatten().any(|m| {
-        m.char_id != 0
-            && m.character_appearance
-                .as_ref()
-                .is_some_and(|a| a.fishing_rod_instance_id == request)
-    });
-    if legacy {
-        return Ok(Some((
-            request,
-            0,
-            num(template, "durability", 0).saturating_sub(wear(tx, uid, request).await? as u32),
-        )));
-    }
-    Ok(None)
-}
-static RODS: OnceLock<Map<u32, Vec<i64>>> = OnceLock::new();
-fn starter_rods() -> Result<&'static Map<u32, Vec<i64>>, sqlx::Error> {
-    if let Some(v) = RODS.get() {
-        return Ok(v);
-    }
-    let mut groups: Map<u32, Vec<i64>> = Map::new();
-    for row in crate::economy::seed::starter_instances()
-        .ok_or_else(|| invalid("starter tool catalog missing"))?
-    {
-        if let Some((id, instance, _)) = rod(row, &get()?.angling) {
-            groups.entry(id).or_default().push(instance.into());
-        }
-    }
-    Ok(RODS.get_or_init(|| groups))
-}
+mod rod;
+pub(in crate::economy) use rod::owned_instance;
+
 async fn levels(tx: &mut Tx<'_>, uid: i64) -> Result<Map<u32, f64>, sqlx::Error> {
     let mut values = Map::new();
     let career = &get()?.careers[&2];
@@ -435,17 +300,10 @@ pub(super) async fn request(
     let uid = i64::from(p.player.uid);
     let mut tx = db.begin().await?;
     operation_session(&mut tx, uid, p.player.epoch).await?;
-    let stamp: i64 =
-        sqlx::query_scalar("SELECT floor(extract(epoch FROM transaction_timestamp()))::bigint")
-            .fetch_one(&mut *tx)
-            .await?;
     let mut update = None;
     let cfg = get()?;
     rsp.status = if input.is_cancel {
         update = Some(None);
-        OK
-    } else if let Some(v) = old.filter(|v| Some(v.place) == here) {
-        rsp.fishing_event_result = Some(v.preview);
         OK
     } else if let Some(loc) = here.filter(|l| {
         l.2.is_none()
@@ -469,8 +327,9 @@ pub(super) async fn request(
                 .actor_snapshot(p)
                 .and_then(|a| a.team)
                 .unwrap_or_default();
-            let Some((rod, instance, remaining)) =
-                equipped(&mut tx, uid, input.fishing_rod_id, &team, &cfg.angling).await?
+            let lead = team.char1.as_ref().map_or(0, |c| c.char_id);
+            let Some(rod::Rod { template: rod, instance, remaining }) =
+                rod::equipped(&mut tx, uid, input.fishing_rod_id, &team, &cfg.angling).await?
             else {
                 break 'cast if cfg
                     .angling
@@ -484,6 +343,20 @@ pub(super) async fn request(
                     1443
                 };
             };
+            if let Some(active) = old.filter(|v| v.place == loc) {
+                // Requests can switch between template and instance notation.
+                // Only the same physical cast may reuse an outstanding preview.
+                if active.lead != lead
+                    || active.pond != input.fishing_pond_id
+                    || active.bait != input.fishing_box_id
+                    || active.rod != rod
+                    || active.instance != instance
+                {
+                    break 'cast 828;
+                }
+                rsp.fishing_event_result = Some(active.preview);
+                break 'cast OK;
+            }
             if remaining == 0 {
                 out.push(note_empty());
                 break 'cast 2;
@@ -508,6 +381,10 @@ pub(super) async fn request(
             if trade.balance(input.fishing_box_id) < 1 {
                 break 'cast 13;
             }
+            let stamp: i64 =
+                sqlx::query_scalar("SELECT floor(extract(epoch FROM transaction_timestamp()))::bigint")
+                    .fetch_one(&mut *tx)
+                    .await?;
             let next = skills::refresh(&mut tx, uid, stamp, &mut out).await?;
             let values = levels(&mut tx, uid).await?;
             let day = daylight(&cfg.angling, scene, loc, p);
@@ -524,6 +401,8 @@ pub(super) async fn request(
             rsp.fishing_event_result = Some(preview.clone());
             update = Some(Some(Cast {
                 place: loc,
+                lead,
+                pond: input.fishing_pond_id,
                 rod,
                 instance,
                 bait: input.fishing_box_id,
@@ -545,22 +424,27 @@ pub(super) async fn request(
     out.push((1398, q.packet_id, rsp.encode_to_vec()));
     Ok(out)
 }
+// A player can leave and return to the same channel between two heartbeats.
+pub(crate) fn cancel_on_departure(p: &Peer) {
+    p.fishing_cast.lock().unwrap_or_else(|e| e.into_inner()).take();
+}
+
 pub(crate) async fn tick(db: &PgPool, scene: &Scene, p: &Peer) -> Result<(), sqlx::Error> {
-    super::field::gather::tick(scene,p)?;
+    super::field::gather::tick(scene, p)?;
     let cast = {
         let mut slot = p.fishing_cast.lock().unwrap_or_else(|e| e.into_inner());
         let Some(v) = slot.as_ref() else {
             return Ok(());
         };
-        if Some(v.place) != place(scene, p) {
-            slot.take();
-            return Ok(());
-        }
         if Instant::now() < v.due {
             return Ok(());
         }
         slot.take().unwrap()
     };
+    // Scene transitions also retire casts. Never lock the scene under the cast lock.
+    if Some(cast.place) != place(scene, p) {
+        return Ok(());
+    }
     let uid = i64::from(p.player.uid);
     let mut tx = db.begin().await?;
     operation_session(&mut tx, uid, p.player.epoch).await?;

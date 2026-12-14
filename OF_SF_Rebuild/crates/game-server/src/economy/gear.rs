@@ -47,8 +47,47 @@ pub(crate) async fn team_inventory(tx:&mut Tx<'_>,uid:i64,main:&pb::PlayerMainDa
     }
     Ok(details)
 }
-pub(crate) async fn roster(tx: &mut Tx<'_>, uid: i64, fresh: bool) -> Result<Roster, sqlx::Error> {
+fn starter_roster() -> &'static Roster {
     static FRESH: OnceLock<Roster> = OnceLock::new();
+    FRESH.get_or_init(|| {
+        pb::PlayerMainDataRsp::decode(include_bytes!("../../content/starter-main.pb").as_slice())
+            .expect("bundled roster")
+            .characters
+            .into_iter()
+            .map(|c| (c.character_id, c))
+            .collect()
+    })
+}
+
+// A scene character carries a tool template. Only the saved character identifies
+// the individual tool and its durability. An explicit cleared slot stays empty.
+pub(super) async fn saved_actor(
+    tx: &mut Tx<'_>,
+    uid: i64,
+    id: u32,
+) -> Result<Option<pb::Character>, sqlx::Error> {
+    let (delta, snapshot): (Option<Vec<u8>>, Option<Vec<u8>>) = sqlx::query_as(
+        "SELECT c.payload, CASE WHEN c.uid IS NULL THEN p.main_snapshot END
+         FROM of_native_players p LEFT JOIN of_native_econ_characters c
+         ON c.uid=p.uid AND c.character_id=$2 WHERE p.uid=$1",
+    )
+    .bind(uid)
+    .bind(i64::from(id))
+    .fetch_one(&mut **tx)
+    .await?;
+    if let Some(raw) = delta {
+        return decode(&raw).map(Some);
+    }
+    if let Some(raw) = snapshot {
+        return Ok(decode::<pb::PlayerMainDataRsp>(&raw)?
+            .characters
+            .into_iter()
+            .find(|c| c.character_id == id));
+    }
+    Ok(starter_roster().get(&id).cloned())
+}
+
+pub(crate) async fn roster(tx: &mut Tx<'_>, uid: i64, fresh: bool) -> Result<Roster, sqlx::Error> {
     let (snapshot, rows): (Option<Vec<u8>>, Vec<Vec<u8>>) = sqlx::query_as(
         "SELECT CASE WHEN $2 THEN NULL ELSE main_snapshot END,
                 ARRAY(SELECT payload FROM of_native_econ_characters WHERE uid=$1)
@@ -59,18 +98,7 @@ pub(crate) async fn roster(tx: &mut Tx<'_>, uid: i64, fresh: bool) -> Result<Ros
     .fetch_one(&mut **tx)
     .await?;
     let mut out = if fresh {
-        FRESH
-            .get_or_init(|| {
-                pb::PlayerMainDataRsp::decode(
-                    include_bytes!("../../content/starter-main.pb").as_slice(),
-                )
-                .expect("bundled roster")
-                .characters
-                .into_iter()
-                .map(|c| (c.character_id, c))
-                .collect()
-            })
-            .clone()
+        starter_roster().clone()
     } else if let Some(raw) = snapshot {
         // Older imports may still keep characters only in the main profile.
         decode::<pb::PlayerMainDataRsp>(&raw)?
@@ -104,7 +132,7 @@ fn kind(d: &pb::ItemDetail) -> Option<(&Item, u32, i32)> {
     };
     Some((item, id, k))
 }
-async fn items(
+pub(super) async fn items(
     tx: &mut Tx<'_>,
     uid: i64,
     instance: bool,
@@ -309,26 +337,33 @@ async fn gather(
     tx: &mut Tx<'_>,
     uid: i64,
     q: pb::CharacterGatherWeaponUpdateReq,
-    fresh: bool,
 ) -> Result<ResultFrame, sqlx::Error> {
     let reply = |code| ResultFrame::new(code, pb::CharacterGatherWeaponUpdateRsp::default());
-    let Some(mut actor) = roster(tx, uid, fresh).await?.remove(&q.character_id) else {
+    let Some(mut actor) = saved_actor(tx, uid, q.character_id).await? else {
         return Ok(reply(430));
     };
-    let mut template = 0;
-    if q.weapon_id != 0 {
+    let (instance, template) = if q.weapon_id == 0 {
+        (0, 0)
+    } else {
         let found = items(tx, uid, true, &[q.weapon_id].into()).await?;
-        let Some((Item::Weapon(w), _, _)) = found.get(&q.weapon_id).and_then(kind) else {
-            return Ok(reply(1443));
-        };
-        if !super::gathering_tool(w.weapon_id) {
-            return Ok(reply(1443));
+        match found.get(&q.weapon_id).and_then(kind) {
+            Some((Item::Weapon(w), _, _)) if super::gathering_tool(w.weapon_id) => {
+                (w.instance_id, w.weapon_id)
+            }
+            None => {
+                // Some pickers send the rod template for both equip and cast.
+                let Some(id) = super::life::fishing::owned_instance(tx, uid, &actor, q.weapon_id).await?
+                else {
+                    return Ok(reply(1443));
+                };
+                (id, q.weapon_id)
+            }
+            _ => return Ok(reply(1443)),
         }
-        template = w.weapon_id;
-    }
+    };
     let mut response = reply(1);
-    if actor.gather_weapon != q.weapon_id {
-        actor.gather_weapon = q.weapon_id;
+    if actor.gather_weapon != instance {
+        actor.gather_weapon = instance;
         save_actor(tx, uid, &actor).await?;
         response.change = Change::Gather(q.character_id, template);
     }
@@ -376,7 +411,6 @@ pub(crate) async fn handle(
                 &mut tx,
                 uid,
                 pb::CharacterGatherWeaponUpdateReq::decode(r.body.clone())?,
-                fresh,
             )
             .await?
         }

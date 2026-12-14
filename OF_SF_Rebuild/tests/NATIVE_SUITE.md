@@ -37,6 +37,7 @@ python tests/rust_native_load.py --build-dir target/debug --players 10000 --grou
 | 不同线路的同一区服、旧启动器建角与目录热发布 | [启动器合约对照](rust_launcher_contracts.py) |
 | 双节点混用旧服和 Rust、节点异常退出与玩家重新出现 | [跨服场景](rust_scene_federation.py) |
 | 旧服首次进入、重新取票和显式恢复的落点 | [原版运维工具对照](legacy_operations.py) |
+| 首次抛竿、换饵、同款双竿、换频和单次扣费 | [钓竿实例回归](rust_native_fishing.py)，运行 `python tests/rust_native_economy.py --fishing` |
 | 历史钓获、修复前装备、封存标记与回滚 | [钓鱼差分](rust_fishing_recovery.py) |
 | 恢复时失去数据库连接、写入尚未结束时控制连接断开 | [离线归档](rust_offline_lease.py) 和 [区服接管](rust_realm_ownership.py) |
 
