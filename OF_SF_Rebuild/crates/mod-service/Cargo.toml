@@ -8,6 +8,7 @@ anyhow = "1"
 base64 = "0.22"
 hex = "0.4"
 of-mod-protocol = { path = "../mod-protocol" }
+of-delivery-control = { path = "../delivery-control" }
 prost = "0.13"
 ring = "0.17"
 rand = "0.8"

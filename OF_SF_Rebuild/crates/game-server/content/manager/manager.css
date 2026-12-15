@@ -398,3 +398,33 @@ body:has(#workspace[hidden]) :is(.crumb-sep,.top-crumb) { display:none; }
 .permissions-tree .permissions-grid label {display:flex;align-items:flex-start;min-height:32px;cursor:pointer;}
 .permission-summary {columns:2;max-width:700px;line-height:1.9;}
 .operator-choice {display:grid;gap:5px;margin-bottom:15px;font-weight:600;}
+
+/* Keep publication controls in reach while reading long announcements. */
+.notice-tabs { position:sticky; top:calc(var(--bar-height) + 6px); z-index:5; }
+.delivery-body { display:grid; gap:16px; }
+.delivery-body small,.delivery-body .preset-chips>span,.delivery-metrics span,#publish-delivery .panel-foot>span {
+  color:var(--muted); font-size:13px; line-height:1.55;
+}
+.delivery-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(175px,100%),1fr)); gap:12px; }
+.delivery-metrics>div { display:grid; gap:4px; background:var(--soft); padding:14px 16px; border-radius:var(--radius-sm); }
+.delivery-metrics strong { font-variant-numeric:tabular-nums; font-size:22px; line-height:1.3; }
+.delivery-metrics>div:first-child strong { color:var(--accent-fg); }
+.delivery-body .preset-chips { margin-top:0; }
+.delivery-body .preset-chips [aria-pressed=true] { color:var(--accent-fg); background:var(--accent-soft); border-color:currentColor; }
+.delivery-note { margin:0; color:var(--warn); font-size:13px; }
+#publish-notices .world-row-desc { white-space:pre-line; overflow-wrap:anywhere; }
+#publish-banners .world-row-title strong { overflow-wrap:anywhere; }
+@media (max-width:530px) {
+  .notice-tabs { display:grid; width:100%; grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+
+.mod-workspace { display:grid; grid-template-columns:minmax(0,2.2fr) minmax(260px,1fr); align-items:start; gap:var(--space); }
+.mod-workspace:has(> [hidden]) { grid-template-columns:1fr; }
+.mod-stack { display:grid; gap:12px; }
+.mod-stack > * { min-width:0; }
+.mod-actions { padding:0 0 12px; }
+.mod-progress { padding:0 18px; overflow-wrap:anywhere; }
+.mod-progress p:not(:empty) { margin-top:12px; }
+.mod-progress progress { margin-top:14px; width:100%; accent-color:var(--accent); }
+.mod-stack .world-row-title strong { overflow-wrap:anywhere; }
+@media (max-width:980px) { .mod-workspace { grid-template-columns:1fr; } }

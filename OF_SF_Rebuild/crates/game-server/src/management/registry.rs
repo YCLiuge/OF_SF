@@ -44,6 +44,8 @@ pub(super) enum Write {
     Mail,
     Codes,
     Release,
+    ModPublish,
+    Delivery,
     Notice,
     ResolveReport,
     WithdrawPhoto,

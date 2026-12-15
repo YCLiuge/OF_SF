@@ -111,7 +111,7 @@ const WORKBENCHES: &[Workbench] = &[
         "公告与版本分发",
         OPERATIONS,
         "管理游戏内跑马灯、公告和下载信息",
-        Any(&["maintenance.list", "notice.publish", "banner.list", "banner.publish", "update-warning"]),
+        Any(&["maintenance.list", "notice.publish", "banner.list", "banner.publish", "update-warning", "mod.publish", "delivery.manage"]),
     ),
     view(
         "operators",

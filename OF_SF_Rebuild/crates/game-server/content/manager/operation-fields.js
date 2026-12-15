@@ -6,6 +6,7 @@ import { RULE_LABELS } from './features/settings/rule-labels.js';
 
 export const fieldLabels = {
   ...RULE_LABELS,
+  expected_revision:'当前设置版本', bytes_per_second:'每秒字节数', parallel:'并发下载数',
   account_ref: '玩家账号引用', username: '登录账号', nickname: '角色昵称', confirm_username: '再次输入登录账号',
   expires_at: '到期时间（北京时间）', reason: '原因', limit: '返回条数', field: '查找方式', value: '查找内容',
   action: '背包操作', count: '持有数量', instance_id: '装备实例编号', item_id: '物品编号', items: '物品清单',
@@ -22,6 +23,7 @@ export const fieldLabels = {
   operation_id: '操作流水号', message: '横幅内容', scheduled_for: '发送时间（北京时间）',
 };
 const choices = {
+  status:'读取状态', set:'保存设置',
   username: '登录账号', nickname: '角色昵称', uid: '玩家 UID', grant: '发放物品', set_count: '设置持有数量',
   remove_item: '移除物品', remove_instance: '移除装备实例', redemption: '普通兑换码', inherit: '继承码',
   calendar: '按活动日历', permanent: '常驻开放', daily: '每日定时', disabled: '关闭', auto: '自动',
@@ -29,6 +31,7 @@ const choices = {
   mail: '邮件', codes: '兑换码', true: '是', false: '否',
 };
 export function fieldLabel(name, key) {
+  if (name === 'delivery.manage' && key === 'action') return '操作';
   if (name === 'release.withdraw' && key === 'version') return '要撤回的当前版本号';
   if (name === 'photos.withdraw' && key === 'code') return '照片分享码';
   if (name === 'capacity.set' && key === 'limit') return '同时连接上限';

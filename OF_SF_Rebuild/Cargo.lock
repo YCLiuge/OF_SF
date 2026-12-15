@@ -880,6 +880,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "of-delivery-control"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "of-game-server"
 version = "0.1.0"
 dependencies = [
@@ -893,6 +901,7 @@ dependencies = [
  "jpeg-decoder",
  "lz4_flex",
  "md-5",
+ "of-delivery-control",
  "of-mod-protocol",
  "percent-encoding",
  "png",
@@ -932,6 +941,7 @@ dependencies = [
  "anyhow",
  "base64",
  "hex",
+ "of-delivery-control",
  "of-mod-protocol",
  "prost",
  "rand",

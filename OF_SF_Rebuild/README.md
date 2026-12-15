@@ -25,6 +25,7 @@ cargo build --release --locked -p of-game-server
 - **存储与迁移** · [PostgreSQL 连接池](RUST_SERVER.md#工作线程与数据库连接) · [堆叠资产库](crates/storage/README.md) · [旧服冷备导入](tools/MIGRATION.md)
 - **玩法与广播** · [从玩家反馈查结算代码](crates/game-server/ECONOMY.md#从症状定位代码) · [进房、广播和退局](ARCHITECTURE.md#房间的生命周期)
 - **管理与排查** · [管理端](crates/game-server/MANAGEMENT.md) · [Windows 管理客户端](desktop/manager/README.md) · [运维定位](OPERATIONS.md)
+- **文件分发** · 在「公告与版本分发 → 下载限速」调整安卓与 PC 的[共用带宽和并发](GAME_DELIVERY.md)。站长可单独授权作者[发布受管 Mod](crates/mod-service/PUBLISHING.md)。
 - **兼容运行** · [Python 兼容服打包](PACKAGING.md) · [可选 Rust 网关](crates/gateway/README.md) · [跨节点公共场景](RUST_SERVER.md#跨节点公共场景)
 
 ## Mod 接入

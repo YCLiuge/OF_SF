@@ -6,14 +6,20 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read},
     path::{Path, PathBuf},
-    sync::Mutex,
-    time::{Duration, Instant},
+    time::Duration,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt},
     net::TcpStream,
-    time::{sleep_until, timeout, Instant as TokioInstant},
+    sync::watch,
+    time::timeout,
 };
+
+mod capacity;
+mod delivery;
+mod live;
+mod rate;
+use rate::Rate;
 
 const LEGACY_INDEX: &str = "legacy-index.json";
 const MANIFEST_LIMIT: u64 = 2 * 1024 * 1024;
@@ -99,7 +105,8 @@ impl Artifact {
     }
 
     fn hash(&self) -> Result<String> {
-        let mut read = open_verified(&self.path)?;
+        // Hash the pinned file itself. Downloads open their own independent cursor.
+        let mut read = (&self.file).take(self.size.saturating_add(1));
         let mut digest = Sha256::new();
         let count = io::copy(&mut read, &mut digest)?;
         ensure!(
@@ -142,7 +149,6 @@ impl Artifact {
 
 #[derive(Default)]
 struct Catalog {
-    legacy: HashMap<String, Artifact>,
     manifests: BTreeMap<(String, String), ActiveManifest>,
     objects: HashMap<String, Artifact>,
 }
@@ -176,6 +182,18 @@ impl Catalog {
             );
         }
         Ok(entries)
+    }
+
+    fn index_object(&mut self, root: &Path, hash: &str, size: u64) -> Result<()> {
+        ensure!(hash_string(hash), "invalid object SHA-256");
+        if let Some(previous) = self.objects.get(hash) {
+            ensure!(previous.size == size, "conflicting object sizes");
+            return Ok(());
+        }
+        let artifact = Artifact::open(&root.join("objects").join(hash), Some(size))?;
+        ensure!(artifact.hash()? == hash, "object digest mismatch: {hash}");
+        self.objects.insert(hash.to_owned(), artifact);
+        Ok(())
     }
 
     fn read_manifests(&mut self, root: &Path) -> Result<()> {
@@ -240,23 +258,7 @@ impl Catalog {
                         "duplicate install path {}",
                         object.path
                     );
-                    if let Some(previous) = self.objects.get(&object.sha256) {
-                        ensure!(
-                            previous.size == object.size,
-                            "object size conflicts with another manifest"
-                        );
-                        continue;
-                    }
-                    let object_file = Artifact::open(
-                        &root.join("objects").join(&object.sha256),
-                        Some(object.size),
-                    )?;
-                    ensure!(
-                        object_file.hash()? == object.sha256,
-                        "object digest mismatch: {}",
-                        object.sha256
-                    );
-                    self.objects.insert(object.sha256.clone(), object_file);
+                    self.index_object(root, &object.sha256, object.size)?;
                 }
                 self.manifests.insert(
                     (realm_name.clone(), channel_name),
@@ -274,10 +276,11 @@ impl Catalog {
 }
 
 pub struct Server {
-    catalog: Catalog,
+    legacy: HashMap<String, Artifact>,
+    catalogs: watch::Receiver<live::Catalogs>,
+    delivery: Option<delivery::Downloads>,
     deadline: Duration,
-    bandwidth: u64,
-    ready_at: Mutex<Instant>,
+    rate: Rate,
 }
 
 impl Server {
@@ -290,24 +293,29 @@ impl Server {
     ) -> Result<Self> {
         reject_reparse(root)?;
         let root = root.canonicalize()?;
-        let mut catalog = Catalog::default();
-        if legacy {
-            catalog.legacy = Catalog::legacy(&root)?;
-        }
-        if http {
-            catalog.read_manifests(&root)?;
-        }
+        let legacy = if legacy {
+            Catalog::legacy(&root)?
+        } else {
+            HashMap::new()
+        };
+        let catalogs = live::load(&root, http)?;
+        let active = catalogs.borrow().current.clone();
         println!(
             "mod content indexed {} legacy paths, {} active manifests, {} signed objects",
-            catalog.legacy.len(),
-            catalog.manifests.len(),
-            catalog.objects.len()
+            legacy.len(),
+            active.manifests.len(),
+            active.objects.len()
         );
         Ok(Self {
-            catalog,
+            legacy,
+            catalogs,
+            delivery: if http {
+                delivery::Downloads::load(&root)?
+            } else {
+                None
+            },
             deadline,
-            bandwidth,
-            ready_at: Mutex::new(Instant::now()),
+            rate: Rate::new(bandwidth),
         })
     }
 
@@ -327,7 +335,7 @@ impl Server {
                 .legacy_error(&mut socket, 2, "请求无效或文件不可读取")
                 .await;
         };
-        let Some(artifact) = self.catalog.legacy.get(&key) else {
+        let Some(artifact) = self.legacy.get(&key) else {
             return self.legacy_error(&mut socket, 1, "").await;
         };
         let Ok(mut file) = artifact.read().await else {
@@ -338,7 +346,8 @@ impl Server {
         let mut head = [0; 5];
         head[1..].copy_from_slice(&(artifact.size as i32).to_be_bytes());
         timeout(self.deadline, socket.write_all(&head)).await??;
-        self.transfer(&mut socket, &mut file, artifact.size).await
+        self.transfer(&mut socket, &mut file, artifact.size, &self.rate)
+            .await
     }
 
     async fn legacy_error(&self, socket: &mut TcpStream, code: u8, message: &str) -> Result<()> {
@@ -369,12 +378,19 @@ impl Server {
                 .await;
         }
         let parts: Vec<_> = request.path.split('/').collect();
+        if let Some(channel) = &self.delivery {
+            if let Some(result) = channel.serve(self, &mut socket, &request).await {
+                return result;
+            }
+        }
+        // Pin one consistent view without holding a watch lock during any I/O.
+        let catalogs = self.catalogs.borrow().clone();
         match parts.as_slice() {
             ["", "mod", "v1", "realms", realm, "channels", channel, "current"]
                 if valid_segment(realm) && valid_segment(channel) =>
             {
-                let Some(manifest) = self
-                    .catalog
+                let Some(manifest) = catalogs
+                    .current
                     .manifests
                     .get(&(realm.to_string(), channel.to_string()))
                 else {
@@ -395,17 +411,17 @@ impl Server {
                     .await?;
                 if request.method == "GET" {
                     for chunk in manifest.bytes.chunks(CHUNK) {
-                        self.throttle(chunk.len()).await;
+                        self.rate.throttle(chunk.len()).await;
                         timeout(self.deadline, socket.write_all(chunk)).await??;
                     }
                 }
                 Ok(())
             }
             ["", "mod", "v1", "objects", hash] if hash_string(hash) => {
-                let Some(artifact) = self.catalog.objects.get(*hash) else {
+                let Some(artifact) = catalogs.object(hash) else {
                     return self.header(&mut socket, "404 Not Found", &[], 0).await;
                 };
-                self.http_object(&mut socket, &request, artifact, hash)
+                self.http_object(&mut socket, &request, artifact, hash, &self.rate)
                     .await
             }
             _ => self.header(&mut socket, "404 Not Found", &[], 0).await,
@@ -418,6 +434,7 @@ impl Server {
         request: &Request<'_>,
         artifact: &Artifact,
         hash: &str,
+        rate: &Rate,
     ) -> Result<()> {
         let etag = format!("\"{hash}\"");
         let mut fields = vec![
@@ -459,7 +476,7 @@ impl Server {
         };
         file.seek(io::SeekFrom::Start(offset)).await?;
         self.header(socket, status, &fields, size).await?;
-        self.transfer(socket, &mut file, size).await
+        self.transfer(socket, &mut file, size, rate).await
     }
 
     async fn header(
@@ -481,31 +498,20 @@ impl Server {
         Ok(())
     }
 
-    async fn throttle(&self, bytes: usize) {
-        if self.bandwidth == 0 {
-            return;
-        }
-        let next = {
-            let mut reservation = self.ready_at.lock().unwrap();
-            *reservation = (*reservation).max(Instant::now())
-                + Duration::from_secs_f64(bytes as f64 / self.bandwidth as f64);
-            *reservation
-        };
-        sleep_until(TokioInstant::from_std(next)).await;
-    }
-
     async fn transfer(
         &self,
         socket: &mut TcpStream,
         file: &mut tokio::fs::File,
         mut size: u64,
+        rate: &Rate,
     ) -> Result<()> {
         let mut buffer = vec![0; CHUNK];
         while size > 0 {
             let take = size.min(CHUNK as u64) as usize;
             timeout(self.deadline, file.read_exact(&mut buffer[..take])).await??;
-            self.throttle(take).await;
+            rate.throttle(take).await;
             timeout(self.deadline, socket.write_all(&buffer[..take])).await??;
+            rate.record(take);
             size -= take as u64;
         }
         Ok(())

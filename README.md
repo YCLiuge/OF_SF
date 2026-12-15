@@ -19,7 +19,7 @@
 
 - **迁移与备份** · [旧区服冷备导入](OF_SF_Rebuild/tools/MIGRATION.md) · [PostgreSQL 备份和恢复](OF_SF_Rebuild/RUST_SERVER.md#存档扩展与兼容性)
 - **玩法排查** · [祈愿石、星云树、图鉴、好友和副本掉落](OF_SF_Rebuild/crates/game-server/ECONOMY.md#从症状定位代码) · [房间与广播](OF_SF_Rebuild/ARCHITECTURE.md#房间的生命周期)
-- **管理与排查** · [Windows 管理客户端与网页](OF_SF_Rebuild/crates/game-server/MANAGEMENT.md) · [运维定位](OF_SF_Rebuild/OPERATIONS.md)
+- **管理与排查** · [Windows 管理客户端与网页](OF_SF_Rebuild/crates/game-server/MANAGEMENT.md) · [安卓与 PC 下载限速](OF_SF_Rebuild/GAME_DELIVERY.md) · [运维定位](OF_SF_Rebuild/OPERATIONS.md)
 - **Mod 与内容发布** · [扩展消息接口](OF_SF_Rebuild/MODS.md) · [受管 Mod 签名发布](OF_SF_Rebuild/crates/mod-service/PUBLISHING.md) · [Windows 部署与回退](OF_SF_Rebuild/tools/windows/MOD-SERVICES.md)
 
 ## 原版 Python 服务端

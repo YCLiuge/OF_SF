@@ -48,12 +48,13 @@ async fn read(
 async fn write(
     kind: Write,
     s: &Service,
-    actor: &str,
+    user: &Principal,
     name: &str,
     v: &Value,
     expected: Option<&str>,
 ) -> Result<Value, Fault> {
     let db = &s.write;
+    let actor = &user.name;
     match kind {
         Write::Banner => admin::banners::change(db, actor, name, v).await,
         Write::Actions | Write::Stop => admin::actions::write(db, actor, name, v).await,
@@ -65,6 +66,8 @@ async fn write(
         Write::Mail => admin::mail::publish(db, actor, v).await,
         Write::Codes => admin::codes::change(db, actor, name, v).await,
         Write::Release => admin::releases::change(db, actor, name, v).await,
+        Write::ModPublish => admin::mod_publish::execute(db, &s.identity, user, v).await,
+        Write::Delivery => admin::delivery::execute(db, &s.identity, user, v).await,
         Write::Notice => admin::notices::write(db, actor, name, v).await,
         Write::ResolveReport => admin::reports::resolve(db, actor, v).await,
         Write::WithdrawPhoto => admin::photos::withdraw(db, actor, v).await,
@@ -128,8 +131,15 @@ pub(super) async fn execute(
             if query.is_some() || expected.is_some_and(|v| !op.versioned || !valid_revision(v)) {
                 return Err(Fault::bad());
             }
-            let v = write(kind, s, &user.name, name, body, expected).await?;
-            s.reader.invalidate().await;
+            let v = write(kind, s, user, name, body, expected).await?;
+            let invalidate = match kind {
+                Write::ModPublish => body["action"] == "publish",
+                Write::Delivery => body["action"] == "set",
+                _ => true,
+            };
+            if invalidate {
+                s.reader.invalidate().await;
+            }
             Ok(Reply {
                 stop_after_response: kind == Write::Stop,
                 ..Reply::new(v)

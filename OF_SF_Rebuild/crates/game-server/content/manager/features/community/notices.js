@@ -1,5 +1,6 @@
 import { h, fmtTime, notify, state, readScope } from '../../api.js';
 import { mountBanners } from './banners.js';
+import { mountDelivery } from './delivery.js';
 
 export async function renderNoticesHub(host, ctx) {
   const api = ctx.api;
@@ -11,33 +12,81 @@ export async function renderNoticesHub(host, ctx) {
   let composer = null;
   let releaseForm = null;
 
-  const header = h('div', 'wb-header',
-    h('div', null,
-      h('h1', 'wb-title', '公告与版本分发'),
-      h('p', 'wb-sub', [can('banner.publish') && '向在线玩家广播横幅', can('banner.list') && '查看发送记录',
-        can('notice.publish') && '发布登录公告', canList && '查看公告与更新包'].filter(Boolean).join(' · '))
-    ),
-    h('div', 'wb-actions',
-      can('notice.publish') && h('button', {
-        type: 'button', class: 'solid-btn sm',
-        onClick: () => compose(),
-      }, '+ 发布新公告'),
-      can('maintenance.list') && h('button', { type: 'button', class: 'ghost-btn sm', onClick: () => load() }, '刷新')
-    )
-  );
-  const content = h('div', canList ? 'grid-split' : '');
-  const banners = h('section', 'panel');
-  const showBanners = ['banner.publish','banner.list','update-warning'].some(can);
-  host.replaceChildren(header, ...(showBanners ? [banners] : []), content);
+  const hasNotices = canList || can('notice.publish');
+  const hasReleases = canList || can('release.publish');
+  const delivery = h('section', 'panel');
+  const content = h('div'), releases = h('div'), banners = h('section', 'panel'), mods = h('div');
+  const publish = h('button', { type:'button', class:'solid-btn sm', onClick:() => compose() }, '+ 发布新公告');
+  const reload = h('button', { type:'button', class:'ghost-btn sm', onClick:() => load() }, '刷新');
+  const header = h('div', 'wb-header', h('h1', 'wb-title', '公告与版本分发'), h('div', 'wb-actions', publish, reload));
+  const tabs = h('div', { class:'seg-tabs notice-tabs', role:'tablist', 'aria-label':'发布内容' });
+  const sections = [
+    hasNotices && ['notices', '登录公告', content],
+    ['banner.publish','banner.list','update-warning'].some(can) && ['banners', '游戏横幅', banners],
+    hasReleases && ['releases', '版本分发', releases],
+    can('delivery.manage') && ['delivery', '下载限速', delivery],
+    can('mod.publish') && ['mods', '受管 Mod', mods],
+  ].filter(Boolean);
+  let bannerPanel, modPanel, deliveryPanel, loaded = false;
+  const buttons = sections.map(([id, title, panel], i) => {
+    panel.id = 'publish-' + id;
+    panel.setAttribute('role', 'tabpanel');
+    panel.setAttribute('aria-labelledby', panel.id + '-tab');
+    panel.hidden = true;
+    return h('button', { class:'seg-tab', type:'button', role:'tab', id:panel.id + '-tab',
+      'aria-controls':panel.id, onClick:() => select(i) }, title);
+  });
+  tabs.append(...buttons);
+  tabs.hidden = sections.length < 2;
+  tabs.onkeydown = event => {
+    const current = buttons.indexOf(event.target);
+    const n = sections.length;
+    const next = {ArrowLeft:(current+n-1)%n, ArrowRight:(current+1)%n, Home:0, End:n-1}[event.key];
+    if (current < 0 || next === undefined) return;
+    event.preventDefault();
+    buttons[next].focus();
+    select(next);
+  };
+  host.replaceChildren(header, tabs, ...sections.map(s => s[2]));
+
+  async function select(index) {
+    const [name] = sections[index];
+    sections.forEach(([, , panel], i) => {
+      buttons[i].setAttribute('aria-selected', String(index === i));
+      buttons[i].tabIndex = index === i ? 0 : -1;
+      panel.hidden = index !== i;
+    });
+    publish.hidden = name !== 'notices' || !can('notice.publish') || !canList;
+    reload.hidden = !canList || !['notices','releases'].includes(name);
+    if (tabs.getBoundingClientRect().top < 0) header.scrollIntoView({block:'start'});
+    if (name !== 'delivery') deliveryPanel?.pause();
+    if (name === 'banners') {
+      bannerPanel ??= mountBanners(banners, ctx);
+      return bannerPanel.resume();
+    }
+    bannerPanel?.pause();
+    if (name === 'delivery') {
+      deliveryPanel ??= mountDelivery(delivery, ctx);
+      return deliveryPanel.resume();
+    }
+    if (name === 'mods') {
+      modPanel ??= import('./mod-publish.js').then(module => {
+        if (!ctx.signal.aborted) return module.mountPublisher(mods, ctx);
+      });
+      return modPanel;
+    }
+    if (!loaded) await load();
+  }
 
   let feedData = { notices: [], release: null };
 
   async function load() {
-    if (!canList) { draw(); return; }
+    if (!canList) { loaded = true; draw(); return; }
     const signal = reads.next();
     try {
       const next = await api('maintenance.list', { limit: 30, before: before || undefined }, {signal});
       if (signal.aborted) return;
+      loaded = true;
       feedData = next;
       draw();
     } catch (err) {
@@ -194,13 +243,17 @@ export async function renderNoticesHub(host, ctx) {
               h('div', 'kv-row', h('dt', null, 'SHA-256'), h('dd', 'mono', `${rel.sha256.slice(0, 16)}…`)),
               h('div', 'kv-row', h('dt', null, '说明'), h('dd', null, rel.notes))
             )
-          : h('p', 'muted-note', '当前未在区服托管客户端更新包（玩家登陆器通过独立仓库发布或由此处分发补丁）。')
+          : h('p', 'muted-note', canList ? '当前未托管客户端更新包。' : '可在此发布新的客户端更新包。')
       )
     );
   }
 
   function draw() {
-    if (!canList) { content.replaceChildren(...(composer ? [composer] : [])); return; }
+    if (hasReleases) releases.replaceChildren(buildReleasePanel());
+    if (!canList) {
+      if (hasNotices) content.replaceChildren(composer ??= buildNoticeForm());
+      return;
+    }
     const notices = feedData.notices || [];
     const noticesPanel = h('section', 'panel',
       h('div', 'panel-head',
@@ -254,9 +307,8 @@ export async function renderNoticesHub(host, ctx) {
       )
     );
 
-    content.replaceChildren(buildReleasePanel(), noticesPanel);
+    content.replaceChildren(noticesPanel);
   }
 
-  if (!canList && can('notice.publish')) composer = buildNoticeForm();
-  await Promise.all([showBanners && mountBanners(banners,ctx), load()]);
+  if (sections.length) await select(0);
 }

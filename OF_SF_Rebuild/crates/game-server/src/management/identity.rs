@@ -22,6 +22,12 @@ pub(super) struct Principal {
     expires: Option<i64>,
 }
 impl Principal {
+    pub(super) fn revision(&self) -> i64 {
+        self.revision
+    }
+    fn can_grant(&self, name: &str) -> bool {
+        grantable(name) && self.can(name) && (self.root || name != super::mod_publish::OP)
+    }
     pub fn can(&self, name: &str) -> bool {
         self.root || (grantable(name) && self.permissions.iter().any(|p| p == name))
     }
@@ -267,7 +273,7 @@ impl Authority {
         }).collect();
         Ok(
             json!({"accounts":accounts,"can_create":actor.can(delegation::CREATE),
-                "grantable_operations":all().into_iter().filter(|s|grantable(s) && actor.can(s)).collect::<Vec<_>>()}),
+                "grantable_operations":all().into_iter().filter(|s|actor.can_grant(s)).collect::<Vec<_>>()}),
         )
     }
     pub async fn edit(&self, actor: &Principal, create: bool, v: &Value) -> Result<Value, Fault> {
@@ -284,7 +290,7 @@ impl Authority {
             return Err(if create { Fault(409, "already_exists") } else { Fault(403, "forbidden") });
         }
         let ops = permissions(&v["operations"])?;
-        if !actor.root && (!create || !actor.can(delegation::CREATE) || !ops.iter().all(|p| actor.can(p))) {
+        if !actor.root && (!create || !actor.can(delegation::CREATE) || !ops.iter().all(|p| actor.can_grant(p))) {
             return Err(Fault(403,"forbidden"));
         }
         let db = self.db()?;
@@ -391,6 +397,31 @@ impl Authority {
         tx.commit().await?;
         Ok(json!({"username":name,"deleted":true,"affected_descendants":descendants,"expired_sessions":expired_sessions}))
     }
+
+    // Do the potentially slow file verification before taking this lock. A revocation
+    // or deletion must serialize with the final pointer swap, even across managers.
+    pub(super) async fn operation_guard(
+        &self,
+        actor: &Principal,
+        operation: &str,
+    ) -> Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>, Fault> {
+        if actor.root {
+            return Ok(None);
+        }
+        let mut tx = self.db()?.begin().await?;
+        let current: Option<i32> = sqlx::query_scalar(
+            "SELECT 1 FROM of_manager_operators WHERE username=$1 AND revision=$2
+             AND $3=ANY(permissions) AND $4 > extract(epoch FROM now())::bigint FOR SHARE",
+        )
+        .bind(&actor.name)
+        .bind(actor.revision)
+        .bind(operation)
+        .bind(actor.expires)
+        .fetch_optional(&mut *tx)
+        .await?;
+        current.ok_or(Fault(403, "forbidden"))?;
+        Ok(Some(tx))
+    }
 }
 
 fn can_delete(actor: &Principal, row: &sqlx::postgres::PgRow) -> bool {
@@ -398,5 +429,22 @@ fn can_delete(actor: &Principal, row: &sqlx::postgres::PgRow) -> bool {
     let created_by: Option<&str> = row.get("created_by");
     username != "root" && username != actor.name && !row.get::<bool, _>("is_root")
         && actor.can(delegation::DELETE)
-        && (actor.root || created_by == Some(actor.name.as_str()))
+        && (actor.root || (created_by == Some(actor.name.as_str())
+            && !row.get::<Vec<String>, _>("permissions").iter().any(|op| op == super::mod_publish::OP)))
+}
+
+#[test]
+fn mod_publish_is_usable_but_only_root_can_delegate_it() {
+    let op = super::mod_publish::OP;
+    let mut user = Principal {
+        name: "author".into(), root: false, permissions: vec![delegation::CREATE.into()],
+        revision: 1, expires: None,
+    };
+    assert!(!user.can(op));
+    user.permissions.push(op.into());
+    assert!(user.can(op));
+    assert!(!user.can_grant(op));
+    assert!(user.can_grant(delegation::CREATE));
+    user.root = true;
+    assert!(user.can_grant(op));
 }

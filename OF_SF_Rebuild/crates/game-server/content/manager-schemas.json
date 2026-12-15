@@ -374,6 +374,55 @@
     "description": "Read native runtime, persistence, network and SQL metrics.",
     "inputSchema": {"additionalProperties": false, "minProperties": 0, "properties": {}, "required": [], "type": "object"}
   },
+  "delivery.manage": {
+    "handler": {"write": "delivery"},
+    "access": "operator",
+    "availability": "running",
+    "description": "查看和调整安卓与 PC 游戏文件的共享带宽及下载并发。",
+    "inputSchema": {
+      "type":"object","additionalProperties":false,"required":["action"],
+      "properties":{
+        "action":{"type":"string","enum":["status","set"]},
+        "expected_revision":{"type":"integer","minimum":1,"maximum":9007199254740990},
+        "bytes_per_second":{"type":"integer","minimum":262144,"maximum":1073741824},
+        "parallel":{"type":"integer","minimum":1,"maximum":12}
+      }
+    }
+  },
+  "mod.publish": {
+    "handler": {"write": "mod_publish"},
+    "access": "operator",
+    "availability": "running",
+    "description": "Inspect, upload and sign managed Mod releases including executable DLLs. Only the owner may grant this permission.",
+    "inputSchema": {
+      "type":"object","additionalProperties":false,"required":["action"],
+      "properties":{
+        "action":{"type":"string","enum":["status","chunk","publish"]},
+        "sequence":{"type":"integer","minimum":1,"maximum":9007199254740991},
+        "base_sequence":{"type":"integer","minimum":1,"maximum":9007199254740991},
+        "sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "size":{"type":"integer","minimum":1,"maximum":67108864},
+        "offset":{"type":"integer","minimum":0,"maximum":67108863},
+        "data":{"type":"string","minLength":4,"maxLength":43692,"contentEncoding":"base64"},
+        "files":{"type":"array","minItems":3,"maxItems":256,"items":{
+          "type":"object","additionalProperties":false,"required":["path","type","sha256","size"],
+          "properties":{
+            "path":{"type":"string","minLength":1,"maxLength":250},
+            "type":{"type":"string","enum":["host","module","media","data"]},
+            "sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+            "size":{"type":"integer","minimum":1,"maximum":67108864},
+            "module_id":{"type":"string","pattern":"^[A-Za-z0-9_.-]{1,96}$"},
+            "priority":{"type":"integer","minimum":-2147483648,"maximum":2147483647}
+          }
+        }}
+      },
+      "oneOf":[
+        {"properties":{"action":{"const":"status"},"sequence":{}},"additionalProperties":false},
+        {"properties":{"action":{"const":"chunk"}},"required":["sha256","size","offset","data"],"maxProperties":5},
+        {"properties":{"action":{"const":"publish"}},"required":["base_sequence","files"],"maxProperties":3}
+      ]
+    }
+  },
   "release.publish": {
     "handler": {"write": "release"},
     "access": "owner",

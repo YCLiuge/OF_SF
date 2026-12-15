@@ -6,13 +6,27 @@ const operationId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
 export function mountBanners(host, ctx) {
   const can = name => Boolean(state.operations[name]);
   const history = h('div', 'panel-body');
-  let timer, generation = 0, before, retry, warningId;
+  let timer, generation = 0, before, retry, warningId, paused = true;
+  let request;
+  function pause() {
+    paused = true;
+    clearTimeout(timer);
+    request?.abort();
+    generation++;
+  }
+  function resume() {
+    paused = false;
+    return refresh();
+  }
   async function refresh() {
-    if (!can('banner.list') || ctx.signal.aborted) return;
+    if (paused || document.hidden || !can('banner.list') || ctx.signal.aborted) return;
+    request?.abort();
+    request = new AbortController();
+    const signal = AbortSignal.any([ctx.signal, request.signal]);
     const current = ++generation;
     clearTimeout(timer);
     try {
-      const page = await ctx.api('banner.list', { limit: 20, before });
+      const page = await ctx.api('banner.list', { limit: 6, before }, {signal});
       if (current !== generation || ctx.signal.aborted) return;
       const rows = page.banners.map(row => {
         const at = row.scheduled_for || row.submitted;
@@ -48,7 +62,7 @@ export function mountBanners(host, ctx) {
     };
     document.addEventListener('visibilitychange', visibility);
     ctx.onDispose(() => {
-      clearTimeout(timer);
+      pause();
       document.removeEventListener('visibilitychange', visibility);
     });
   }
@@ -90,5 +104,5 @@ export function mountBanners(host, ctx) {
   }},'发送两分钟更新预告');
   host.replaceChildren(h('div','panel-head',h('h2',null,'游戏内横幅'),can('update-warning') && warning),
     ...(can('banner.publish') ? [form] : []), ...(can('banner.list') ? [history] : []));
-  return refresh();
+  return { pause, resume };
 }
