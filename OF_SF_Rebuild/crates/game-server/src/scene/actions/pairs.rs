@@ -141,6 +141,7 @@ pub(super) fn complete(room: &mut Room, starter: u32, guest: u32, action: u32) {
         guest_clip: roles.guest,
     };
     for uid in [starter, guest] {
+        room.actions.playback.remove(&uid);
         room.actions.active.insert(uid, active);
         room.actions.last_removal.remove(&uid);
         room.actions.stopped.remove(&uid);
@@ -151,6 +152,7 @@ pub(super) fn complete(room: &mut Room, starter: u32, guest: u32, action: u32) {
 pub(super) fn cancel(room: &mut Room, uid: u32) {
     let starter = if let Some(pair) = room.actions.active.get(&uid).copied() {
         for participant in [pair.starter, pair.guest] {
+            room.actions.playback.remove(&participant);
             room.actions.active.remove(&participant);
             room.actions.stopped.insert(participant);
             if let Some(member) = room.members.get_mut(&participant) {
@@ -262,13 +264,20 @@ pub(super) fn playback(p: &Peer, q: &Packet, here: &Here) -> Result<()> {
             room.actions.last_removal.insert(uid, digest) != Some(digest)
         }
         _ => {
-            // Default and Immediately are events. Two identical new requests
-            // can legitimately play the same one-shot effect twice.
+            // Use the full digest so distinct Mod fields remain distinct events.
             room.actions.last_removal.remove(&uid);
             room.actions.stopped.remove(&uid);
-            true
+            room.actions.playback.entry(uid).or_default().instant(digest, Instant::now())
         }
     };
+    if kind == 3 {
+        // Removal ends a run even if the next start uses the same clip.
+        room.actions.playback.remove(&uid);
+    } else if changed && kind == 2 {
+        if let Some(state) = room.actions.playback.get_mut(&uid) {
+            state.pose_changed();
+        }
+    }
     let sent = p.gesture_receipts.ack(p, q, digest);
     if !changed {
         crate::telemetry::action_repeat(uid, q.msg_id);

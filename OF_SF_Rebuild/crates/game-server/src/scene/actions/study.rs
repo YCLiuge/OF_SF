@@ -134,6 +134,11 @@ pub(crate) async fn login_notice(
     }
     Ok(())
 }
+fn repeated(room: &Room, uid: u32, action: u32) -> bool {
+    pairs::repeats(room, uid, action)
+        || room.actions.playback.get(&uid).is_some_and(|state| state.repeating(action, Instant::now()))
+}
+
 pub(super) async fn handle(db: &PgPool, p: &Peer, q: &Packet, h: &Here) -> Result<()> {
     if q.msg_id == 2209 {
         return learn(db, p, q, h).await;
@@ -156,7 +161,8 @@ pub(super) async fn handle(db: &PgPool, p: &Peer, q: &Packet, h: &Here) -> Resul
     let mut learned = false;
     let mut teach = None;
     if let Some(k) = clip {
-        if pairs::repeats(&h.room.lock().unwrap(), uid, a) {
+        // Check a previously admitted clip before doing any teaching queries.
+        if repeated(&h.room.lock().unwrap(), uid, a) {
             crate::telemetry::action_repeat(uid, q.msg_id);
             return p.gesture_receipts.ack(p, q, digest);
         }
@@ -179,7 +185,7 @@ pub(super) async fn handle(db: &PgPool, p: &Peer, q: &Packet, h: &Here) -> Resul
     else {
         return reply(p, q, status(3));
     };
-    if pairs::repeats(&r, uid, a) {
+    if repeated(&r, uid, a) {
         crate::telemetry::action_repeat(uid, q.msg_id);
         return p.gesture_receipts.ack(p, q, digest);
     }
@@ -188,6 +194,11 @@ pub(super) async fn handle(db: &PgPool, p: &Peer, q: &Packet, h: &Here) -> Resul
     let team = p.room_team();
     r.actions.teachers.remove(&uid);
     pairs::cancel(&mut r, uid);
+    if a == 0 || cfg.pairs.contains_key(&a) {
+        r.actions.playback.remove(&uid);
+    } else {
+        r.actions.playback.entry(uid).or_default().started(a, Instant::now());
+    }
     if a == 0 {
         r.actions.stopped.insert(uid);
     } else {

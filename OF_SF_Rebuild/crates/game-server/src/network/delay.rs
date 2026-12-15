@@ -43,6 +43,24 @@ pub(super) fn start() {
 pub(super) struct Stage {
     name: &'static str,
     next_sample_ms: AtomicU64,
+    slow: AtomicU64,
+    worst_ms: AtomicU64,
+    last_utc_ms: AtomicU64,
+}
+
+pub(crate) fn slow_stages() -> serde_json::Value {
+    let mut result = serde_json::Map::new();
+    for stage in [&SESSION_GATE, &DISPATCH, &PONG_QUEUE, &WRITE] {
+        result.insert(
+            stage.name.into(),
+            serde_json::json!({
+                "over_100ms":stage.slow.load(Relaxed),
+                "peak_ms":stage.worst_ms.load(Relaxed),
+                "last_utc_ms":stage.last_utc_ms.load(Relaxed)
+            }),
+        );
+    }
+    result.into()
 }
 
 impl Stage {
@@ -50,17 +68,28 @@ impl Stage {
         Self {
             name,
             next_sample_ms: AtomicU64::new(0),
+            slow: AtomicU64::new(0),
+            worst_ms: AtomicU64::new(0),
+            last_utc_ms: AtomicU64::new(0),
         }
     }
 
     pub(super) fn record(&self, message_id: u32, elapsed: Duration) {
-        if elapsed < Duration::from_secs(1) {
+        if elapsed < Duration::from_millis(100) {
             return;
         }
         let utc_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis() as u64;
+        // Count shorter stalls too, without logging each incident or touching
+        // a shared counter on normal packets.
+        self.slow.fetch_add(1, Relaxed);
+        self.worst_ms.fetch_max(elapsed.as_millis() as u64, Relaxed);
+        self.last_utc_ms.fetch_max(utc_ms, Relaxed);
+        if elapsed < Duration::from_secs(1) {
+            return;
+        }
         let next = self.next_sample_ms.load(Relaxed);
         if let Some(Some(queue)) = REPORTS.get() {
             if utc_ms >= next
@@ -79,4 +108,16 @@ impl Stage {
             }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn latency_only_counts_slow_stages() {
+    let stage = Stage::new("test");
+    for ms in [0, 99, 100, 480, 112] {
+        stage.record(1008, Duration::from_millis(ms));
+    }
+    assert_eq!(stage.slow.load(Relaxed), 3);
+    assert_eq!(stage.worst_ms.load(Relaxed), 480);
+    assert!(stage.last_utc_ms.load(Relaxed) > 0);
 }

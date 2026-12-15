@@ -18,9 +18,9 @@ struct PlazaCounters([AtomicU64; 12]);
 
 // One increment per room publication, irrespective of its audience size.
 // Sampling the management endpoint never takes a gameplay lock.
-const FANOUT_IDS: [u32; 21] = [
+const FANOUT_IDS: [u32; 22] = [
     1206, 1208, 1696, 1698, 1802, 1910, 1916, 1922, 1926, 1936, 1970, 1972, 1976, 1980,
-    2002, 2006, 2008, 2212, 2424, 2614, 2746,
+    2002, 2006, 2008, 2160, 2212, 2424, 2614, 2746,
 ];
 const REPLAY_IDS: [u32; 7] = [1203, 1911, 1919, 1967, 1977, 1999, 2673];
 #[repr(align(64))]

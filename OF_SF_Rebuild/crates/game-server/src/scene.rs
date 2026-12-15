@@ -353,6 +353,11 @@ fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> pb::SceneDat
 fn send_snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> io::Result<()> {
     let snapshot = snapshot(room, key, peer, cursor);
     peer.send(1016, 0, snapshot.encode_to_vec().into())?;
+    crate::management::fireworks::snapshot_sent(
+        peer,
+        key.1,
+        snapshot.data.as_ref().and_then(|s| s.fireworks_info),
+    );
     cursor.paused_public.set(None);
     cursor.loading.set((peer.room_team() == 0 && cursor.instance.is_none())
         .then(|| loading::Loading::begin(room)));
@@ -457,6 +462,7 @@ impl Scene {
         crate::economy::life::fishing::cancel_on_departure(peer);
         gomoku::depart(&mut members, peer.player.uid);
         actions::depart(&mut members, peer.player.uid);
+        chairs::depart(&mut members, peer.player.uid);
         passengers::depart(&mut members, peer.player.uid);
         let old = members.members.remove(&peer.player.uid).unwrap();
         if peer.room_team() == 0 {
@@ -599,6 +605,19 @@ impl Scene {
         let e = self.entry(peer).ok()?;
         let cursor = e.cursor.lock().unwrap();
         cursor.location.as_ref().map(|(key, _)| *key)
+    }
+    // A transfer must not interleave its snapshot with notices for the old scene.
+    pub(crate) fn with_location(
+        &self,
+        peer: &Peer,
+        publish: impl FnOnce(Key, bool) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let Ok(entry) = self.entry(peer) else { return Ok(()) };
+        let cursor = entry.cursor.lock().unwrap();
+        if let Some((key, _)) = cursor.location.as_ref() {
+            publish(*key, cursor.instance.is_some())?;
+        }
+        Ok(())
     }
     pub fn remember_challenge(&self, p: &Peer, scene: u32, v: pb::ChallengeData) {
         p.field_bests

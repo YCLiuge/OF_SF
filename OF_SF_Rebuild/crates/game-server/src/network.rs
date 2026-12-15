@@ -23,6 +23,7 @@ use tokio::task::JoinSet;
 use tokio::time::{timeout, timeout_at, Instant};
 
 mod delay;
+pub(crate) use delay::slow_stages;
 
 pub trait GameRuntime: Send + Sync + 'static {
     /// Return None for an invalid/expired/replayed credential. The authority

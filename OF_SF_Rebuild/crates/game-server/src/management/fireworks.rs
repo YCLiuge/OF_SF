@@ -183,6 +183,7 @@ fn current(t: i64) -> Option<pb::FireworksInfo> {
         fireworks_duration_time: (end - start) as u32,
     })
 }
+// Fishing also reads scene time. A read must never acknowledge a notification.
 pub(crate) fn snapshot(
     peer: &Peer,
     key: (u32, u32),
@@ -191,41 +192,50 @@ pub(crate) fn snapshot(
 ) -> (Option<pb::FireworksInfo>, u32) {
     let instance = instance || peer.room_team() != 0;
     let now = calendar::now();
-    let rules = super::rules::active();
-    let mut info = None;
-    if !instance && key.0 == 9999 && (rules.public_min..=rules.public_max).contains(&key.1) {
-        info = current(now)
-    }
-    let signature = info.as_ref().map_or(0, |i| {
+    let info = eligible(key, instance).then(|| current(now)).flatten();
+    (info, scene_time(info, now, time))
+}
+
+fn eligible(key: (u32, u32), instance: bool) -> bool {
+    !instance && key.0 == 9999 && crate::scene::public_channel(key.1)
+}
+
+fn signature(channel: u32, info: Option<pb::FireworksInfo>) -> u64 {
+    info.map_or(0, |i| {
         // Keep both start and duration: a live edit can move the start but keep
         // the same end. The low 22 seconds bits suffice between heartbeat ticks.
-        (u64::from(key.1) << 32)
+        (u64::from(channel) << 32)
             | (((i.fireworks_start_time as u64) & 0x3fffff) << 10)
             | u64::from(i.fireworks_duration_time)
-    });
-    peer.fireworks_show.store(signature, Ordering::Relaxed);
-    let seconds = info.as_ref().map_or(time, |i| {
+    })
+}
+
+pub(crate) fn snapshot_sent(peer: &Peer, channel: u32, info: Option<pb::FireworksInfo>) {
+    peer.fireworks_show
+        .store(signature(channel, info), Ordering::Relaxed);
+}
+
+fn scene_time(info: Option<pb::FireworksInfo>, now: i64, time: u32) -> u32 {
+    info.map_or(time, |i| {
         ((DATA["fireworks_hours"][1].as_i64().unwrap_or(20) * 3600
             + (now - 28800 - i.fireworks_start_time) * 50)
             .rem_euclid(86400)) as u32
-    });
-    (info, seconds)
+    })
 }
+
 pub(crate) fn tick(peer: &Peer, scene: &crate::scene::Scene) -> io::Result<()> {
-    let old = peer.fireworks_show.load(Ordering::Relaxed);
-    if old == 0 && current(calendar::now()).is_none() {
+    let now = calendar::now();
+    let active = current(now);
+    if active.is_none() && peer.fireworks_show.load(Ordering::Relaxed) == 0 {
         return Ok(());
     }
-    let Some(key) = scene.location(peer) else {
-        return Ok(());
-    };
-    let (info, tod) = snapshot(
-        peer,
-        key,
-        scene.dungeon(peer).is_some() || peer.room_team() != 0,
-        crate::scene::tod(),
-    );
-    if peer.fireworks_show.load(Ordering::Relaxed) != old {
+    scene.with_location(peer, |key, instance| {
+        let info = active.filter(|_| eligible(key, instance || peer.room_team() != 0));
+        let next = signature(key.1, info);
+        if next == peer.fireworks_show.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let tod = scene_time(info, now, crate::scene::tod());
         let event = pb::ServerSceneSyncDataNotice {
             status: 1,
             data: vec![pb::ServerSceneSyncData {
@@ -238,6 +248,7 @@ pub(crate) fn tick(peer: &Peer, scene: &crate::scene::Scene) -> io::Result<()> {
             }],
         };
         peer.send(1208, 0, event.encode_to_vec().into())?;
+        crate::telemetry::room_fanout(peer.player.uid, 1208, 1);
         if let Some(i) = info {
             peer.send(
                 2160,
@@ -248,10 +259,12 @@ pub(crate) fn tick(peer: &Peer, scene: &crate::scene::Scene) -> io::Result<()> {
                 }
                 .encode_to_vec()
                 .into(),
-            )?
+            )?;
+            crate::telemetry::room_fanout(peer.player.uid, 2160, 1);
         }
-    }
-    Ok(())
+        peer.fireworks_show.store(next, Ordering::Relaxed);
+        Ok(())
+    })
 }
 
 #[cfg(test)]

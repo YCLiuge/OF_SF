@@ -2,6 +2,7 @@
 mod camp;
 mod catalog;
 mod gestures;
+mod loops;
 mod pairs;
 mod study;
 use super::*;
@@ -16,6 +17,7 @@ type Tx<'a> = Transaction<'a, Postgres>;
 type Roll = (Instant, pb::Vector3, u32, u32);
 #[derive(Default)]
 pub(super) struct RoomActions {
+    playback: HashMap<u32, loops::Playback>,
     invites: HashMap<u32, Arc<pairs::Invitation>>,
     active: HashMap<u32, pairs::ActivePair>,
     kept_digest: HashMap<u32, [u8; 32]>,
@@ -28,6 +30,7 @@ pub(super) struct RoomActions {
 }
 pub(super) fn depart(room: &mut Room, uid: u32) {
     pairs::cancel(room, uid);
+    room.actions.playback.remove(&uid);
     room.actions.teachers.remove(&uid);
     room.actions.claps.remove(&uid);
     room.actions.rolls.remove(&uid);

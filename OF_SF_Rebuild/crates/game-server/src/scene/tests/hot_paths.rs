@@ -1,5 +1,25 @@
 use super::*;
 
+#[test]
+fn fishing_clock_reads_cannot_acknowledge_a_fireworks_transition() {
+    use crate::management::fireworks;
+    use std::sync::atomic::Ordering;
+    let (p, _out) = peer(1000001, 1, 1);
+    let playing = pb::FireworksInfo {
+        fireworks_id: 10000,
+        fireworks_start_time: 1800000000,
+        fireworks_duration_time: 480,
+    };
+    fireworks::snapshot_sent(&p, 1, Some(playing));
+    let before = p.fireworks_show.load(Ordering::Relaxed);
+    assert_ne!(before, 0);
+    assert_eq!(fireworks::snapshot(&p, (9999, 1), true, 123), (None, 123));
+    assert_eq!(fireworks::snapshot(&p, (100, 1), false, 345), (None, 345));
+    assert_eq!(p.fireworks_show.load(Ordering::Relaxed), before);
+    fireworks::snapshot_sent(&p, 1, None);
+    assert_eq!(p.fireworks_show.load(Ordering::Relaxed), 0);
+}
+
 fn indexed(scene: &Scene) -> usize {
     scene.rooms.keys_matching(|_| true).count()
 }

@@ -6,6 +6,8 @@
 |---|---|---|
 | 连接慢、握手完成后进不去 | `realm.telemetry.network` 的 TLS 连接数、游戏连接数和拒绝数，`capacity.get` 的游戏额度 | [公网入口](crates/gateway/src/lib.rs) · [验票与接管](crates/game-server/src/network.rs) |
 | 多人同屏移动卡顿 | 房间人数、出站字节、慢读断开数，同时记录客户端计划发送与实际发送的 P99 | [房间广播](crates/game-server/src/scene.rs) · [输出预算](crates/game-server/src/network.rs) |
+| 循环动作时延迟升高 | 间隔 10 秒读取两次 `realm.telemetry`。比较 `scene_fanout` 中 1970 和 1922 的通知数、收件人次数与合并次数，再查 `network.slow_stages` 中心跳排队和套接字写入耗时 | [动作连播](crates/game-server/src/scene/actions/loops.rs) · [延迟指标](crates/game-server/src/network/delay.rs) |
+| 烟花未出现或重复出现 | 进场快照 1016 带当前场次。已在场玩家开场时各收一次 2160，结束时用 1208 恢复场景时间 | [场次和同步](crates/game-server/src/management/fireworks.rs) |
 | 移动流畅，设置或交易回包慢 | `realm.telemetry.persistence` 的池上限与空闲数，测试库的 PostgreSQL 等待事件和提交时长 | [设置批处理](crates/game-server/src/profile/preferences.rs) · [资产结算](crates/game-server/src/economy/settle.rs) |
 | 某个客户端操作响应异常 | 在 `of-game-server.exe --list-routes` 输出中查原版请求号，再核对对应事务和通知的先后顺序 | [路由表](crates/game-server/src/routes.rs) · [主分派](crates/game-server/src/runtime/dispatch.rs) |
 | 输入密码后排队、已在线玩家正常 | `realm.telemetry.runtime.password_workers` 的在用数、等待数和上限，主机可供 scrypt 使用的内存 | [密码作业队列](crates/game-server/src/accounts/password_workers.rs) |

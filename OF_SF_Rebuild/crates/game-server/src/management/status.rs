@@ -228,6 +228,7 @@ impl Manager {
                         "admin_pool_limit":2,"moderation_write_pool_limit":2,"chat_queued_commands_and_publications":queued,
                         "chat_queue_slots":slots},
                     "network":{"charged_input_bytes":network.charged_input_bytes,"game_connections":network.used,
+                        "slow_stages":crate::network::slow_stages(),
                         "tls_connections":network.tls_connections,"tls_admission_rejections":network.tls_admission_rejections,
                         "shared_queued_output_bytes":network.queued_output_bytes,
                         "pressure_closes":network.pressure_closes,"admission_rejections":network.admission_rejections}}),
