@@ -4,7 +4,7 @@ impl Housing {
         let learned=i32::try_from(crate::economy::life::garden_like_bonus(tx,i64::from(p.player.uid)).await?)?;
         let left:i32=sqlx::query_scalar("SELECT greatest(0,$2::int + greatest($4::int,coalesce((SELECT bonus_likes FROM of_native_homes WHERE uid=$1),0)) -
             coalesce((SELECT used FROM of_native_home_days WHERE visitor=$1 AND day=(now() AT TIME ZONE 'Asia/Shanghai' - make_interval(hours=>$3))::date),0))")
-            .bind(i64::from(p.player.uid)).bind(self.caps.1).bind(self.caps.2).bind(learned).fetch_one(&mut **tx).await?;
+            .bind(i64::from(p.player.uid)).bind(self.daily_likes).bind(self.refresh_hour).bind(learned).fetch_one(&mut **tx).await?;
         Ok(left as u32)
     }
     async fn info(&self, tx: &mut Tx<'_>, p: &Peer, key: Key) -> Result<pb::GardenBaseInfo> {
@@ -27,9 +27,8 @@ impl Housing {
             } else {
                 uid
             };
-            let v:(i64,i32)=sqlx::query_as("SELECT coalesce(sum(points),0)::bigint,$2::int + coalesce((SELECT bonus_points FROM of_native_homes WHERE uid=$1),0) FROM of_native_home_furniture WHERE room=$1")
-                .bind(ch).bind(self.caps.0).fetch_one(&mut **tx).await?;
-            (v.0, v.1 as u32)
+            let capacity = self.home_capacity(tx, ch, uid).await?;
+            (capacity.used, capacity.limit)
         };
         Ok(pb::GardenBaseInfo {
             likes_num: likes,
@@ -147,7 +146,7 @@ impl Housing {
                             .await?
                             .unwrap_or_default();
                         } else {
-                            sqlx::query("INSERT INTO of_native_home_days VALUES($1,(now() AT TIME ZONE 'Asia/Shanghai' - make_interval(hours=>$2))::date,1) ON CONFLICT(visitor) DO UPDATE SET day=EXCLUDED.day,used=CASE WHEN of_native_home_days.day=EXCLUDED.day THEN of_native_home_days.used+1 ELSE 1 END").bind(uid).bind(self.caps.2).execute(&mut *tx).await?;
+                            sqlx::query("INSERT INTO of_native_home_days VALUES($1,(now() AT TIME ZONE 'Asia/Shanghai' - make_interval(hours=>$2))::date,1) ON CONFLICT(visitor) DO UPDATE SET day=EXCLUDED.day,used=CASE WHEN of_native_home_days.day=EXCLUDED.day THEN of_native_home_days.used+1 ELSE 1 END").bind(uid).bind(self.refresh_hour).execute(&mut *tx).await?;
                             sqlx::query("INSERT INTO of_native_home_visitors VALUES($1,$2,1) ON CONFLICT(owner,visitor) DO UPDATE SET likes=of_native_home_visitors.likes+1").bind(room).bind(uid).execute(&mut *tx).await?;
                             r.like_nums=sqlx::query_scalar("INSERT INTO of_native_homes(uid,likes) VALUES($1,1) ON CONFLICT(uid) DO UPDATE SET likes=of_native_homes.likes+1 RETURNING likes").bind(room).fetch_one(&mut *tx).await?;
                             r.left_like_nums = left - 1;

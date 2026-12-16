@@ -131,7 +131,11 @@ def verify_duty_and_delegation(page, manager, token, password, login):
         return response["result"]
     page.click("#operations [data-nav=settings]")
     page.route("settings")
+    home_limit = """document.querySelector('[aria-label="私人家园基础承载力（点）"]')"""
+    wait(lambda: js(f"{home_limit}?.value==='0'"))
     js("""(()=>{
+      const home=document.querySelector('[aria-label="私人家园基础承载力（点）"]');
+      home.value='1000000';home.dispatchEvent(new Event('input'));
       const limit=document.querySelector('[aria-label="公共频道默认家具承载力（点）"]');
       limit.value='8000';limit.dispatchEvent(new Event('input'));
       const channel=document.querySelector('[aria-label="频道编号"]');
@@ -142,10 +146,13 @@ def verify_duty_and_delegation(page, manager, token, password, login):
       channel.form.requestSubmit();
     })()""")
     wait(lambda: js("document.querySelector('[aria-label=\"移除地图 1000 频道 1 的覆盖\"]') !== null"))
-    page.click("#workbench button","保存下次启动参数 (2 项变更)")
+    page.click("#workbench button","保存下次启动参数 (3 项变更)")
     wait(lambda: request_op("GET","/admin/v1/operations/rules.get")["public_furniture_point_overrides"].get("1000",{}).get("1")==9000)
     wait(lambda: js("document.querySelector('[aria-label=\"公共频道默认家具承载力（点）\"]')?.value==='8000'"))
-    assert request_op("GET","/admin/v1/operations/rules.get")["public_furniture_point_limit"]==8000
+    wait(lambda: js(f"{home_limit}?.value==='1000000'"))
+    saved = request_op("GET","/admin/v1/operations/rules.get")
+    assert saved["public_furniture_point_limit"] == 8000
+    assert saved["home_furniture_point_limit"] == 1_000_000 and saved["home_furniture_limit"] == 0
     assets=request_op("GET","/admin/v1/operations/resources.catalog")["feature_assets"]
     assert assets["available"] and assets["file_count"]>=8
     assert js("document.querySelectorAll('.feature-assets .asset-pack ul').length")==len(assets["packs"])

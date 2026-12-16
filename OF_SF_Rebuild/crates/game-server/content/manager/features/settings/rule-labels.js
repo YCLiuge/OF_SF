@@ -3,6 +3,7 @@ export const RULE_LABELS = {
   world_min: '世界聊天分区起点', world_max: '世界聊天分区终点',
   uid_start: '新角色起始 UID', game_connections: '同时连接上限',
   home_furniture_limit: '主人家园家具件数上限（0 不限）',
+  home_furniture_point_limit: '私人家园基础承载力（点）',
   visitor_furniture_limit: '访客家具摆放上限',
   public_furniture_scope: '公共频道家具额度范围',
   public_furniture_limit: '公共频道单人家具上限',

@@ -49,7 +49,8 @@ fn world(gacha: &Value, calendar: &Value) -> Value {
     json!({"configured_pools":configured.len(),"enabled_pools":enabled,"events":totals(calendar,"events"),
         "blessings":totals(calendar,"blessings"),"plaza":stage,"rules":{"uid_start":r.uid_start,
         "public_range":[r.public_min,r.public_max],"world_range":[r.world_min,r.world_max],
-        "mp_team_members":r.mp_team_members,"home_furniture_limit":r.home_furniture_limit,"monster_gift_percent":r.monster_gift_percent}})
+        "mp_team_members":r.mp_team_members,"home_furniture_limit":r.home_furniture_limit,
+        "home_furniture_point_limit":r.home_furniture_point_limit,"monster_gift_percent":r.monster_gift_percent}})
 }
 
 // Only telemetry callers load this view, once per management snapshot. No queries run on game lanes.

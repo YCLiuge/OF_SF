@@ -248,23 +248,22 @@ impl Housing {
         for d in &current {
             *changes.entry(d.furniture_item_id).or_default() += 1
         }
+        let mut target_points = 0_i64;
         for d in &target {
-            if !self.furniture.contains_key(&d.furniture_item_id)
-                || super::furniture::absent(d.furniture_item_id)
-            {
+            let Some(&points) = self.furniture.get(&d.furniture_item_id) else {
+                return Ok(Replaced::new(12));
+            };
+            if furniture::absent(d.furniture_item_id) {
                 return Ok(Replaced::new(12));
             }
+            target_points += i64::from(points);
             *changes.entry(d.furniture_item_id).or_default() -= 1;
         }
-        let (used,cap):(i64,i32)=sqlx::query_as("SELECT coalesce(sum(points),0)::bigint,$2::int+coalesce((SELECT bonus_points FROM of_native_homes WHERE uid=$1),0) FROM of_native_home_furniture WHERE room=$1").bind(uid).bind(self.caps.0).fetch_one(&mut **tx).await?;
-        let after = used
-            - changes
-                .iter()
-                .map(|(k, n)| n * i64::from(*self.furniture.get(k).unwrap_or(&0)))
-                .sum::<i64>();
-        if after > used && after > i64::from(cap) {
-            return Ok(Replaced::new(902));
-        }
+        let capacity = self.home_capacity(tx, uid, uid).await?;
+        let after = match capacity.replace(target.len() as i64, target_points) {
+            Ok(after) => after,
+            Err(status) => return Ok(Replaced::new(status as i32)),
+        };
         let mut result = Replaced::new(1);
         for (&item, &diff) in &changes {
             if diff != 0 {

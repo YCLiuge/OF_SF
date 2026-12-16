@@ -19,11 +19,13 @@ export const fieldLabels = {
   revision: '当前配置修订号', images: '公告配图', activities: '活动编号清单', arcade: '街机编号',
   closes_at: '结束时间（北京时间）', opens_at: '开始时间（北京时间）', theme: '广场主题编号',
   file: '服务端文件名', notes: '更新说明', sha256: '文件摘要（SHA-256）', version: '版本号',
+  sequence: '查询发布序号', base_sequence: '当前发布序号', size: '文件大小（字节）',
+  data: '分块内容（Base64）', files: '发布文件清单',
   resolved: '处理状态', release: '资源版本', channel: '发放渠道', group: '物品分组', archive: '备份文件',
   operation_id: '操作流水号', message: '横幅内容', scheduled_for: '发送时间（北京时间）',
 };
 const choices = {
-  status:'读取状态', set:'保存设置',
+  status:'读取状态', set:'保存设置', chunk:'上传分块', publish:'发布更新',
   username: '登录账号', nickname: '角色昵称', uid: '玩家 UID', grant: '发放物品', set_count: '设置持有数量',
   remove_item: '移除物品', remove_instance: '移除装备实例', redemption: '普通兑换码', inherit: '继承码',
   calendar: '按活动日历', permanent: '常驻开放', daily: '每日定时', disabled: '关闭', auto: '自动',
@@ -31,6 +33,8 @@ const choices = {
   mail: '邮件', codes: '兑换码', true: '是', false: '否',
 };
 export function fieldLabel(name, key) {
+  if (name === 'mod.publish' && key === 'action') return '发布操作';
+  if (name === 'mod.publish' && key === 'offset') return '分块起点（字节）';
   if (name === 'delivery.manage' && key === 'action') return '操作';
   if (name === 'release.withdraw' && key === 'version') return '要撤回的当前版本号';
   if (name === 'photos.withdraw' && key === 'code') return '照片分享码';

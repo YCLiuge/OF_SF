@@ -45,16 +45,21 @@ def exercise(serving, character, query, stock, free_count, pb, msg, write_rules)
     with serving():
         pass
     old_rules = write_rules({"public_furniture_limit": 2, "public_furniture_scope": "realm"})
+    assert old_rules["home_furniture_point_limit"] == 0
     assert old_rules["public_furniture_point_limit"] == 0
     assert old_rules["public_furniture_point_overrides"] == {}
     query("""UPDATE of_native_rules SET settings =
-        (settings::jsonb - 'public_furniture_point_limit' - 'public_furniture_point_overrides')::text""")
+        (settings::jsonb - 'public_furniture_point_limit' - 'public_furniture_point_overrides'
+         - 'home_furniture_point_limit')::text""")
     with serving(), ExitStack() as clients:
         a, owner, _, _ = character(0, True)
         clients.enter_context(a)
         stock(query, owner, chair, 3)
         go(a, plaza, 1)
         assert points(a) == (0, 2)
+        go(a, plaza, owner)
+        assert points(a) == (0, 200000)
+        go(a, plaza, 1)
         assert place(a, chair, 920001) == 1
         assert place(a, chair, 920002) == 1
         assert points(a) == (2, 2)
@@ -132,3 +137,87 @@ def exercise(serving, character, query, stock, free_count, pb, msg, write_rules)
     print("PASS public furniture limits: persisted old rules, independent plaza/stage rooms, "
           "two concurrent owners, in-place movement, pickup, transfer/refund, unlimited override "
           "and native capacity replies")
+
+    for value in (-1, 2147483648, 1.5):
+        write_rules({"home_furniture_point_limit": value}, False)
+    rules = write_rules({"home_furniture_point_limit": 9600, "home_furniture_limit": 3})
+    assert rules["public_furniture_point_overrides"] == overrides
+    assert rules["home_furniture_point_limit"] == 9600
+    with serving(), ExitStack() as clients:
+        host, owner, _, _ = character(3, True)
+        visitor, guest, _, _ = character(4, True)
+        for client, uid in ((host, owner), (visitor, guest)):
+            clients.enter_context(client)
+            stock(query, uid, chair, 4)
+            go(client, plaza, owner)
+            assert points(client) == (0, 9600)
+        assert place(host, chair, 930001) == 1
+        assert place(host, chair, 930002) == 1
+        assert rpc(host, "GardenFurnitureSave", scheme_id=0).status == 1
+        remove(host, 930002)
+        results = simultaneous(lambda: place(host, chair, 930003), lambda: place(visitor, chair, 930004))
+        assert sorted(results) == [1, full]
+        assert points(host) == points(visitor) == (9600, 9600)
+        assert free_count(query, owner, chair) + free_count(query, guest, chair) == 6
+        if results[0] == 1:
+            remove(host, 930003)
+            assert place(visitor, chair, 930004) == 1
+        assert rpc(host, "GardenFurnitureApplyScheme", scheme_id=0).status == full
+        assert free_count(query, owner, chair) == 3
+        assert points(host) == (9600, 9600)
+        remove(visitor, 930004)
+        assert rpc(host, "GardenFurnitureApplyScheme", scheme_id=0).status == 1
+        assert points(host) == points(visitor) == (9600, 9600)
+        assert place(host, chair, 930005) == full
+        assert free_count(query, owner, chair) == 2
+        assert rpc(host, "GardenFurnitureRemoveAll").status == 1
+        stock(query, owner, board, 3)
+        for fid in (930011, 930012, 930013):
+            assert place(host, board, fid) == 1
+        assert points(host) == (7785, 9600)
+
+    write_rules({"home_furniture_point_limit": 4800})
+    with serving(), ExitStack() as clients:
+        host, _, _, _ = character(3, False)
+        visitor, _, _, _ = character(4, False)
+        for client in (host, visitor):
+            clients.enter_context(client)
+            go(client, plaza, owner)
+            assert points(client) == (7785, 4800)
+        assert place(host, board, 930011, x=22) == 1
+        # Fewer objects can still cost more points. A rejected scheme leaves the old layout intact.
+        assert rpc(host, "GardenFurnitureApplyScheme", scheme_id=0).status == full
+        assert points(visitor) == (7785, 4800)
+        assert free_count(query, owner, board) == 0 and free_count(query, owner, chair) == 4
+        assert rpc(host, "GardenFurnitureRemoveAll").status == 1
+        assert place(host, chair, 930001) == 1
+        assert place(host, chair, 930006) == full
+        assert rpc(host, "GardenFurnitureApplyScheme", scheme_id=0).status == full
+        assert points(host) == (4800, 4800)
+        # Skill belongs to the owner. Training can finish before the next heartbeat.
+        query(f"INSERT INTO of_native_life_study VALUES({guest},3,34200,1,0,0)")
+        assert points(visitor) == (4800, 4800)
+        query(f"INSERT INTO of_native_life_study VALUES({owner},3,34200,0,0,1)")
+        assert points(host) == points(visitor) == (4800, 14800)
+        query(f"INSERT INTO of_native_homes(uid,bonus_points) VALUES({owner},10000) "
+              "ON CONFLICT(uid) DO UPDATE SET bonus_points=10000")
+        assert points(visitor) == (4800, 14800)
+        assert rpc(host, "GardenFurnitureApplyScheme", scheme_id=0).status == 1
+        assert place(visitor, chair, 930007) == 1
+        assert points(host) == (14400, 14800)
+        go(host, plaza, 1)
+        assert points(host) == (0, 4800)
+
+    write_rules({"home_furniture_point_limit": 1_000_000, "home_furniture_limit": 1})
+    with serving():
+        host, _, _, _ = character(3, False)
+        with host:
+            go(host, plaza, owner)
+            assert points(host)[1] == 1_010_000
+            assert rpc(host, "GardenFurnitureRemoveAll").status == 1
+            quota = pb.StatusCode_CANT_REPEATED_PLACED_IN_OTHER_CHANNEL
+            assert rpc(host, "GardenFurnitureApplyScheme", scheme_id=0).status == quota
+            assert place(host, chair, 930008) == 1
+            assert place(host, chair, 930009) == quota
+    print("PASS private capacity: shared owner/visitor budget, concurrency, schemes, "
+          "lowering without loss, skill/import deduplication, independent item quota")

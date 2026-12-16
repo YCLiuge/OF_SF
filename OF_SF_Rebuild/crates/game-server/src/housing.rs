@@ -11,6 +11,7 @@ use std::{
 };
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 mod arcade;
+mod capacity;
 pub(crate) use arcade::award_arcade;
 mod decor;
 mod furniture;
@@ -66,7 +67,9 @@ pub struct Housing {
     furniture: HashMap<u32, i32>,
     arcade: Arc<arcade::Arcade>,
     turn_ms: u64,
-    caps: (i32, i32, i32),
+    home_base_points: u32,
+    daily_likes: i32,
+    refresh_hour: i32,
     chair_ids: HashSet<i64>,
 }
 impl Housing {
@@ -146,13 +149,11 @@ impl Housing {
                     .get("Gomoku_OnLine_FailTime")
                     .context("Gomoku turn duration")?,
             )? * 1000,
-            caps: (
-                *values
-                    .get("PrivateHomeItemPointMax")
-                    .context("home points")?,
-                *values.get("HomeLikesNum").context("likes cap")?,
-                *values.get("SystemRefreshTime").context("daily refresh")?,
-            ),
+            home_base_points: u32::try_from(
+                *values.get("PrivateHomeItemPointMax").context("home points")?,
+            )?,
+            daily_likes: *values.get("HomeLikesNum").context("likes cap")?,
+            refresh_hour: *values.get("SystemRefreshTime").context("daily refresh")?,
             chair_ids,
         })
     }

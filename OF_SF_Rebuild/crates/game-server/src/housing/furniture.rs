@@ -369,27 +369,18 @@ impl Housing {
                 return fail(1709);
             }
         } else {
-            let rules=crate::management::rules::active();
-            let public=crate::scene::public_channel(key.1);
-            let limit=if public{Some(rules.public_furniture_limit)}else if uid==ch{(rules.home_furniture_limit!=0).then_some(rules.home_furniture_limit)}else{Some(rules.visitor_furniture_limit)};
-            if let Some(limit)=limit{
-                let count=if public { public_count(tx, uid, key).await? } else {
-                    sqlx::query_scalar("SELECT count(*) FROM of_native_home_furniture WHERE player=$1 AND room=$2")
-                        .bind(uid).bind(ch).fetch_one(&mut **tx).await?
-                };
-                if count>=i64::from(limit){return fail(1520)}
-            }
-            if let Some(limit) = rules.public_furniture_budget(key) {
-                // The room transaction lock held by furniture_action also
-                // covers pickup and channel-exit reclaim.
-                if room_points(tx, key).await? + i64::from(points) > i64::from(limit) {
-                    return fail(pb::StatusCode::FurnitureNumLimit as i32);
+            if crate::scene::public_channel(key.1) {
+                let rules = crate::management::rules::active();
+                if public_count(tx, uid, key).await? >= i64::from(rules.public_furniture_limit) {
+                    return fail(pb::StatusCode::CantRepeatedPlacedInOtherChannel as i32);
                 }
-            } else if !public {
-                let left:i64=sqlx::query_scalar("SELECT $2::bigint+coalesce((SELECT bonus_points FROM of_native_homes WHERE uid=$1),0)-coalesce(sum(points),0)::bigint FROM of_native_home_furniture WHERE room=$1").bind(ch).bind(i64::from(self.caps.0)).fetch_one(&mut **tx).await?;
-                if i64::from(points) > left {
-                    return fail(pb::StatusCode::FurnitureNumLimit as i32);
+                if let Some(limit) = rules.public_furniture_budget(key) {
+                    if room_points(tx, key).await? + i64::from(points) > i64::from(limit) {
+                        return fail(pb::StatusCode::FurnitureNumLimit as i32);
+                    }
                 }
+            } else if let Err(status) = self.home_capacity(tx, ch, uid).await?.add(points) {
+                return fail(status as i32);
             }
             if let Some((_, v)) = held.filter(|(h, _)| *h == fid) {
                 if v != i64::from(item) {

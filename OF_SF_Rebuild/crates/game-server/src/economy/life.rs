@@ -277,17 +277,20 @@ pub(crate) async fn heartbeat(pool: &PgPool, p: &Peer) -> Result<(), sqlx::Error
 }
 pub(crate) async fn garden_like_bonus(tx: &mut Tx<'_>, uid: i64) -> Result<u32, sqlx::Error> {
     let level:Option<i64>=sqlx::query_scalar("SELECT level+(due>0 AND due<=extract(epoch FROM transaction_timestamp()))::integer FROM of_native_life_study WHERE uid=$1 AND kind=3 AND skill=34300").bind(uid).fetch_optional(&mut **tx).await?;
-    Ok(level
-        .filter(|n| *n > 0)
-        .and_then(|n| {
-            get()
-                .ok()?
-                .careers
-                .get(&3)?
-                .skills
-                .get(&34300)?
-                .get(n as usize - 1)
-        })
-        .and_then(|v| v["spell_param1"].as_f64())
-        .unwrap_or_default() as u32)
+    Ok(garden_bonus(34300, level.unwrap_or_default()))
+}
+
+pub(crate) fn garden_point_bonus(level: i64) -> u32 {
+    garden_bonus(34200, level)
+}
+
+fn garden_bonus(skill: u32, level: i64) -> u32 {
+    if level <= 0 {
+        return 0;
+    }
+    get().ok()
+        .and_then(|catalog| catalog.careers.get(&3)?.skills.get(&skill))
+        .and_then(|tiers| tiers.get(level as usize - 1).or_else(|| tiers.last()))
+        .and_then(|tier| tier["spell_param1"].as_f64())
+        .unwrap_or_default() as u32
 }

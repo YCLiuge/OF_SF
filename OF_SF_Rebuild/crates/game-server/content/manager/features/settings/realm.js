@@ -23,7 +23,7 @@ export async function renderRealmSettings(host, ctx) {
   const current = rulesSnap.data || {};
   const changes = {};
   let dirty = false;
-  let furnitureLimitInput;
+  const pointInputs = [];
 
   /* Section 1: Live Capacity & Lifecycle */
   const limits = capacityEditorRange();
@@ -154,7 +154,7 @@ export async function renderRealmSettings(host, ctx) {
 
   async function saveRules() {
     if (!Object.keys(changes).length) return;
-    if (furnitureLimitInput && !furnitureLimitInput.reportValidity()) return;
+    if (pointInputs.some(input => !input.reportValidity())) return;
     saveRulesBtn.disabled = true;
     try {
       await api('rules.schedule', changes, { tag: rulesSnap.tag });
@@ -169,7 +169,8 @@ export async function renderRealmSettings(host, ctx) {
 
   const ruleGroups = [
     ['家园与公共频道家具规则', [
-      ['home_furniture_limit', 'int', 0, 100000],
+      ['home_furniture_limit', 'int', 0, 2147483647],
+      ['home_furniture_point_limit', 'int', 0, 2147483647],
       ['visitor_furniture_limit', 'int', 0, 10000],
       ['public_furniture_scope', 'enum', [['channel', '按每个频道独立计算'], ['realm', '全区服共享额度']]],
       ['public_furniture_limit', 'int', 0, 10000],
@@ -222,13 +223,17 @@ export async function renderRealmSettings(host, ctx) {
         control.oninput = () => {
           if (control.value !== '') setVal(Number(control.value));
         };
-        if (key === 'public_furniture_point_limit') {
-          furnitureLimitInput = control;
+        if (key === 'home_furniture_point_limit' || key === 'public_furniture_point_limit') {
+          pointInputs.push(control);
           control.required = true;
-          box.append(h('p', 'muted-note', '每个公共地图的每条频道独立累计家具点数。0 表示不限。'));
         }
       }
       box.append(h('span', null, RULE_LABELS[key], diffBadge), control);
+      if (key === 'home_furniture_point_limit') {
+        box.append(h('p', 'muted-note', '主人和访客共用。0 沿用游戏基础值，另计主人的家园扩容加成。'));
+      } else if (key === 'public_furniture_point_limit') {
+        box.append(h('p', 'muted-note', '广场和舞台按频道分别累计。0 表示不限。'));
+      }
       grid.append(box);
     }
 
