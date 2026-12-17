@@ -88,6 +88,25 @@ def exercise(legacy,player,dsn,pb):
     print("PASS OFFULLSAVE original/PG exact row sets, durable packet replay, late transaction rollback and stale guide queue:",{k:len(v) for k,v in old.items()})
 
 
+def check_live_marker(sock, pb):
+    from private_story_catalog import catalog
+    from test_native_gacha import call
+    from test_native_permanent_codes import redeem
+
+    assert call(sock, "ChangeSceneChannel", 4670, scene_id=9999).status == pb.StatusCode_OK
+    active = call(sock, "AcceptQuest", 4671, quest_type=pb.EQuestType_MainQuest, quest_id=1000001)
+    assert active.status == pb.StatusCode_OK and active.quest.quest_id == 100011
+    assert active.quest.status == pb.QuestStatus_InProgress
+
+    reply, notices = redeem(sock, "OFFULLSAVE", 4672)
+    assert reply.status == pb.StatusCode_OK
+    main_steps = {step for _, _, steps in catalog().values() for step in steps}
+    changed = {q.quest_id: q.status for frame in notices if isinstance(frame, pb.QuestNotice)
+               for q in frame.quests if q.quest_id in main_steps}
+    assert changed == {active.quest.quest_id: pb.QuestStatus_Finish}, changed
+    print("PASS OFFULLSAVE closes the active main-story marker on the same TLS session")
+
+
 if __name__=="__main__":
     import argparse,os,sys,secrets
     from contextlib import ExitStack
@@ -101,6 +120,7 @@ if __name__=="__main__":
     p.add_argument("--world",action="store_true")
     p.add_argument("--pin",action="store_true")
     p.add_argument("--plaza",action="store_true")
+    p.add_argument("--roster", action="store_true")
     args=p.parse_args();args.legacy=args.legacy.resolve();args.binary=args.binary.resolve(strict=True);args.manager=args.plaza;args.package=None
     of_rebuild.load_legacy(args.legacy);sys.path.insert(0,str(args.legacy/"tests"))
     from local_game_service import pb,MsgId
@@ -125,7 +145,8 @@ if __name__=="__main__":
                 status,body=http_json(stream,"POST","/local/v1/accounts/"+("register" if new else "login"),dict(username=name,nickname="FullProbe" if name=="full-state" else name,password=pw))
                 assert status in (200,201),status
             peer=stack.enter_context(old.connect(old.reserve(body["slot"],body["ticket"])))
-            peer.stream.sendall(encode(MsgId.PlayerLoginReq,pb.PlayerLoginReq(is_reconnect=True).SerializeToString(),2))
+            request = pb.PlayerLoginReq(is_reconnect=True, resource_version="5000-01-01-00-00-00" if args.roster else "")
+            peer.stream.sendall(encode(MsgId.PlayerLoginReq,request.SerializeToString(),2))
             h,b=receive(peer.stream);assert h.msg_id==MsgId.PlayerLoginRsp and pb.PlayerLoginRsp.FromString(b).status==1
             main,_=join(peer.stream);return peer,main
         peer,_=connect(True)
@@ -146,6 +167,10 @@ if __name__=="__main__":
         elif args.dye:
             from rust_native_dye import exercise as dye
             dye(args.legacy,peer,dsn,pb,connect)
+        elif args.roster:
+            from rust_native_warehouse import exercise, check_roster_rewards
+            exercise(args.legacy, peer, dsn, pb)
+            check_roster_rewards(args.legacy, peer, dsn, pb, connect)
         else:
             exercise(args.legacy,peer,dsn,pb)
             peer.stream.close()
@@ -157,3 +182,5 @@ if __name__=="__main__":
             medals=call(again.stream,"GetCharacterAchievementList",93,character_id=101001)
             assert medals.rewarded_id_lst and set(medals.rewarded_id_lst)=={m.achieve_id for m in medals.character_achievement_lst}
             print("PASS restored main journal, original moon info and character medal list over TLS")
+            marker,_=connect(True,"marker-probe")
+            check_live_marker(marker.stream,pb)

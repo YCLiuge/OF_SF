@@ -69,6 +69,7 @@ def generate(legacy):
     save("manager-calendar.json",{
         "photo":sorted(plaza.photo_editions()),"passes":sorted(plaza.dated_passes()),"sakura":list(SAKURA),
         "themes":calendar(stock_themes()),"arcades":calendar(stock_arcades()),
+        "stage_paths":{str(k):r["asset_path"] for k,r in plaza.themes().items()},
         "sakura_themes":[k for k,r in plaza.themes().items() if "/樱花季/" in r["asset_path"]],
         "activity_series":{str(k):calendar(v) for k,v in stock_activities().items()},
         "activities":[[i,r.get("new_activity_type",0),r.get("opening_time","")] for i,r in permanent.activities().items()],

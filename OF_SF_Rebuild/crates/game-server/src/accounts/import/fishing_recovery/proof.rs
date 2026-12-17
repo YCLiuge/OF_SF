@@ -33,7 +33,7 @@ impl Proof {
         ensure!(
             self.format == FORMAT
                 && self.uid > 0
-                && (1..=2200).contains(&self.count)
+                && (1..=super::super::GEAR_LIMIT).contains(&self.count)
                 && self.digest.len() == 64
                 && self
                     .digest

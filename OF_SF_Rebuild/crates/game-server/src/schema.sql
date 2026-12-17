@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS of_native_players (
     last_join bigint NOT NULL DEFAULT 0
 );
 ALTER TABLE of_native_players ADD COLUMN IF NOT EXISTS pose_epoch bigint NOT NULL DEFAULT 0;
+ALTER TABLE of_native_players ADD COLUMN IF NOT EXISTS preferred_channel_type integer NOT NULL DEFAULT 0;
 ALTER TABLE of_native_players ADD COLUMN IF NOT EXISTS public_label bigint;
 ALTER TABLE of_native_players ADD COLUMN IF NOT EXISTS wire_id bigint;
 ALTER TABLE of_native_players ADD COLUMN IF NOT EXISTS source_local_uid bigint;

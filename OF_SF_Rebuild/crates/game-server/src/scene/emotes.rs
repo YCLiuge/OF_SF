@@ -22,7 +22,9 @@ pub(super) fn load(chat: &[Value], achievements: &[Value]) {
                 let unlock = if row["is_show"].as_bool().unwrap_or(false) {
                     Unlock::Default
                 } else {
-                    let id = row["achieve_condition_i_d"].as_i64().filter(|&id| id != 0)?;
+                    let id = row["achieve_condition_i_d"]
+                        .as_i64()
+                        .filter(|&id| id != 0)?;
                     let count = requirements.get(&id).copied().unwrap_or(1);
                     Unlock::Achievement { id, count }
                 };
@@ -57,7 +59,9 @@ pub(super) fn missing_sprite(emote: u32) -> Option<&'static str> {
 }
 
 fn inline_fallback(tag: &str) -> Option<&'static str> {
-    let (digits, style) = tag.split_once(':').map_or((tag, None), |(id, style)| (id, Some(style)));
+    let (digits, style) = tag
+        .split_once(':')
+        .map_or((tag, None), |(id, style)| (id, Some(style)));
     if !(1..=10).contains(&digits.len())
         || !digits.bytes().all(|c| c.is_ascii_digit())
         || style.is_some_and(|s| s.is_empty() || !s.bytes().all(|c| c.is_ascii_hexdigit()))

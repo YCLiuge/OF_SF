@@ -18,7 +18,7 @@ pub(super) async fn check_creator(
     actor: &Principal,
     grants: &[String],
 ) -> Result<(), Fault> {
-    if !actor.root && grants.iter().any(|p| p == super::super::mod_publish::OP) {
+    if !actor.root && grants.iter().any(|p| super::DIRECT_ONLY.contains(&p.as_str())) {
         return Err(Fault(403, "forbidden"));
     }
     check_grant(tx, actor, CREATE, grants).await
@@ -60,10 +60,10 @@ pub(super) async fn replace(
     // exempt unrelated permissions on the same account from upstream removal.
     sqlx::query("UPDATE of_manager_operators o SET permissions=$2,revision=nextval('of_manager_operator_revision'),
         direct_permissions=ARRAY(SELECT op FROM unnest($2::text[]) op
-          WHERE o.delegated_by IS NOT NULL AND (op='mod.publish' OR op=ANY(o.direct_permissions)
+          WHERE o.delegated_by IS NOT NULL AND (op=ANY($3::text[]) OR op=ANY(o.direct_permissions)
             OR NOT EXISTS(SELECT 1 FROM of_manager_operators p
                           WHERE p.username=o.delegated_by AND op=ANY(p.permissions)))) WHERE o.username=$1")
-        .bind(name).bind(grants).execute(&mut **tx).await?;
+        .bind(name).bind(grants).bind(super::DIRECT_ONLY).execute(&mut **tx).await?;
     let sessions = sqlx::query("DELETE FROM of_manager_sessions WHERE username=$1")
         .bind(name)
         .execute(&mut **tx)

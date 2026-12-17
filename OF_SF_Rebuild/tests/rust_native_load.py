@@ -71,10 +71,10 @@ def run(args):
     base = os.environ["OFSF_DATABASE_URL"]
     name = "ofnative_load_" + uuid4().hex
     dsn = urlunsplit(urlsplit(base)._replace(path="/" + name))
-    game, http, public = test_ports(3)
+    game, http, public, admin_port = test_ports(4)
     exe = ".exe" if os.name == "nt" else ""
     server = args.build_dir / ("of-game-server" + exe)
-    driver = args.build_dir / "examples" / ("native_load" + exe)
+    driver = getattr(args, "driver", None) or args.build_dir / "examples" / ("native_load" + exe)
     if not (server.is_file() and driver.is_file()):
         raise ValueError("Build of-game-server and its native_load example in the requested directory")
     artifacts = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in (server, driver)}
@@ -107,11 +107,17 @@ def run(args):
             if not certs: raise RuntimeError("OpenSSL required for TLS capacity test")
             driver_env["OFSF_BENCH_CA"]=str(certs/"ca.pem")
             tls_options=["--tls-listen",f"127.0.0.1:{public}","--cert",str(certs/"server.pem"),"--key",str(certs/"server.key")]
+        server_env = dict(os.environ, OFSF_DATABASE_URL=dsn)
+        if args.scene_actions:
+            from rust_manager_browser import request
+            token = secrets.token_urlsafe(32)
+            server_env.update(OF_ADMIN_PORT=str(admin_port), OF_ADMIN_TOKEN=token,
+                              OFSF_ADMIN_INITIAL_PASSWORD=secrets.token_urlsafe(24))
         proc = subprocess.Popen([str(server), "--game", f"127.0.0.1:{game}", "--http", f"127.0.0.1:{http}",
                                  "--resources", str(args.resources),
                                  *tls_options,*workers,
                                  "--connections", str(args.players + 10), "--pg-connections", str(args.pg_connections)],
-                                env=dict(os.environ, OFSF_DATABASE_URL=dsn), cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+                                env=server_env, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
         def stop():
             if proc.poll() is None:
                 proc.terminate()
@@ -159,6 +165,8 @@ def run(args):
             cmd.append("writes")
         elif args.reads_only:
             cmd.append("reads")
+        elif args.scene_actions:
+            cmd.append("actions")
         elif args.movement_only:
             cmd.append("movement")
         before = db_counters(query)
@@ -181,10 +189,21 @@ def run(args):
         measured = monotonic() - measured_start
         server_end = process_cpu(proc)
         after = db_counters(query)
+        # Read once, after timing, so an admin query cannot affect a measured
+        # tick. Pressure closes and slow phase counts survive socket teardown.
+        diagnostics = {}
+        if args.scene_actions and proc.poll() is None:
+            code, value = request(admin_port, "GET", "/admin/v1/operations/realm.telemetry", token)
+            assert code == 200
+            diagnostics["network"] = value["result"]["network"]
         if done.returncode:
+            if args.scene_actions:
+                print(json.dumps(dict(driver_exit_code=done.returncode, binaries_sha256=artifacts,
+                                      scheduler=scheduler, **diagnostics)), flush=True)
             log.seek(0)
             raise RuntimeError("Native load driver failed; realm output: " + log.read().decode(errors="replace")[-1800:])
         result = json.loads(output)
+        result.update(diagnostics)
         result["admission_and_load"] = dict(wall_seconds=round(measured,3),
             server_cpu_seconds=None if server_start is None or server_end is None else round(server_end-server_start,3),
             driver_cpu_seconds=round(driver_cpu,3),postgres={k:after[k]-v for k,v in before.items()})
@@ -194,7 +213,12 @@ def run(args):
         final_round = 0 if args.burst or args.reads_only else args.rounds-1
         verified_settings = int(query(f"""SELECT count(*) FROM of_native_archive WHERE key=convert_to('native-load-setting','UTF8')
              AND value=convert_to((uid-1000001)::text||'-'||'{final_round}','UTF8')""")[0])
-        assert verified_settings == (0 if args.movement_only or args.campaign_burst else args.players)
+        assert verified_settings == (0 if args.movement_only or args.scene_actions or args.campaign_burst else args.players)
+        if args.scene_actions:
+            assert result["mode"] == "scene-actions"
+            assert result["completed_requests"] == 3 * args.players * args.rounds
+            for event in ("action", "pose"):
+                assert args.players * args.group <= result[f"verified_{event}_deliveries"] <= result["verified_movement_deliveries"]
         if args.campaign_burst:
             receipts=int(query("SELECT count(*) FROM of_native_code_claim WHERE code='LOAD-CAMPAIGN'")[0])
             rows=query("SELECT encode(payload,'hex') || ':' || count(*) FROM of_native_econ_items WHERE NOT instance AND item_key=101 GROUP BY payload")
@@ -232,6 +256,7 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-dir", type=Path, default=ROOT / "target" / "release")
+    parser.add_argument("--driver", type=Path, help="Use one driver executable to compare multiple builds")
     parser.add_argument("--resources", type=Path, default=ROOT.parent / "OverField-Server" / "resources")
     parser.add_argument("--players", type=int, default=200)
     parser.add_argument("--group", type=int, default=20)
@@ -250,10 +275,11 @@ if __name__ == "__main__":
     mode.add_argument("--writes-only", action="store_true", help="Pace only 1211, verify every commit and report one-second ACK counts")
     mode.add_argument("--reads-only", action="store_true", help="Read preseeded PG settings without a preceding SET")
     mode.add_argument("--movement-only", action="store_true", help="Verify every reported position at every room member")
+    mode.add_argument("--scene-actions", action="store_true", help="Each round sends an action, a pose and a position")
     args = parser.parse_args()
     args.build_dir = args.build_dir.resolve()
     if args.group < 1 or not 1 <= args.players <= 30000 or args.players%args.group or min(args.rounds,args.rate,args.admissions,args.pg_connections)<1:
         parser.error("Choose equal rooms, 1..30000 players and positive load parameters")
-    if args.preseed_settings and (args.movement_only or args.campaign_burst):
+    if args.preseed_settings and (args.movement_only or args.scene_actions or args.campaign_burst):
         parser.error("Preseeded settings require a settings workload")
     run(args)

@@ -1,26 +1,37 @@
 # OF_SF · OverField 服务端
 
-`rust_rebuild` 分支提供 Rust 主服，以 Tokio 处理账号、游戏会话和房间通信，以 PostgreSQL 保存角色、资产和运营数据。仓库也保留原版 Python 服务端、协议资料和迁移工具。
+`rust_rebuild` 分支的主服位于 [OF_SF_Rebuild](OF_SF_Rebuild/README.md)。Rust 与 Tokio 处理账号、游戏会话、场景同步和管理请求，PostgreSQL 保存角色与运营数据。内容分发、Mod 联机和线路管理可分别启用。
 
-- **玩家接入** · 使用 Launcher 选择区服线路、登录和进游戏。[生产接入](#生产接入)
-- **服主自建** · 准备 PostgreSQL 和游戏资源，按需配置公网接入。[自建 Rust 区服](#自建-rust-区服)
-- **源码开发** · 查看模块边界、构建命令和协议回归入口。[架构总览](docs/architecture.md) · [Rust 源码入口](OF_SF_Rebuild/README.md)
-- **旧版运维** · 运行 Python 服、迁移旧档或对照协议。[原版 Python 服务端](#原版-python-服务端)
+**[架构与协议](docs/architecture.md) · [开服](OF_SF_Rebuild/RUST_SERVER.md) · [运维与恢复](OF_SF_Rebuild/OPERATIONS.md) · [回归与实测](OF_SF_Rebuild/REVIEW.md) · [旧版迁移](OF_SF_Rebuild/tools/MIGRATION.md)**
 
-## 生产接入
+## 玩家接入
 
-下载 Launcher，选用服主公布的区服地址。原版客户端由 Launcher 启动本机兼容桥处理派发和游戏接入。支持 OF-SF 原生协议的客户端可持有效游戏票据直连公网 GAME 入口。[Launcher 发行页](https://github.com/YCLiuge/OF_SF_Launcher/releases)
+从 [Launcher 发行页](https://github.com/YCLiuge/OF_SF_Launcher/releases) 获取适用版本，按服主提供的线路登录并选择角色。原版游戏可经本机兼容桥接入。支持原生协议的客户端可持游戏票直接连接玩家 TLS 入口。进入游戏无需提交 Mod 清单。
 
-生产玩家经 Sakura FRP 和 Python TLS 网关接入 Rust 主服。账号、游戏、受管 Mod 和独立管理入口见对应图。 [架构与链路](docs/architecture.md) · [Mod 服务](OF_SF_Rebuild/crates/mod-service/README.md) · [管理端](OF_SF_Rebuild/crates/game-server/MANAGEMENT.md)
+如果能登录却看不见其他玩家，先核对场景、物理频道和入场通知。若只有表情或协作功能异常，再检查受管角色绑定。[故障分流](OF_SF_Rebuild/OPERATIONS.md) · [场景加载与补发](OF_SF_Rebuild/ARCHITECTURE.md)
 
 ## 自建 Rust 区服
 
-为区服准备独立的 PostgreSQL 数据库，将连接串通过 `OFSF_DATABASE_URL` 提供给主服，并用 `--resources` 指定服务端玩法配置目录。开启公网入口时，可使用主服内嵌 Rust TLS（`--tls-listen`、`--cert`、`--key`）或独立 Rust 网关，账号与游戏后端继续绑定回环地址。[主服启动与健康检查](OF_SF_Rebuild/RUST_SERVER.md#新开区服) · [可选 Rust 网关](OF_SF_Rebuild/crates/gateway/README.md)
+已有 Windows x64 原生发行包时，从[新开区服](OF_SF_Rebuild/RUST_SERVER.md#新开区服)开始。准备独立的 PostgreSQL 数据库和配套资源，通过环境提供 `OFSF_DATABASE_URL`，用 `--resources` 指定资源根目录。先验证本机健康检查、登录、入场及重连，再配置玩家 TLS。管理员使用独立入口。
 
-- **迁移与备份** · [旧区服冷备导入](OF_SF_Rebuild/tools/MIGRATION.md) · [PostgreSQL 备份和恢复](OF_SF_Rebuild/RUST_SERVER.md#存档扩展与兼容性)
-- **玩法排查** · [祈愿石、星云树、图鉴、好友和副本掉落](OF_SF_Rebuild/crates/game-server/ECONOMY.md#从症状定位代码) · [房间与广播](OF_SF_Rebuild/ARCHITECTURE.md#房间的生命周期)
-- **管理与排查** · [Windows 管理客户端与网页](OF_SF_Rebuild/crates/game-server/MANAGEMENT.md) · [安卓与 PC 下载限速](OF_SF_Rebuild/GAME_DELIVERY.md) · [运维定位](OF_SF_Rebuild/OPERATIONS.md)
-- **Mod 与内容发布** · [扩展消息接口](OF_SF_Rebuild/MODS.md) · [受管 Mod 签名发布](OF_SF_Rebuild/crates/mod-service/PUBLISHING.md) · [Windows 部署与回退](OF_SF_Rebuild/tools/windows/MOD-SERVICES.md)
+| 任务 | 说明与验证入口 |
+| --- | --- |
+| 开启公网接入 | [内置 TLS 与独立网关](OF_SF_Rebuild/crates/gateway/README.md) · [账号与游戏协议](docs/architecture.md) |
+| 管理区服和玩家线路 | [Manager 权限](OF_SF_Rebuild/crates/game-server/MANAGEMENT.md) · [Windows 管理器](OF_SF_Rebuild/desktop/manager/README.md) · [可选 Sakura 服务](OF_SF_Rebuild/crates/sakura-agent/README.md) |
+| 更新游戏和受管模块 | [安卓与 PC 下载](OF_SF_Rebuild/GAME_DELIVERY.md) · [Mod 实时与内容服务](OF_SF_Rebuild/crates/mod-service/README.md) · [签名与发布](OF_SF_Rebuild/crates/mod-service/PUBLISHING.md) |
+| 排查玩法与存档 | [经济与奖励](OF_SF_Rebuild/crates/game-server/ECONOMY.md) · [存档导入与迁移](OF_SF_Rebuild/tools/MIGRATION.md) · [停服、备份与恢复](OF_SF_Rebuild/OPERATIONS.md) |
+
+## 从源码验证
+
+在仓库根目录执行下列命令。需要 Rust 工具链和锁文件对应的依赖。已有完整缓存时可为 Cargo 命令加 `--offline`。
+
+```powershell
+cd OF_SF_Rebuild
+cargo test --locked -p of-game-server -p of-mod-service
+cargo test --locked -p of-line-control -p of-sakura-agent
+```
+
+以上命令覆盖相应包的 Rust 测试。要验证客户端行为、跨进程联机或数据库恢复，请按[回归选项](OF_SF_Rebuild/tests/NATIVE_SUITE.md)另备隔离库、授权资源和测试客户端。发布前核对[构建与打包](OF_SF_Rebuild/PACKAGING.md)、[协议与广播回归](OF_SF_Rebuild/crates/game-server/GAME_RUNTIME_REVIEW.md)、[长测与撤压](OF_SF_Rebuild/crates/game-server/ENDURANCE_RECOVERY.md)和[验收清单](OF_SF_Rebuild/HANDOFF.md)。
 
 ## 原版 Python 服务端
 

@@ -9,6 +9,7 @@ rebuild-gateway = { path = "../gateway", default-features = false }
 rebuild-world = { path = "../world" }
 of-mod-protocol = { path = "../mod-protocol" }
 of-delivery-control = { path = "../delivery-control" }
+of-line-control = { path = "../line-control" }
 base64 = "0.22"
 prost = "0.13"
 rusqlite = { version = "0.32", features = ["bundled"] }

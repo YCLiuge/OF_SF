@@ -1,6 +1,48 @@
 use super::*;
 
 const DAY_MS: u64 = 86_400_000;
+const WATCH_IDLE: Duration = Duration::from_secs(45);
+
+/// The managed clients share one relay socket between several extensions.
+/// Only the watch panel polls snapshots (every five seconds). Legacy TCP
+/// clients expect the initial push even when they have never sent SCREEN.
+#[derive(Default)]
+pub(super) struct Viewers(HashMap<String, (Arc<Peer>, Option<Instant>)>);
+
+impl Viewers {
+    pub(super) fn join(&mut self, peer: &Arc<Peer>) {
+        if peer.binding.is_none() {
+            self.0.insert(peer.id.clone(), (peer.clone(), None));
+        }
+    }
+
+    fn watch(&mut self, peer: &Arc<Peer>) {
+        if peer.binding.is_some() {
+            let entry = self.0.get_mut(peer.id.as_str());
+            let seen = Some(Instant::now());
+            if let Some((_, last)) = entry {
+                *last = seen;
+            } else {
+                self.0.insert(peer.id.clone(), (peer.clone(), seen));
+            }
+        }
+    }
+
+    pub(super) fn leave(&mut self, peer: &Peer) {
+        self.0.remove(&peer.id);
+    }
+
+    fn broadcast(&mut self, line: &Line, budget: &Arc<Semaphore>) {
+        let now = Instant::now();
+        self.0.retain(|_, (peer, last)| {
+            if last.is_some_and(|t| now.duration_since(t) >= WATCH_IDLE) {
+                return false;
+            }
+            peer.send(line, Some(budget));
+            true
+        });
+    }
+}
 
 #[derive(Clone)]
 struct Player {
@@ -56,7 +98,7 @@ impl Room {
             self.screen.player = None;
             self.screen.version += 1;
             let line = frame("SCREENMSG", &self.screen.snapshot(&self.name));
-            self.cast(&line, Some(&peer.id));
+            self.viewers.broadcast(&line, &self.bytes);
         }
     }
 
@@ -87,6 +129,7 @@ impl Room {
             return Err(Fault("rate_limited", "Too many control messages"));
         }
         if action == "snapshot" {
+            self.viewers.watch(&session.peer);
             return Ok(json!({ "screen": self.screen.snapshot(&self.name) }));
         }
         let mut next = self.screen.clone();
@@ -208,7 +251,8 @@ impl Room {
             ));
         }
         self.screen = next;
-        self.cast(&line, None);
+        self.viewers.watch(&session.peer);
+        self.viewers.broadcast(&line, &self.bytes);
         Ok(json!({ "screen": snapshot }))
     }
 }

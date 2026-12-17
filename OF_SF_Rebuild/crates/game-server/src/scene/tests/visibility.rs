@@ -32,6 +32,63 @@ fn snapshot_from(out: &mut TestOutbox) -> pb::SceneData {
 }
 
 #[test]
+fn ferris_wheel_seats_are_released_on_channel_change_and_disconnect() {
+    let scene = Scene::new();
+    let (a, _a_out) = peer(1000001, 1, 1);
+    let (b, _b_out) = peer(1000002, 2, 1);
+    let (viewer, mut out) = peer(1000003, 3, 1);
+    for p in [&a, &b] {
+        scene.join(p).unwrap();
+    }
+    let sit = |p: &Peer, seat_id, is_sit| {
+        let mut event = pb::SceneSitChairRsp {
+            status: 1,
+            player_id: p.player.uid,
+            chair_id: 10126,
+            seat_id,
+            is_sit,
+        };
+        scene.sit(KEY, p, &mut event);
+        event
+    };
+    let first = sit(&a, 3, true);
+    assert_eq!(first.status, 1);
+    assert_eq!(sit(&b, 3, true).status, 581);
+    assert_eq!(sit(&a, 0, true).status, 582);
+    assert_eq!(sit(&a, 0, false).status, 3);
+    let other = sit(&b, 0, true);
+    assert_eq!(other.status, 1);
+
+    scene.join(&viewer).unwrap();
+    let seats = snapshot_from(&mut out).chair_info_list;
+    assert_eq!(seats.len(), 2);
+    for e in [first, other] {
+        assert!(seats.contains(&pb::ChairInfo {
+            player_id: e.player_id,
+            chair_id: e.chair_id,
+            seat_id: e.seat_id,
+        }));
+    }
+    scene.transfer_selected(&a, 12, (9999, 2), 1, 0).unwrap();
+    assert!(!scene.seat_used(KEY, 10126, 3));
+    assert!(scene.seat_used(KEY, 10126, 0));
+    scene.leave(&b);
+    assert!(!scene.seat_used(KEY, 10126, 0));
+    let releases: Vec<_> = drain(&mut out)
+        .into_iter()
+        .filter(|p| p.msg_id == 1802 && p.packet_id == 0)
+        .map(|p| pb::SceneSitChairRsp::decode(p.body).unwrap())
+        .collect();
+    assert_eq!(
+        releases,
+        [first, other].map(|e| pb::SceneSitChairRsp { is_sit: false, ..e })
+    );
+    assert_eq!(sit(&viewer, 3, true).status, 1);
+    assert_eq!(sit(&viewer, 3, false).status, 1);
+    assert!(!scene.seat_used(KEY, 10126, 3));
+}
+
+#[test]
 fn public_seats_are_absent_from_round_snapshots() {
     let scene = Scene::new();
     let (owner, _owner_out) = peer(1000001, 1, 1);
@@ -330,6 +387,127 @@ async fn entering_a_round_vacates_gomoku_and_blocks_public_board_queries() {
     assert_eq!(board(&a, ready()), 3);
     scene.set_round_room(&a, 37);
     assert!(drain(&mut b_out).is_empty());
+}
+
+#[test]
+fn android_recovers_stable_members_without_replaying_to_the_room() {
+    use std::time::{Duration, Instant};
+    let scene = Scene::new();
+    let (mut viewer, mut out) = peer(1000001, 1, 1);
+    viewer.recover_initial_roster = true;
+    let (mut stable, mut stable_out) = peer(1000002, 2, 1);
+    stable.resource_version = Arc::from("5000-01-01-00-00-00");
+    let (left, _left_out) = peer(1000003, 3, 1);
+    let (hidden, _hidden_out) = peer(1000004, 4, 1);
+    let (other, _other_out) = peer(1000005, 5, 2);
+    let (late, mut late_out) = peer(1000006, 6, 1);
+    for p in [&stable, &left, &hidden, &other, &viewer] {
+        scene.join(p).unwrap();
+    }
+    scene.leave(&left);
+    scene.set_round_room(&hidden, 37);
+    scene.join(&late).unwrap();
+    scene
+        .update_actor(&stable, 4, |actor| {
+            let lead = actor.team.as_mut().unwrap().char1.as_mut().unwrap();
+            lead.char_id = 202003;
+            lead.pos.as_mut().unwrap().x = 733;
+        })
+        .unwrap();
+    // Unity missed all pre-load frames, including the original static player.
+    drain(&mut out);
+    drain(&mut stable_out);
+    drain(&mut late_out);
+    let start = Instant::now();
+    let tick = |seconds| {
+        let e = scene.entry(&viewer).unwrap();
+        let cursor = e.cursor.lock().unwrap();
+        cursor
+            .retry_loading(&viewer, start + Duration::from_secs(seconds))
+            .unwrap();
+    };
+    for due in [3, 18] {
+        tick(due);
+        let changes = roster(&mut out);
+        assert_eq!(
+            actions(&changes),
+            [
+                (left.player.uid, LEAVE),
+                (hidden.player.uid, LEAVE),
+                (stable.player.uid, ENTER),
+                (late.player.uid, ENTER)
+            ]
+        );
+        let lead = changes[2].server_data[0]
+            .player
+            .as_ref()
+            .unwrap()
+            .team
+            .as_ref()
+            .unwrap()
+            .char1
+            .as_ref()
+            .unwrap();
+        assert_eq!((lead.char_id, lead.pos.unwrap().x), (202001, 733));
+        tick(due + 1);
+        assert!(drain(&mut out).is_empty());
+        assert!(drain(&mut stable_out).is_empty() && drain(&mut late_out).is_empty());
+    }
+    scene
+        .transfer_selected(&viewer, 99, (9999, 2), 1, 0)
+        .unwrap();
+    drain(&mut out);
+    tick(30);
+    assert_eq!(actions(&roster(&mut out)), [(other.player.uid, ENTER)]);
+    scene.set_round_room(&viewer, 41);
+    tick(40);
+    assert!(drain(&mut out).is_empty());
+}
+
+#[test]
+fn android_early_recorder_keeps_one_delayed_repair_and_never_echoes_on_each_frame() {
+    use std::time::{Duration, Instant};
+    let scene = Scene::new();
+    let (mut viewer, mut out) = peer(1000001, 1, 1);
+    viewer.recover_initial_roster = true;
+    let (other, mut observer) = peer(1000002, 2, 1);
+    scene.join(&other).unwrap();
+    scene.join(&viewer).unwrap();
+    drain(&mut out);
+    drain(&mut observer);
+    let mut move_packet = request(
+        1203,
+        pb::PlayerSceneRecordReq {
+            data: Some(pb::PlayerRecorderData {
+                char_recorder_data_lst: vec![pb::CharacterRecorderData {
+                    char_id: 101001,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+        },
+    );
+    for n in 1..=100 {
+        move_packet.packet_id = n;
+        scene.handle(&viewer, &move_packet).unwrap();
+    }
+    let got = drain(&mut out);
+    assert_eq!((got[0].msg_id, got.len()), (1208, 101));
+    assert!(got[1..].iter().all(|p| p.msg_id == 1206));
+    let other_frames = drain(&mut observer);
+    assert_eq!(other_frames.len(), 100);
+    assert!(other_frames.iter().all(|p| p.msg_id == 1206));
+    let e = scene.entry(&viewer).unwrap();
+    let cursor = e.cursor.lock().unwrap();
+    let now = Instant::now();
+    cursor
+        .retry_loading(&viewer, now + Duration::from_secs(3))
+        .unwrap();
+    assert_eq!(actions(&roster(&mut out)), [(other.player.uid, ENTER)]);
+    cursor
+        .retry_loading(&viewer, now + Duration::from_secs(19))
+        .unwrap();
+    assert!(drain(&mut out).is_empty() && drain(&mut observer).is_empty());
 }
 
 #[test]

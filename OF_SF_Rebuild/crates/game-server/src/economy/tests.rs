@@ -28,7 +28,7 @@ async fn postgres_native_rewards() -> Result<(), Box<dyn std::error::Error>> {
         .connect_with(opts)
         .await?;
     let resources=std::env::var_os("OFSF_RESOURCES").map(std::path::PathBuf::from)
-        .unwrap_or_else(||Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../OF_SF/OverField-Server/resources"));
+        .unwrap_or_else(||Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../OverField-Server/resources"));
     let runtime=crate::runtime::Runtime::open(pool.clone(),&resources).await?;
     shop::verify_stock_calendar()?;
     let mut players = Vec::new();

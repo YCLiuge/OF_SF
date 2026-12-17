@@ -75,6 +75,14 @@ def exercise(character, query, stock, free_count, pb, msg):
         shared_id = 810018
         placement(b, shared_id, 10)
         placement(c, shared_id, 20)
+        # An identical pose on a new request ID must be acknowledged without
+        # another room update. A genuine move must still be visible.
+        for x, expected in [(10, []), (11, [11]), (10, [10])]:
+            response, events = request(b, "PlaceFurniture", furniture_item_id=item,
+                                       furniture_id=shared_id, pos=pb.Vector3(x=x), rot=pb.Vector3(y=1))
+            assert response.status == 1 and response.furniture_details_info.pos.x == x
+            assert [n.furniture_info.pos.x for n in events["SceneGardenFurnitureUpdateNotice"]] == expected
+            assert not events["PackNotice"]
         layout, events = switch(a, plaza, 2)
         assert cleared(events) == {ub} and not released(events)
         assert dict(layout.furniture_player_map) == {shared_id: uc}

@@ -18,6 +18,8 @@ type Roll = (Instant, pb::Vector3, u32, u32);
 #[derive(Default)]
 pub(super) struct RoomActions {
     playback: HashMap<u32, loops::Playback>,
+    emoji: HashMap<u32, loops::Selection>,
+    song: HashMap<u32, loops::Selection>,
     invites: HashMap<u32, Arc<pairs::Invitation>>,
     active: HashMap<u32, pairs::ActivePair>,
     kept_digest: HashMap<u32, [u8; 32]>,
@@ -31,6 +33,8 @@ pub(super) struct RoomActions {
 pub(super) fn depart(room: &mut Room, uid: u32) {
     pairs::cancel(room, uid);
     room.actions.playback.remove(&uid);
+    room.actions.emoji.remove(&uid);
+    room.actions.song.remove(&uid);
     room.actions.teachers.remove(&uid);
     room.actions.claps.remove(&uid);
     room.actions.rolls.remove(&uid);
@@ -131,8 +135,13 @@ pub(crate) async fn handle(db: &PgPool, s: &Scene, p: &Peer, q: &Packet) -> Resu
             if !rules().emojis.contains(&id) {
                 return reply(p, q, status(12));
             }
+            let mut room = h.room.lock().unwrap();
+            if !room.actions.emoji.entry(uid).or_default().admit(id, Instant::now()) {
+                crate::telemetry::action_repeat(uid, q.msg_id);
+                return p.gesture_receipts.ack(p, q, digest);
+            }
             emit(
-                &h.room.lock().unwrap(),
+                &room,
                 p.room_team(),
                 1910,
                 pb::PopEmojiNotice {
@@ -194,6 +203,7 @@ pub(crate) async fn handle(db: &PgPool, s: &Scene, p: &Peer, q: &Packet) -> Resu
                 a.musical_item_source = v.source;
                 a.musical_item_instance_id = instance;
                 a.playing_music_note = None;
+                r.actions.song.remove(&uid);
                 publish_actor(&r, p, pb::SceneActionType::UpdateMusicalItem as i32, false)?;
             }
             reply(
@@ -222,6 +232,7 @@ pub(crate) async fn handle(db: &PgPool, s: &Scene, p: &Peer, q: &Packet) -> Resu
             if note != 0 && a.musical_item_id == 0 {
                 return reply(p, q, status(3));
             }
+            let current = a.playing_music_note;
             let when = if v.join_player_id != 0 && v.join_player_id != uid {
                 let Some(n) = r
                     .members
@@ -232,7 +243,16 @@ pub(crate) async fn handle(db: &PgPool, s: &Scene, p: &Peer, q: &Packet) -> Resu
                 else {
                     return reply(p, q, status(3));
                 };
+                r.actions.song.remove(&uid);
                 n.start_time
+            } else if note == 0 {
+                r.actions.song.remove(&uid);
+                stamp()
+            } else if !r.actions.song.entry(uid).or_default().admit(note, Instant::now()) {
+                // Preserve the authoritative start time on the response.
+                // Replacing it with now republishes the entire actor (1208).
+                crate::telemetry::action_repeat(uid, q.msg_id);
+                current.filter(|n| n.music_note_id == note).map_or_else(stamp, |n| n.start_time)
             } else {
                 stamp()
             };

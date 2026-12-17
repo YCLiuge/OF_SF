@@ -3,12 +3,13 @@ syntax = "proto3";
 package ofsf.mod.player.v1;
 
 // WSS /mod/v1/session, subprotocol "ofsf.mod.player.v1".
-// Each binary WebSocket message carries one envelope, without a length prefix.
+// Each binary WebSocket message carries one envelope until RelayReady.
 message ClientMessage {
   uint64 request_id = 1; // Positive and strictly increasing on this connection.
   oneof body {
     Bind bind = 2; // First request only.
     SendPublicChat send_public_chat = 3;
+    OpenRelay open_relay = 4; // Alternative first request. Never switches an existing binding.
   }
 }
 
@@ -24,12 +25,24 @@ message Bind {
   bytes ticket = 1; // Opaque 32-byte one-time ticket from authenticated game control.
 }
 
+message OpenRelay {
+  bytes ticket = 1; // Same one-time game ticket as Bind.
+}
+
+// After this reply both directions carry the Mod relay UTF-8 line stream as raw
+// binary messages of at most 16384 bytes. Keep newlines and allow arbitrary splits.
+// Close the WebSocket to end the session. No more Protobuf messages are sent.
+message RelayReady {
+  uint32 channel_id = 1; // Nonzero physical nearby channel.
+}
+
 message Reply {
   uint64 request_id = 1; // Echoes the corresponding ClientMessage.
   oneof result {
     PublicChatScopes bound = 2;
     ChatReceipt chat_receipt = 3;
     Failure failure = 4;
+    RelayReady relay_ready = 5;
   }
 }
 

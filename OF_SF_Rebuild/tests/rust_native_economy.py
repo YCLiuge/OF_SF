@@ -119,6 +119,28 @@ def run(args):
                     verify(pb, MsgId, stream, uid, call, query, amount, args.legacy / "resources")
                 return
             with closing(stream):
+                # 特惠招募体验包 costs 120 blue crystals and settles through ShopBuy.
+                crystals, stars, tickets = (amount(uid, key) for key in (108, 102, 110))
+                assert crystals >= 120
+                fields = dict(shop_id=400, grid_id=6, buy_times=1, item_id=6020060)
+                with connection(dsn) as holder:
+                    holder("BEGIN")
+                    holder(f"SELECT uid FROM of_native_players WHERE uid={uid} FOR NO KEY UPDATE")
+                    board, _ = call(stream, "ShopInfo", 901, shop_id=400)
+                    assert board.status == pb.StatusCode_OK
+                    assert next(g for g in board.grids if g.grid_id == 6).buy_times == 0
+                    started = monotonic()
+                    busy, notices = call(stream, "ShopBuy", 902, **fields)
+                    assert monotonic() - started < 3
+                    assert busy.status == pb.StatusCode_PLAYER_OPERATION_LOCKED and busy.shop_id == 400
+                    assert MsgId.PackNotice not in notices and amount(uid, 108) == crystals
+                    holder("ROLLBACK")
+                sale, notices = call(stream, "ShopBuy", 902, **fields)
+                assert sale.status == pb.StatusCode_OK and sale.grids.buy_times == 1
+                assert MsgId.PackNotice in notices
+                assert {i.main_item.item_id: i.main_item.base_item.num for i in sale.items} == {102: 120, 110: 3}
+                assert call(stream, "ShopBuy", 902, **fields)[0] == sale
+                assert (amount(uid, 108), amount(uid, 102), amount(uid, 110)) == (crystals - 120, stars + 120, tickets + 3)
                 letter=pb.MailBriefData(mail_id=2)
                 letter.items.add(item_id=104,num=40)
                 query(f"INSERT INTO of_native_econ_mail(uid,mail_id,payload) VALUES({uid},2,decode('{letter.SerializeToString().hex()}','hex'))")

@@ -1,4 +1,8 @@
-# Managed Unity Mod adapter
+# 历史适配器　Managed Unity Mod adapter
+
+[受管协议](../../MODS.md) · [内容与中继](../../crates/mod-service/README.md)
+
+以下保留早期 `1ff9d52` 的适配与复现说明。它与本期 `60484ca` 作者兼容候选使用不同输入。PC 当前宿主由启动器工程维护，安卓组件由安卓工程维护。请在对应工程核对实际编译和加载版本。
 
 This is an isolated build overlay for author commit `1ff9d52079f7e4d09253357721612262a5aa1af9`. It uses the author's `mod`, `Logic`, `Chat.Client` and shared protocol source. Author source and game or loader binaries are supplied separately. The overlay keeps the author assembly names, the `ILogic` interface, and the project-specific transport compilation symbol.
 

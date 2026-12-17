@@ -57,7 +57,11 @@ impl Event {
             1851 => Some(Self::Mob(pb::MonsterDeadReq::decode(b)?)),
             1451 => {
                 let q = pb::GamePlayRewardReq::decode(b)?;
-                matches!(q.reward_id, 1001 | 1002).then_some(Self::Spawn(q.reward_id + 2000))
+                match q.reward_id {
+                    1001 => Some(Self::Spawn(3001)),
+                    1002 => Some(Self::Spawn(3002)),
+                    _ => None,
+                }
             }
             1745 => Some(Self::Open(pb::TreasureBoxOpenReq::decode(b)?)),
             1747 => Some(Self::Pick(pb::TreasureBoxPickupReq::decode(b)?)),
@@ -71,12 +75,14 @@ pub(super) async fn handle(
     p: &Peer,
     packet: &Packet,
 ) -> anyhow::Result<bool> {
+    if !matches!(packet.msg_id, 1741 | 1851 | 1451 | 1745 | 1747)
+        || !scene.location(p).is_some_and(|k| k.0 == 100)
+    {
+        return Ok(false);
+    }
     let Some(event) = Event::parse(packet)? else {
         return Ok(false);
     };
-    if !scene.location(p).is_some_and(|k| k.0 == 100) {
-        return Ok(false);
-    }
     let pid = packet.packet_id;
     if let Event::Mob(m) = event {
         let ok = m.monster_index == 0 && matches!(m.monster_id, 1206 | 1022);

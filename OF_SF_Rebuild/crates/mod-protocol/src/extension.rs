@@ -4,7 +4,7 @@
 pub struct ClientFrame {
     #[prost(uint64, tag = "1")]
     pub request_id: u64,
-    #[prost(oneof = "client_frame::Body", tags = "2, 3, 4, 5, 6, 7, 8")]
+    #[prost(oneof = "client_frame::Body", tags = "2, 3, 4, 5, 6, 7, 8, 9")]
     pub body: ::core::option::Option<client_frame::Body>,
 }
 /// Nested message and enum types in `ClientFrame`.
@@ -25,6 +25,8 @@ pub mod client_frame {
         CancelWatch(super::CancelWatch),
         #[prost(message, tag = "8")]
         Ping(super::Ping),
+        #[prost(message, tag = "9")]
+        CheckPrivateEmoji(super::CheckPrivateEmoji),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -48,7 +50,7 @@ pub mod server_frame {
 pub struct Reply {
     #[prost(uint64, tag = "1")]
     pub request_id: u64,
-    #[prost(oneof = "reply::Result", tags = "2, 3, 4, 5, 6, 7, 8, 9")]
+    #[prost(oneof = "reply::Result", tags = "2, 3, 4, 5, 6, 7, 8, 9, 10")]
     pub result: ::core::option::Option<reply::Result>,
 }
 /// Nested message and enum types in `Reply`.
@@ -71,6 +73,8 @@ pub mod reply {
         Pong(super::Pong),
         #[prost(message, tag = "9")]
         Failure(super::Failure),
+        #[prost(message, tag = "10")]
+        PrivateEmojiAllowed(super::PrivateEmojiAllowed),
     }
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -182,6 +186,22 @@ pub struct BindRole {
     #[prost(bytes = "vec", tag = "1")]
     pub ticket: ::prost::alloc::vec::Vec<u8>,
 }
+/// Authorize a single private Mod emoji using two live bindings on this IPC connection.
+/// The game owns channel, relationship and block state. Nicknames must match exactly.
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct CheckPrivateEmoji {
+    #[prost(uint64, tag = "1")]
+    pub sender_binding_id: u64,
+    #[prost(uint64, tag = "2")]
+    pub target_binding_id: u64,
+    #[prost(string, tag = "3")]
+    pub sender_nick: ::prost::alloc::string::String,
+    #[prost(string, tag = "4")]
+    pub target_nick: ::prost::alloc::string::String,
+}
+/// A missing or unknown result never authorizes delivery.
+#[derive(Clone, Copy, PartialEq, ::prost::Message)]
+pub struct PrivateEmojiAllowed {}
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct RoleBinding {
     #[prost(uint64, tag = "1")]
@@ -192,6 +212,10 @@ pub struct RoleBinding {
     pub allowed: ::prost::alloc::vec::Vec<i32>,
     #[prost(message, repeated, tag = "4")]
     pub public_chat_send_scopes: ::prost::alloc::vec::Vec<PublicChatSendScope>,
+    /// Scene entity identifier as encoded for game clients. Zero on older servers.
+    /// Never substitute the storage key (role_uid) or session binding_id.
+    #[prost(uint32, tag = "5")]
+    pub wire_uid: u32,
 }
 #[derive(Clone, PartialEq, ::prost::Message)]
 pub struct BindingScopeUpdate {

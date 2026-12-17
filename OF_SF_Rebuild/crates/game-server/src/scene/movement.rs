@@ -30,7 +30,9 @@ impl Scene {
         let mut has_lead = false;
         let (mut new_position, mut new_rotation) = (None, None);
         let mut may_need_projection = projection.changes() || record.actors.len() > 1;
-        for actor in record.actors {
+        // A single recorder can contain more than one sample for the same
+        // character. Resolve each axis of the pose from its latest sample.
+        for actor in record.actors.into_iter().rev() {
             let actor = ActorRecord::decode(actor).map_err(bad)?;
             may_need_projection |= crate::profile::roster::hidden(actor.char_id);
             if actor.char_id != lead_id {
@@ -53,9 +55,15 @@ impl Scene {
                     }
                 }
             }
-            new_position = position.map(pb::Vector3::decode).transpose().map_err(bad)?;
-            new_rotation = rotation.map(pb::Vector3::decode).transpose().map_err(bad)?;
-            break;
+            if new_position.is_none() {
+                new_position = position.map(pb::Vector3::decode).transpose().map_err(bad)?;
+            }
+            if new_rotation.is_none() {
+                new_rotation = rotation.map(pb::Vector3::decode).transpose().map_err(bad)?;
+            }
+            if new_position.is_some() && new_rotation.is_some() {
+                break;
+            }
         }
         // Keep the entire recorder body, including unfamiliar fields and tag order;
         // the outer actor ID is supplied exclusively by this authenticated socket.

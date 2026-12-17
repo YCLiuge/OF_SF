@@ -158,7 +158,7 @@ def run(binary, legacy, before):
 if __name__ == "__main__":
     parser = ArgumentParser()
     parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--legacy", type=Path, default=ROOT.parent / "OF_SF/OverField-Server")
+    parser.add_argument("--legacy", type=Path, default=ROOT.parent / "OverField-Server")
     parser.add_argument("--before", action="store_true")
     args = parser.parse_args()
     run(args.binary.resolve(), args.legacy.resolve(), args.before)

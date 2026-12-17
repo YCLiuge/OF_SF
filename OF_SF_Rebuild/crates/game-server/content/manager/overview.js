@@ -1,6 +1,6 @@
-import { state, h, svgIcon, notify, LIFECYCLE_LABELS, capacityEditorRange, readScope } from './api.js';
+import { state, h, svgIcon, notify, fmtNum, LIFECYCLE_LABELS, capacityEditorRange, readScope } from './api.js';
 import { ICONS } from './app/routes.js';
-import { metricsView, playersView, runtimeView, worldView } from './overview-panels.js';
+import { metricsView, playersView, runtimeView, worldView, operationsView } from './overview-panels.js';
 
 const POLL_KEY = 'of_sf_overview_poll';
 const POLL_STEPS = [0, 15, 30];
@@ -68,6 +68,8 @@ function capacityEditor(onSave) {
 
 function shortcuts(link) {
   const actions = [
+    ['duty','online','在线名单'],
+    ['duty','audit','操作审计'],
     ['rewards','mail','撰写邮件'],
     ['rewards','codes','签发兑换码'],
     ['gacha',null,'招募卡池'],
@@ -77,30 +79,48 @@ function shortcuts(link) {
   ];
   const buttons = actions.map(([route,tab,label]) => {
     if (tab === 'codes' && !state.operations['codes.issue']) return null;
-    const icon = tab === 'codes' ? ['M2 4h12v3a1 1 0 0 0 0 2v3H2V9a1 1 0 0 0 0-2z','M10 4v1.5m0 2v1m0 2V12'] : ICONS[route];
+    const icon = tab === 'audit' ? ['M3 2h10v12H3z','M5.5 5h5m-5 3h5m-5 3h3']
+      : tab === 'codes' ? ['M2 4h12v3a1 1 0 0 0 0 2v3H2V9a1 1 0 0 0 0-2z','M10 4v1.5m0 2v1m0 2V12'] : ICONS[route];
     return link(route,'quick-chip',{tab},svgIcon(icon,16),label);
   }).filter(Boolean);
   return buttons.length ? h('section',{class:'quick-actions-bar','aria-label':'常用操作'},
     h('h2','quick-actions-label','常用操作'), ...buttons) : null;
 }
 
-function attentionView(link) {
-  const label = h('strong', {role:'status'});
+function attentionView(link, inspect) {
+  const label = h('strong', {role:'status', 'aria-atomic':'true'});
+  let previous;
   const review = link('moderation','ghost-btn sm',{tab:'reports'},'处理举报');
-  const node = h('div',{class:'overview-attention',role:'region','aria-label':'待处理事项'},label,review);
+  const pressure = h('button', {type:'button',class:'ghost-btn sm',onClick:inspect},'查看负载');
+  const node = h('div',{class:'overview-attention',role:'region','aria-label':'待处理事项',hidden:true},
+    h('div','overview-attention-body',svgIcon(['M8 2 1.5 14h13z','M8 6v3m0 2v.1'],18),label),
+    h('div','row-actions',review,pressure));
   function update(next) {
     const pending = next.counts?.pending_reports;
     const cap = next.capacity || {};
     const lifecycle = next.status?.lifecycle;
     const messages = [];
+    const queue = next.persistence;
+    const highCap = cap.limit > 0 && cap.used >= cap.limit * .9;
+    const highQueue = queue?.chat_queue_slots > 0 &&
+      queue.chat_queued_commands_and_publications >= queue.chat_queue_slots * .9;
+    const locks = next.database?.lock_waiters;
     if (lifecycle && lifecycle !== 'running') messages.push('区服' + (LIFECYCLE_LABELS[lifecycle] || lifecycle));
-    if (cap.limit > 0 && cap.used >= cap.limit * .9) messages.push(`连接容量已使用 ${Math.round(cap.used / cap.limit * 100)}%`);
+    if (highCap) messages.push(`连接容量已使用 ${Math.floor(cap.used / cap.limit * 100)}%`);
+    if (highQueue) messages.push('聊天队列接近上限');
+    if (locks > 0) messages.push('数据库锁等待 ' + fmtNum(locks));
     if (pending > 0) messages.push(`待审核举报 ${pending} 条`);
     const text = messages.join(' · ');
-    if (text !== label.textContent) label.textContent = text;
+    if (text !== previous) {
+      label.setAttribute('aria-label',text);
+      label.replaceChildren(...messages.map(message=>h('span',null,message)));
+      previous = text;
+    }
     if (node.hidden !== !text) node.hidden = !text;
     const showReview = pending > 0;
     if (review && review.hidden !== !showReview) review.hidden = !showReview;
+    pressure.hidden = !(highQueue || highCap || locks > 0);
+    node.dataset.level = cap.limit > 0 && cap.used >= cap.limit ? 'full' : 'notice';
   }
   return {node,update};
 }
@@ -113,13 +133,20 @@ export async function renderOverview(host, ctx) {
   host.replaceChildren(header);
 
   let latest;
-  try { latest = await ctx.api('realm.telemetry'); }
+  const telemetry = async signal => {
+    const next = await ctx.api('realm.telemetry', undefined, {signal});
+    if (!next || typeof next !== 'object' || Array.isArray(next)) throw Error('未返回有效的采样数据');
+    return next;
+  };
+  try { latest = await telemetry(ctx.signal); }
   catch (error) {
     if (!host.isConnected) return;
     ctx.syncTopTelemetry(null);
     sample.dataset.state = 'error';
     sample.textContent = '读取失败：' + error.message;
     actions.append(h('button',{type:'button',class:'ghost-btn',onClick:()=>ctx.go('overview')},'重新读取'));
+    host.append(h('p','panel panel-body overview-empty',
+      '没有可用的运行数据。请检查区服连接和总览读取权限，再重新读取。'));
     return;
   }
   if (!host.isConnected) return;
@@ -137,12 +164,14 @@ export async function renderOverview(host, ctx) {
   const refreshBtn = h('button', {type:'button',class:'solid-btn sm',onClick:refresh}, '立即刷新');
 
   function link(route, className, opts, ...children) {
-    if (!ctx.canVisit(route,opts?.tab)) return null;
-    return h('button',{type:'button',class:className,onClick:()=>ctx.go(route,opts)}, ...children);
+    const allowed = () => (route !== 'sakura' || state.operations['sakura.lines']) && ctx.canVisit(route,opts?.tab);
+    if (!allowed()) return null;
+    return h('button',{type:'button',class:className,onClick:()=>{ if (allowed()) ctx.go(route,opts); }}, ...children);
   }
 
   const editor = state.operations['capacity.set'] && capacityEditor(saveLimit);
-  const attention = attentionView(link);
+  const operations = operationsView(link, clock);
+  const attention = attentionView(link, operations.inspect);
   const runtime = runtimeView();
   const metrics = metricsView(link);
   const world = worldView(link);
@@ -155,6 +184,7 @@ export async function renderOverview(host, ctx) {
   if (editor) host.append(editor.node);
   host.append(attention.node, runtime.node, metrics.node);
   if (quick) host.append(quick);
+  host.append(operations.node);
   host.append(h('div','overview-columns',players?.node,world.node));
 
   function displayInterval() {
@@ -178,6 +208,7 @@ export async function renderOverview(host, ctx) {
     clearTimeout(staleTimer);
     sample.dataset.state = 'stale';
     runtime.markStale();
+    operations.markStale();
     sample.textContent = reason + ' · 上次成功采样 ' + clock.format(lastSample) + '（北京）';
     ctx.syncTopTelemetry(null);
   }
@@ -190,6 +221,7 @@ export async function renderOverview(host, ctx) {
     latest = next;
     for (const panel of panels) panel.update(next);
     lastSample = Date.now();
+    operations.record(next, lastSample);
     sample.dataset.state = 'current';
     sample.textContent = '最近采样 ' + clock.format(lastSample) + '（北京）';
     ctx.syncTopTelemetry(next);
@@ -202,7 +234,7 @@ export async function renderOverview(host, ctx) {
     refreshBtn.setAttribute('aria-busy','true');
     clearTimeout(pollTimer);
     try {
-      const next = await ctx.api('realm.telemetry', undefined, {signal});
+      const next = await telemetry(signal);
       if (!signal.aborted) record(next);
     } catch (error) {
       if (!signal.aborted) stale('更新失败 · ' + error.message);
@@ -222,6 +254,7 @@ export async function renderOverview(host, ctx) {
       // The write returns both capacity fields. Preserve the full sample's age.
       latest = {...latest, capacity};
       for (const panel of [editor,attention,runtime,metrics]) panel.update(latest);
+      operations.updateCapacity(latest);
       if (sample.dataset.state === 'current') ctx.syncTopTelemetry(latest);
       else runtime.markStale();
       notify('连接上限已更新为 ' + limit);

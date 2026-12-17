@@ -151,7 +151,8 @@ def project_sources(project):
     return sorted(files)
 
 
-def compile_project(dotnet, csc, work, framework, reference_dirs, project, output, extra=(), version=""):
+def compile_project(dotnet, csc, work, framework, reference_dirs, project, output, extra=(), version="",
+                    revision="1ff9d52079f7e4d09253357721612262a5aa1af9"):
     doc = ET.parse(project).getroot()
     props = doc.find("PropertyGroup")
     sources = project_sources(project)
@@ -174,7 +175,7 @@ def compile_project(dotnet, csc, work, framework, reference_dirs, project, outpu
     emit.append('[assembly: System.Runtime.Versioning.TargetFrameworkAttribute(".NETCoreApp,Version=v6.0")]')
     if version:
         emit.extend((f'[assembly: System.Reflection.AssemblyVersionAttribute("{version}.0")]',
-            f'[assembly: System.Reflection.AssemblyInformationalVersionAttribute("{version}+1ff9d52079f7e4d09253357721612262a5aa1af9.ofsf-managed")]'))
+            f'[assembly: System.Reflection.AssemblyInformationalVersionAttribute("{version}+{revision}.ofsf-managed")]'))
     generated.write_text("\n".join(emit) + "\n", encoding="utf-8")
     defines = ["TRACE", "NET6_0", "NET6_0_OR_GREATER", "NETCOREAPP"]
     defines.extend(name for name in (props.findtext("DefineConstants") or "").split(";")

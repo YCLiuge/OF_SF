@@ -1,5 +1,5 @@
 use std::sync::{
-    atomic::{AtomicU64, Ordering::Relaxed},
+    atomic::{AtomicU32, AtomicU64, Ordering::Relaxed},
     mpsc::{self, SyncSender},
     OnceLock,
 };
@@ -9,6 +9,52 @@ pub(super) static SESSION_GATE: Stage = Stage::new("session_gate");
 pub(super) static DISPATCH: Stage = Stage::new("dispatch");
 pub(super) static WRITE: Stage = Stage::new("socket_write");
 pub(super) static PONG_QUEUE: Stage = Stage::new("pong_queue");
+
+// A 1008 can already be on the wire while the previous ping still owns the
+// ordered session. Attribute long waits to the work following that reply.
+// Ordinary ticks only read the monotonic clock. No allocation or lock.
+pub(crate) struct Heartbeat(std::time::Instant);
+
+#[repr(usize)]
+pub(crate) enum HeartbeatStep {
+    Hud,
+    Fireworks,
+    BossMail,
+    Mail,
+    Prayer,
+    Jobs,
+    Consumables,
+    Fishing,
+    Coins,
+    Life,
+    Activities,
+}
+
+static PING_WORK: [Stage; 11] = [
+    Stage::new("hud"),
+    Stage::new("fireworks"),
+    Stage::new("boss_mail"),
+    Stage::new("mail"),
+    Stage::new("prayer"),
+    Stage::new("jobs"),
+    Stage::new("consumables"),
+    Stage::new("fishing"),
+    Stage::new("coins"),
+    Stage::new("life"),
+    Stage::new("activities"),
+];
+
+impl Heartbeat {
+    pub(crate) fn new() -> Self {
+        Self(std::time::Instant::now())
+    }
+
+    pub(crate) fn mark(&mut self, step: HeartbeatStep) {
+        let now = std::time::Instant::now();
+        PING_WORK[step as usize].record(1007, now.saturating_duration_since(self.0));
+        self.0 = now;
+    }
+}
 
 struct Sample {
     utc_ms: u64,
@@ -46,6 +92,7 @@ pub(super) struct Stage {
     slow: AtomicU64,
     worst_ms: AtomicU64,
     last_utc_ms: AtomicU64,
+    last_message: AtomicU32,
 }
 
 pub(crate) fn slow_stages() -> serde_json::Value {
@@ -56,10 +103,22 @@ pub(crate) fn slow_stages() -> serde_json::Value {
             serde_json::json!({
                 "over_100ms":stage.slow.load(Relaxed),
                 "peak_ms":stage.worst_ms.load(Relaxed),
-                "last_utc_ms":stage.last_utc_ms.load(Relaxed)
+                "last_utc_ms":stage.last_utc_ms.load(Relaxed),
+                "last_message_id":stage.last_message.load(Relaxed)
             }),
         );
     }
+    let mut heartbeat = serde_json::Map::new();
+    for step in &PING_WORK {
+        heartbeat.insert(
+            step.name.into(),
+            serde_json::json!({
+                "over_100ms": step.slow.load(Relaxed),
+                "peak_ms": step.worst_ms.load(Relaxed)
+            }),
+        );
+    }
+    result.get_mut("dispatch").unwrap()["heartbeat"] = heartbeat.into();
     result.into()
 }
 
@@ -71,6 +130,7 @@ impl Stage {
             slow: AtomicU64::new(0),
             worst_ms: AtomicU64::new(0),
             last_utc_ms: AtomicU64::new(0),
+            last_message: AtomicU32::new(0),
         }
     }
 
@@ -85,6 +145,7 @@ impl Stage {
         // Count shorter stalls too, without logging each incident or touching
         // a shared counter on normal packets.
         self.slow.fetch_add(1, Relaxed);
+        self.last_message.store(message_id, Relaxed);
         self.worst_ms.fetch_max(elapsed.as_millis() as u64, Relaxed);
         self.last_utc_ms.fetch_max(utc_ms, Relaxed);
         if elapsed < Duration::from_secs(1) {

@@ -23,6 +23,7 @@ mod staged;
 mod wheels;
 use crate::proto::{
     ItemDetail, PlayerMainDataRsp, ShopBuyReq, ShopBuyRsp, ShopGrid, ShopInfoReq, ShopInfoRsp,
+    StatusCode,
 };
 pub use koi::event_policy_changed;
 #[cfg(test)]
@@ -505,8 +506,44 @@ pub(super) async fn handle(
     packet: u32,
     raw: &[u8],
 ) -> Result<Frames, sqlx::Error> {
+    match execute(db, uid, session, msg, packet, raw).await {
+        Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("55P03") => {
+            // A lock timeout aborts the transaction. Reply on the original request so
+            // the client can dismiss its spinner and retry on the same connection.
+            let status = StatusCode::PlayerOperationLocked as i32;
+            if msg == 1675 {
+                let q: ShopInfoReq = decode(raw)?;
+                return Ok(vec![(
+                    1676,
+                    packet,
+                    ShopInfoRsp {
+                        shop_id: q.shop_id,
+                        status,
+                        ..Default::default()
+                    }
+                    .encode_to_vec(),
+                )]);
+            }
+            let q: ShopBuyReq = decode(raw)?;
+            Ok(fail(q.shop_id, packet, status))
+        }
+        result => result,
+    }
+}
+
+async fn execute(
+    db: &PgPool,
+    uid: i64,
+    session: &str,
+    msg: u32,
+    packet: u32,
+    raw: &[u8],
+) -> Result<Frames, sqlx::Error> {
     let cfg = rules()?;
     let mut tx = db.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout = '1s'")
+        .execute(&mut *tx)
+        .await?;
     if msg == 1675 {
         let q: ShopInfoReq = decode(raw)?;
         let mut frames = vec![];

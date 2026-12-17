@@ -11,6 +11,21 @@ struct Run<T> {
     next: Instant,
 }
 
+// A change of emoji or music selection must pass immediately. A different
+// request number alone must not turn the same selection into a new burst.
+#[derive(Default)]
+pub(super) struct Selection(Option<Run<u32>>);
+
+impl Selection {
+    pub(super) fn admit(&mut self, id: u32, now: Instant) -> bool {
+        if limited(&self.0, &id, now) {
+            return false;
+        }
+        published(&mut self.0, id, now);
+        true
+    }
+}
+
 fn limited<T: Eq>(run: &Option<Run<T>>, event: &T, now: Instant) -> bool {
     run.as_ref()
         .is_some_and(|r| r.event == *event && now < r.next)
@@ -58,6 +73,17 @@ impl Playback {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identical_selections_are_bounded_without_delaying_switches() {
+        let mut rate = Selection::default();
+        let now = Instant::now();
+        assert_eq!((0..100).filter(|_| rate.admit(8, now)).count(), 2);
+        assert!(!rate.admit(8, now + Duration::from_millis(199)));
+        assert!(rate.admit(8, now + REPLAY_INTERVAL));
+        assert!(rate.admit(9, now + REPLAY_INTERVAL));
+        assert!(rate.admit(8, now + REPLAY_INTERVAL));
+    }
 
     #[test]
     fn only_a_continuous_identical_run_is_paced() {

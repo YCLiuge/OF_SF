@@ -14,6 +14,9 @@ use tokio::sync::Semaphore;
 use unicode_normalization::UnicodeNormalization;
 pub(super) mod delegation;
 
+// External providers and executable updates can only be delegated directly by root.
+const DIRECT_ONLY: &[&str] = &[super::mod_publish::OP, super::sakura::VIEW, super::sakura::MANAGE];
+
 pub(super) struct Principal {
     pub name: String,
     pub root: bool,
@@ -26,7 +29,7 @@ impl Principal {
         self.revision
     }
     fn can_grant(&self, name: &str) -> bool {
-        grantable(name) && self.can(name) && (self.root || name != super::mod_publish::OP)
+        grantable(name) && self.can(name) && (self.root || !DIRECT_ONLY.contains(&name))
     }
     pub fn can(&self, name: &str) -> bool {
         self.root || (grantable(name) && self.permissions.iter().any(|p| p == name))
@@ -290,6 +293,9 @@ impl Authority {
             return Err(if create { Fault(409, "already_exists") } else { Fault(403, "forbidden") });
         }
         let ops = permissions(&v["operations"])?;
+        if ops.iter().any(|p| p == super::sakura::MANAGE) && !ops.iter().any(|p| p == super::sakura::VIEW) {
+            return Err(Fault(400, "sakura_view_required"));
+        }
         if !actor.root && (!create || !actor.can(delegation::CREATE) || !ops.iter().all(|p| actor.can_grant(p))) {
             return Err(Fault(403,"forbidden"));
         }
@@ -430,12 +436,12 @@ fn can_delete(actor: &Principal, row: &sqlx::postgres::PgRow) -> bool {
     username != "root" && username != actor.name && !row.get::<bool, _>("is_root")
         && actor.can(delegation::DELETE)
         && (actor.root || (created_by == Some(actor.name.as_str())
-            && !row.get::<Vec<String>, _>("permissions").iter().any(|op| op == super::mod_publish::OP)))
+            && !row.get::<Vec<String>, _>("permissions").iter().any(|op| DIRECT_ONLY.contains(&op.as_str()))))
 }
 
 #[test]
-fn mod_publish_is_usable_but_only_root_can_delegate_it() {
-    let op = super::mod_publish::OP;
+fn only_root_can_delegate_provider_and_publish_permissions() {
+    for &op in DIRECT_ONLY {
     let mut user = Principal {
         name: "author".into(), root: false, permissions: vec![delegation::CREATE.into()],
         revision: 1, expires: None,
@@ -447,4 +453,5 @@ fn mod_publish_is_usable_but_only_root_can_delegate_it() {
     assert!(user.can_grant(delegation::CREATE));
     user.root = true;
     assert!(user.can_grant(op));
+    }
 }

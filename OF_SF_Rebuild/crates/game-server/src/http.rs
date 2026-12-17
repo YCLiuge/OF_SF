@@ -130,13 +130,13 @@ async fn serve_one(
     }).unwrap_or(false);
     if origin||!trusted{return response(input.get_mut(),403,json!({"error":"request rejected"})).await}
     let preview=method=="POST" && path=="/local/v1/accounts/import-preview";
-    let max=if preview{2*1024*1024}else if path=="/local/v1/accounts/change-password"{4096}else if path.starts_with("/local/v1/accounts/"){2048}else{32768};
+    let max=if preview{rebuild_gateway::IMPORT_PREVIEW_LIMIT}else if path=="/local/v1/accounts/change-password"{4096}else if path.starts_with("/local/v1/accounts/"){2048}else{32768};
     if size > max {
         // Windows resets a TCP socket closed with an unread request, discarding the 413.
         // Half-close the response immediately, then discard a bounded prefix without allocating the declared length.
         response(input.get_mut(),413,json!({"error":"body_too_large"})).await?;
         input.get_mut().shutdown().await?;
-        let mut rejected=input.take(size.min(2*1024*1024+8192) as u64);
+        let mut rejected=input.take(size.min(max+8192) as u64);
         let _=timeout(Duration::from_secs(1),tokio::io::copy(&mut rejected,&mut tokio::io::sink())).await;
         return Ok(());
     }

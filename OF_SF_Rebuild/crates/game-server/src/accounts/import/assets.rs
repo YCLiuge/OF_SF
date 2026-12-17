@@ -66,7 +66,7 @@ pub(super) fn validate(
     counts: &mut Value,
 ) -> Result<()> {
     let mut stacks = Map::new();
-    for v in rows(&data["stacks"], 12000)? {
+    for v in rows(&data["stacks"], super::STACK_LIMIT)? {
         let a = ns(v, 2)?;
         let (id, amount) = (a[0], a[1]);
         let Some(item) = c.row("Item", "item", id) else {
@@ -178,13 +178,20 @@ pub(super) fn validate(
 pub(super) fn equipment(
     c: &Catalog, data: &Value, plan: &mut Value, counts: &mut Value, deduct_realm_grants: bool,
 ) -> Result<(Set<u32>, Map<u32, u32>)> {
-    let raw_rods = optional(data, "fishing_rods", 2300)?
+    let raw_rods = optional(data, "fishing_rods", super::GEAR_LIMIT)?
         .iter()
         .map(|v| ns(v, 3))
         .collect::<Result<Vec<_>>>()?;
     let mut gear = vec![];
     let mut refs = Map::new();
-    for (index, row) in rows(&data["gear"], 2200)?.iter().enumerate() {
+    let mut rod_wear = Map::new();
+    for rod in &raw_rods {
+        let (durability, equipped) = rod_wear.entry(rod[1]).or_insert((u32::MAX, false));
+        *durability = (*durability).min(rod[2]);
+        *equipped |= rod[0] != 0;
+    }
+    let has_appearance = data.get("appearance").is_some();
+    for (index, row) in rows(&data["gear"], super::GEAR_LIMIT)?.iter().enumerate() {
         let kind = n(&row[0])?;
         let resource = match kind {
             1 => "Weapon",
@@ -221,10 +228,8 @@ pub(super) fn equipment(
                 continue;
             }
             let rank = a[3].min(if kind == 1 { 5 } else { 20 });
-            let needs_wear = raw_rods.iter().any(|r| {
-                r[1] == orig
-                    && (r[2] < u(cfg, "durability")
-                        || (r[0] != 0 && data.get("appearance").is_none()))
+            let needs_wear = rod_wear.get(&orig).is_some_and(|&(durability, equipped)| {
+                durability < u(cfg, "durability") || (equipped && !has_appearance)
             });
             if deduct_realm_grants && kind == 1 && tool(cfg) && level == 1 && rank <= 1 && !needs_wear {
                 continue;

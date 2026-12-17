@@ -1,3 +1,4 @@
+use crate::player_ws::RelayBinding;
 use anyhow::Result;
 use rand::Rng;
 use serde_json::{json, Value};
@@ -9,12 +10,13 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
     net::TcpStream,
     sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore},
     time::{interval_at, timeout, Instant as TokioInstant},
 };
 
+mod arcade;
 mod game;
 mod screen;
 
@@ -31,6 +33,12 @@ const MAX_CHANNELS: usize = 32;
 type Line = Arc<[u8]>;
 type ServiceResult = std::result::Result<Value, Fault>;
 
+fn home_frame(text: &str) -> bool {
+    ["LH1:", "LH2:", "LHM1:", "LHMH1:"]
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+}
+
 #[derive(Debug)]
 struct Fault(&'static str, &'static str);
 
@@ -44,6 +52,7 @@ struct Queued {
 struct Peer {
     id: String,
     nick: String,
+    binding: Option<RelayBinding>,
     tx: mpsc::Sender<Queued>,
     congested: watch::Sender<bool>,
     bytes: Arc<Semaphore>,
@@ -51,6 +60,10 @@ struct Peer {
 }
 
 impl Peer {
+    fn physical(&self) -> Option<String> {
+        self.binding.as_ref().map(|b| b.channel().to_string())
+    }
+
     fn send(&self, line: &Line, room: Option<&Arc<Semaphore>>) -> bool {
         if *self.congested.borrow() || line.len() > LINE {
             return false;
@@ -85,7 +98,10 @@ struct Room {
     members: BTreeMap<String, Arc<Peer>>,
     games: HashMap<String, game::Game>,
     game_members: HashMap<String, String>,
+    arcade: arcade::Hall,
     screen: screen::Screen,
+    viewers: screen::Viewers,
+    home_subscribers: BTreeSet<String>,
     bytes: Arc<Semaphore>,
 }
 
@@ -96,7 +112,10 @@ impl Room {
             members: BTreeMap::new(),
             games: HashMap::new(),
             game_members: HashMap::new(),
+            arcade: arcade::Hall::default(),
             screen: screen::Screen::default(),
+            viewers: screen::Viewers::default(),
+            home_subscribers: BTreeSet::new(),
             bytes: Arc::new(Semaphore::new(ROOM_BYTES)),
         }
     }
@@ -106,6 +125,42 @@ impl Room {
             .values()
             .filter(|p| except != Some(p.id.as_str()) && p.send(frame, Some(&self.bytes)))
             .count()
+    }
+
+    fn message(&mut self, sender: &Peer, text: &str) -> ServiceResult {
+        // The author uses MSG for both chat and LocalHome. Consent belongs
+        // to this channel membership and ends at OFF, LEAVE or disconnect.
+        // The shard lock covers membership, selection and queue insertion.
+        match text {
+            "LHP1:on" => {
+                self.home_subscribers.insert(sender.id.clone());
+                return Ok(json!({"channel":self.name, "delivered":0}));
+            }
+            "LHP1:off" => {
+                self.home_subscribers.remove(&sender.id);
+                return Ok(json!({"channel":self.name, "delivered":0}));
+            }
+            _ => {}
+        }
+        let home = home_frame(text);
+        if home && !self.home_subscribers.contains(&sender.id) {
+            return Err(Fault("home_not_subscribed", "Send LHP1:on in this channel first"));
+        }
+        let line = checked_frame(
+            "MSG",
+            &json!({ "channel": self.name, "from": sender.nick, "text": text, "ts": timestamp() }),
+        )?;
+        let delivered = if home {
+            self.home_subscribers
+                .iter()
+                .filter(|id| **id != sender.id)
+                .filter_map(|id| self.members.get(id))
+                .filter(|peer| peer.send(&line, Some(&self.bytes)))
+                .count()
+        } else {
+            self.cast(&line, Some(&sender.id))
+        };
+        Ok(json!({ "channel": self.name, "delivered": delivered }))
     }
 
     fn event(&self, kind: &str, peer: &Peer, reason: Option<&str>) {
@@ -136,6 +191,16 @@ struct Budget {
 }
 
 impl Budget {
+    // LocalHome sends a snapshot as an ordered batch, one acknowledged MSG
+    // per item. The author permits 286 mechanism chunks, more than fit in
+    // one 256-message interval. Backpressure just this stream, in order.
+    async fn accept_home(&mut self, bytes: usize) {
+        let interval = Duration::from_secs(1);
+        while !self.take(interval, 256, 2 * 1024 * 1024, bytes) {
+            tokio::time::sleep(interval.saturating_sub(self.start.elapsed())).await;
+        }
+    }
+
     fn new() -> Self {
         Self {
             start: Instant::now(),
@@ -169,6 +234,7 @@ struct Session {
     peer: Arc<Peer>,
     channels: BTreeSet<String>,
     game_channel: Option<String>,
+    arcade: arcade::Seat,
     game: Budget,
     screen: Budget,
     emoji: Budget,
@@ -176,7 +242,17 @@ struct Session {
     ingress: Budget,
 }
 
-type Rooms = Mutex<HashMap<String, Room>>;
+// Also remove memberships and release nicknames when the WebSocket binding
+// is revoked or the listener's drain deadline cancels this future.
+struct Registration<'a>(&'a Server, Session, &'static str);
+
+impl Drop for Registration<'_> {
+    fn drop(&mut self) {
+        self.0.cleanup(&mut self.1, self.2);
+    }
+}
+
+type Rooms = Arc<Mutex<HashMap<String, Room>>>;
 
 pub struct Server {
     default: String,
@@ -198,7 +274,7 @@ impl Server {
         Ok(Self {
             default,
             nicks: Mutex::default(),
-            rooms: std::array::from_fn(|_| Mutex::default()),
+            rooms: std::array::from_fn(|_| Rooms::default()),
             hash: RandomState::new(),
             bytes: Arc::new(Semaphore::new(PROCESS_BYTES)),
         })
@@ -209,55 +285,73 @@ impl Server {
         &self.rooms[hash as usize % self.rooms.len()]
     }
 
-    pub async fn session(&self, socket: TcpStream, mut stop: watch::Receiver<bool>) -> Result<()> {
+    pub async fn session(&self, socket: TcpStream, stop: watch::Receiver<bool>) -> Result<()> {
         socket.set_nodelay(true)?;
-        let (read, mut write) = socket.into_split();
+        self.stream(socket, None, stop).await
+    }
+
+    pub(crate) async fn stream(
+        &self,
+        socket: impl AsyncRead + AsyncWrite + Unpin,
+        binding: Option<RelayBinding>,
+        mut stop: watch::Receiver<bool>,
+    ) -> Result<()> {
+        let (read, mut write) = tokio::io::split(socket);
         let mut reader = BufReader::new(read);
         let (tx, mut rx) = mpsc::channel::<Queued>(64);
         let (congested, mut slow) = watch::channel(false);
         let peer = Arc::new(Peer {
             id: new_id(),
             nick: String::new(),
+            binding,
             tx,
             congested,
             bytes: Arc::new(Semaphore::new(QUEUE_BYTES)),
             process: self.bytes.clone(),
         });
-        let writer = tokio::spawn(async move {
+        let writer = async move {
             while let Some(packet) = rx.recv().await {
                 timeout(Duration::from_secs(5), write.write_all(&packet.line)).await??;
             }
             Ok::<(), anyhow::Error>(())
-        });
-        let mut connection = Session {
-            peer,
-            channels: BTreeSet::new(),
-            game_channel: None,
-            game: Budget::new(),
-            screen: Budget::new(),
-            emoji: Budget::new(),
-            emoji_private: Budget::new(),
-            ingress: Budget::new(),
         };
+        let mut registration = Registration(
+            self,
+            Session {
+                peer,
+                channels: BTreeSet::new(),
+                game_channel: None,
+                arcade: arcade::Seat::new(),
+                game: Budget::new(),
+                screen: Budget::new(),
+                emoji: Budget::new(),
+                emoji_private: Budget::new(),
+                ingress: Budget::new(),
+            },
+            "disconnected",
+        );
+        let connection = &mut registration.1;
         connection.peer.send(
             &frame(
                 "WELCOME",
                 &json!({
                     "server": "dsh-chat", "version": "1.0", "heartbeat": HEARTBEAT.as_secs(),
                     "timeout": IDLE.as_secs(), "handshakeTimeout": HANDSHAKE.as_secs(),
-                    "defaultChannel": self.default, "maxLine": LINE, "maxText": TEXT,
+                    "defaultChannel": connection.peer.physical().as_ref().unwrap_or(&self.default),
+                    "maxLine": LINE, "maxText": TEXT,
                 }),
             ),
             None,
         );
-        let mut writer = writer;
+        tokio::pin!(writer);
         let mut heartbeat = interval_at(TokioInstant::now() + HEARTBEAT, HEARTBEAT);
         let handshake_end = TokioInstant::now() + HANDSHAKE;
         let mut last_seen = Instant::now();
         let mut input = Vec::new();
+        let mut home = Budget::new();
         let reason = loop {
             tokio::select! {
-                _ = &mut writer => break "write_failed",
+                _ = &mut writer => return Ok(()),
                 _ = slow.changed() => break "slow_client",
                 _ = stop.changed() => {
                     connection.bye("server_shutdown");
@@ -279,17 +373,37 @@ impl Server {
                         Ok(false) => break "disconnected",
                         Ok(true) => {
                             last_seen = Instant::now();
-                            if !connection.ingress.take(Duration::from_secs(1), 256, 2 * 1024 * 1024, input.len()) {
+                            let parsed = parse(&input);
+                            let is_home = matches!(&parsed, Ok(Some((command, body)))
+                                if command == "MSG" && body["text"].as_str().is_some_and(home_frame));
+                            if is_home {
+                                // No shard lock is held here. Keep serving the socket's
+                                // write side and cancellation while a large batch waits.
+                                tokio::select! {
+                                    _ = &mut writer => return Ok(()),
+                                    _ = slow.changed() => break "slow_client",
+                                    _ = stop.changed() => break "server_shutdown",
+                                    _ = home.accept_home(input.len()) => {}
+                                }
+                            } else if !connection.ingress.take(Duration::from_secs(1), 256, 2 * 1024 * 1024, input.len()) {
                                 connection.bye("rate_limited");
                                 break "rate_limited";
                             }
-                            match parse(&input) {
+                            match parsed {
                                 Ok(Some((command, payload))) => {
                                     if command == "QUIT" {
                                         connection.bye(payload["reason"].as_str().unwrap_or("bye"));
                                         break "quit";
                                     }
-                                    if let Some(output) = self.dispatch(&mut connection, &command, &payload, input.len()) {
+                                    // Keep draining the bounded peer queue while a private
+                                    // message waits on the game authority. Do not reorder reads.
+                                    let output = tokio::select! {
+                                        _ = &mut writer => return Ok(()),
+                                        _ = slow.changed() => break "slow_client",
+                                        _ = stop.changed() => break "server_shutdown",
+                                        output = self.dispatch(connection, &command, &payload, input.len()) => output,
+                                    };
+                                    if let Some(output) = output {
                                         connection.reply(&payload, output);
                                     }
                                 }
@@ -307,19 +421,13 @@ impl Server {
                 }
             }
         };
-        self.cleanup(&mut connection, reason);
-        drop(connection);
-        if !writer.is_finished()
-            && timeout(Duration::from_millis(300), &mut writer)
-                .await
-                .is_err()
-        {
-            writer.abort();
-        }
+        registration.2 = reason;
+        drop(registration);
+        let _ = timeout(Duration::from_millis(300), &mut writer).await;
         Ok(())
     }
 
-    fn dispatch(
+    async fn dispatch(
         &self,
         session: &mut Session,
         command: &str,
@@ -347,6 +455,7 @@ impl Server {
                     | "LIST"
                     | "MSG"
                     | "BOARD"
+                    | "ARCADE"
                     | "GAME_CREATE"
                     | "GAME_JOIN"
                     | "GAME_LEAVE"
@@ -374,7 +483,7 @@ impl Server {
                 Ok(Value::Null)
             }),
             "LIST" => Ok(self.list(session)),
-            "EMOJIPRIVATE" => self.private_emoji(session, payload),
+            "EMOJIPRIVATE" => self.private_emoji(session, payload).await,
             "GAME_CREATE" | "GAME_JOIN" | "GAME_LEAVE" | "GAME_SEND" => {
                 self.game(session, command, payload)
             }
@@ -389,6 +498,17 @@ impl Server {
         }
         let nick = nickname(payload["nick"].as_str())?;
         let key = folded(nick);
+        if session.peer.binding.is_some()
+            && (matches!(
+                key.as_str(),
+                "SYSTEM" | "SERVER" | "GM" | "ADMIN" | "系统" | "管理员" | "官方"
+            ) || nick.contains(['<', '>', '[', ']']))
+        {
+            return Err(Fault(
+                "bad_nick",
+                "Use a player nickname, not a system label",
+            ));
+        }
         {
             let mut nicks = self.nicks.lock().unwrap();
             if nicks.contains_key(&key) {
@@ -399,8 +519,12 @@ impl Server {
                 .nick = nick.into();
             nicks.insert(key, session.peer.clone());
         }
-        if !self.default.is_empty() {
-            self.join(session, &self.default, false)?;
+        let default = session
+            .peer
+            .physical()
+            .unwrap_or_else(|| self.default.clone());
+        if !default.is_empty() {
+            self.join(session, &default, false)?;
         }
         Ok(json!({
             "sessionId": session.peer.id, "nick": nick, "server": "dsh-chat",
@@ -411,6 +535,17 @@ impl Server {
     }
 
     fn join(&self, session: &mut Session, name: &str, event: bool) -> ServiceResult {
+        if session
+            .peer
+            .physical()
+            .as_deref()
+            .is_some_and(|bound| bound != name)
+        {
+            return Err(Fault(
+                "not_in_channel",
+                "Only the bound game channel is available",
+            ));
+        }
         let key = folded(name);
         let already = session.channels.contains(&key);
         if !already && session.channels.len() >= MAX_CHANNELS {
@@ -420,6 +555,8 @@ impl Server {
         let room = shard.entry(key.clone()).or_insert_with(|| Room::new(name));
         if !already {
             session.channels.insert(key);
+            room.viewers.join(&session.peer);
+            room.arcade.join_channel(&session.peer);
             room.members
                 .insert(session.peer.id.clone(), session.peer.clone());
             if event {
@@ -454,6 +591,9 @@ impl Server {
             room.remove_game_peer(&session.peer, reason.unwrap_or("channel_left"));
             session.game_channel = None;
         }
+        room.leave_arcade(session, reason.is_some());
+        room.viewers.leave(&session.peer);
+        room.home_subscribers.remove(&session.peer.id);
         room.clear_screen(&session.peer);
         room.members.remove(&session.peer.id);
         session.channels.remove(key);
@@ -496,10 +636,21 @@ impl Server {
                 joined.push(room.name.clone());
             }
         }
-        let online = self.nicks.lock().unwrap().len();
+        let restricted = session.peer.binding.is_some();
+        let mut online = if restricted {
+            0
+        } else {
+            self.nicks.lock().unwrap().len()
+        };
         for shard in &self.rooms {
             let shard = shard.lock().unwrap();
             for room in shard.values() {
+                if restricted {
+                    if !room.members.contains_key(&session.peer.id) {
+                        continue;
+                    }
+                    online = room.members.len();
+                }
                 if budget < 1024 {
                     truncated = true;
                     break;
@@ -537,12 +688,15 @@ impl Server {
                 "Board commands require exactly one joined channel",
             ));
         }
-        let mut shard = self.shard(&folded(name)).lock().unwrap();
+        let key = folded(name);
+        let rooms = self.shard(&key);
+        let mut shard = rooms.lock().unwrap();
         let room = shard
-            .get_mut(&folded(name))
+            .get_mut(&key)
             .filter(|room| room.members.contains_key(&session.peer.id))
             .ok_or(Fault("not_in_channel", "Join the channel first"))?;
         match command {
+            "ARCADE" => room.handle_arcade(session, payload, size, rooms),
             "SCREEN" => room.handle_screen(session, payload, size),
             "EMOJI" => room.emoji(session, payload),
             "BOARD" => {
@@ -568,20 +722,12 @@ impl Server {
                 }
                 Ok(json!({ "delivered": room.cast(&line, Some(&session.peer.id)) }))
             }
-            _ => {
-                let text = text(payload)?;
-                let line = checked_frame(
-                    "MSG",
-                    &json!({ "channel": room.name, "from": session.peer.nick, "text": text, "ts": timestamp() }),
-                )?;
-                Ok(
-                    json!({ "channel": room.name, "delivered": room.cast(&line, Some(&session.peer.id)) }),
-                )
-            }
+            _ => room.message(&session.peer, text(payload)?),
         }
     }
 
-    fn private_emoji(&self, session: &mut Session, payload: &Value) -> ServiceResult {
+    async fn private_emoji(&self, session: &mut Session, payload: &Value) -> ServiceResult {
+        const OFFLINE: Fault = Fault("target_offline", "Target nickname is not online");
         if !only_fields(payload, &["id", "to", "hash"])
             || payload.get("id").is_some_and(|id| id.as_i64().is_none())
         {
@@ -608,8 +754,8 @@ impl Server {
             .unwrap()
             .get(&folded(exact))
             .cloned()
-            .ok_or(Fault("target_offline", "Target nickname is not online"))?;
-        if target.id == session.peer.id {
+            .ok_or(OFFLINE)?;
+        if session.peer.binding.is_none() && target.id == session.peer.id {
             return Err(Fault(
                 "self_target",
                 "Cannot send a private emoji to yourself",
@@ -619,11 +765,40 @@ impl Server {
             "EMOJIPRIVATEMSG",
             &json!({ "from": session.peer.nick, "to": target.nick, "hash": hash }),
         );
-        if !target.send(&line, None) {
-            return Err(Fault(
-                "target_offline",
-                "Target connection is no longer available",
-            ));
+        let delivered = match (&session.peer.binding, &target.binding) {
+            (None, None) => target.send(&line, None),
+            (Some(sender), Some(recipient)) => {
+                // Only the game service knows the current characters, friendships
+                // and block lists. Same-room requests must go through it as well.
+                if !sender
+                    .permits_private(&session.peer.nick, recipient, &target.nick)
+                    .await
+                    || target.id == session.peer.id
+                    || !session.channels.contains(&sender.channel().to_string())
+                {
+                    return Err(OFFLINE);
+                }
+                // A nickname can have been released and rebound during IPC.
+                // Enqueue to the original recipient only, holding its room lock
+                // through the nonblocking send so LEAVE cannot race the check.
+                let key = recipient.channel().to_string();
+                self.shard(&key)
+                    .lock()
+                    .unwrap()
+                    .get(&key)
+                    .is_some_and(|room| {
+                        room.members
+                            .get(&target.id)
+                            .is_some_and(|member| Arc::ptr_eq(member, &target))
+                            && sender.current()
+                            && recipient.current()
+                            && target.send(&line, Some(&room.bytes))
+                    })
+            }
+            _ => false, // No anonymous TCP fallback for either role.
+        };
+        if !delivered {
+            return Err(OFFLINE);
         }
         Ok(json!({ "hash": hash }))
     }
@@ -659,10 +834,12 @@ impl Room {
                 "Channel emoji minute budget exceeded",
             ));
         }
-        let line = frame(
-            "EMOJIMSG",
-            &json!({ "channel": self.name, "from": session.peer.nick, "hash": hash, "name": name }),
-        );
+        let mut notice =
+            json!({ "channel": self.name, "from": session.peer.nick, "hash": hash, "name": name });
+        if let Some(uid) = session.peer.binding.as_ref().and_then(RelayBinding::scene_actor) {
+            notice["fromUid"] = uid.into();
+        }
+        let line = frame("EMOJIMSG", &notice);
         self.cast(&line, None);
         Ok(json!({ "hash": hash }))
     }
@@ -831,6 +1008,9 @@ fn parse(bytes: &[u8]) -> std::result::Result<Option<(String, Value)>, Fault> {
     };
     Ok(Some((command.to_ascii_uppercase(), value)))
 }
+
+#[cfg(test)]
+mod tests;
 
 // Preserve partially read input when a heartbeat interrupts this future.
 async fn read_line(

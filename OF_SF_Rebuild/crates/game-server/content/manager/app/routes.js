@@ -1,4 +1,6 @@
+import { plugins } from './plugins.js';
 export const ICONS = {
+  ...Object.fromEntries(plugins.map(p=>[p.id,p.icon])),
   duty: ['M2.5 3.5h11v7.8h-11z','M6 13.5h4M4.2 7.7h2l1-2.1 1.5 4.2 1.1-2.1h1.8'],
   overview:   ['M2 3.5h5v5H2z', 'M9 3.5h5v3H9z', 'M9 8.5h5v4H9z', 'M2 10.5h5v2H2z'],
   players:    ['M8 8a2.6 2.6 0 1 0 0-5.2A2.6 2.6 0 0 0 8 8z', 'M3 13.5c0-2.3 2.2-3.8 5-3.8s5 1.5 5 3.8'],
@@ -37,6 +39,7 @@ export function canOpenTab(operations, route, tab) {
 
 // Only presentation metadata and trusted module paths are bundled in the browser.
 const views = new Map([
+  ...plugins.map(p=>[p.id, p]),
   ['duty', { keywords:'值班 在线名单 封禁 解封 维护 审计 日志 online ban audit maintenance', load:() => import('../features/settings/duty.js').then(m=>m.renderDuty) }],
   ['overview', { keywords: '总览 状态 在线 容量 监控 内存 数据库 pid overview status', load: () => import('../overview.js').then(m => m.renderOverview) }],
   ['players', { keywords: '玩家 账号 角色 密码 重置 删号 删除 注销 背包 物品 装备 踢下线 gm 管理员 审计 uid 昵称 accounts', load: () => import('../players.js').then(m => m.renderPlayers), countFn: t => t?.status?.accounts }],

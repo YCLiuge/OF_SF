@@ -114,6 +114,8 @@ def verify(port,game,sql,serving,legacy):
         changed=check("change-password",{**credentials(win),"new_password":"changed-personal-password"})
         assert changed["changed"]
         check("import-undo",auth,401)
-        assert post(port,"import-preview",raw=b"x"*(2*1024*1024+1))[0]==413
+        preview_limit = 8 * 1024 * 1024
+        assert post(port,"import-preview",raw=b"x"*preview_limit)[0]==400
+        assert post(port,"import-preview",raw=b"x"*(preview_limit+1))[0]==413
         assert post(port,"import-apply",raw=b"x"*2049)[0]==413
     print("PASS original launcher projection, competing identities, exact rollback, replay, restart, imported pet rename and fresh login, sealing and password revocation")

@@ -24,6 +24,8 @@ use tokio::{
     time::timeout,
 };
 
+mod private_emoji;
+
 type ResultReply = Result<Reply, Failure>;
 const MAX_FRAME: usize = 256 * 1024;
 const MAX_REQUESTS: usize = 32;
@@ -36,6 +38,11 @@ const MAX_PARTS: usize = 8;
 struct Binding {
     ticket: Ticket,
     scopes: Vec<p::PublicChatSendScope>,
+}
+
+enum Authorization {
+    PublicChat(u64),
+    PrivateEmoji(private_emoji::Pair),
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -83,7 +90,7 @@ struct State<'a, W> {
     watches: HashMap<u64, Watch>,
     watch_keys: HashMap<(u64, PublicChatKind), u64>,
     feeds: HashMap<ModKey, Feed>,
-    commands: JoinSet<(u64, u64, ResultReply)>,
+    commands: JoinSet<(u64, Authorization, ResultReply)>,
     access_version: u64,
 }
 
@@ -221,11 +228,17 @@ pub(super) async fn run(
                     state.handle(frame).await?;
                 }
                 Some(finished) = state.commands.join_next(), if !state.commands.is_empty() => {
-                    let (id, binding, result) = finished.map_err(io::Error::other)?;
-                    let result = state.binding(binding).and_then(|bound| {
-                        let ticket = &bound.ticket;
-                        runtime.scene.with_mod_role(&ticket.peer, ticket.consent, Capability::ChatPublicSend, |_| result)
-                    });
+                    let (id, authorization, result) = finished.map_err(io::Error::other)?;
+                    let result = match authorization {
+                        Authorization::PublicChat(binding) => state.binding(binding).and_then(|bound| {
+                            let ticket = &bound.ticket;
+                            runtime.scene.with_mod_role(&ticket.peer, ticket.consent, Capability::ChatPublicSend, |_| result)
+                        }),
+                        Authorization::PrivateEmoji(pair) => result.and_then(|reply| {
+                            pair.recheck(&state)?;
+                            Ok(reply)
+                        }),
+                    };
                     state.write(reply(id, result)).await?;
                 }
             }
@@ -278,6 +291,10 @@ impl<W: AsyncWrite + Unpin> State<'_, W> {
         let invalid = || Err(failure(ErrorCode::InvalidArgument));
         let response = match frame.body {
             Some(Request::SendPublicChat(req)) => match self.begin_chat(id, req) {
+                Ok(()) => return Ok(()),
+                Err(e) => Err(e),
+            },
+            Some(Request::CheckPrivateEmoji(req)) => match self.begin_private_emoji(id, req) {
                 Ok(()) => return Ok(()),
                 Err(e) => Err(e),
             },
@@ -344,6 +361,7 @@ impl<W: AsyncWrite + Unpin> State<'_, W> {
         Ok(Ok(Reply::RoleBinding(p::RoleBinding {
             binding_id: id,
             role_uid,
+            wire_uid: crate::identities::wire_id(role_uid),
             allowed,
             public_chat_send_scopes: scopes,
         })))
@@ -368,7 +386,7 @@ impl<W: AsyncWrite + Unpin> State<'_, W> {
                 .await
                 .unwrap_or_else(|_| Err(failure(ErrorCode::Unavailable)))
                 .map(Reply::ChatReceipt);
-            (id, binding, result)
+            (id, Authorization::PublicChat(binding), result)
         });
         Ok(())
     }

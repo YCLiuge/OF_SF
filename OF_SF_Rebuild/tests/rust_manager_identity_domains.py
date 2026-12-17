@@ -133,7 +133,7 @@ def exercise(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary',type=Path,default=ROOT / 'target/release/of-game-server.exe')
-    parser.add_argument('--legacy',type=Path,default=ROOT.parent / 'OF_SF/OverField-Server')
+    parser.add_argument('--legacy',type=Path,default=ROOT.parent / 'OverField-Server')
     args = parser.parse_args()
     args.binary = args.binary.resolve(strict=True)
     args.legacy = args.legacy.resolve(strict=True)

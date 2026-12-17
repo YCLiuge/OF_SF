@@ -1,8 +1,8 @@
 use super::*;
 use std::collections::BTreeSet;
 
-/// Called inside the opt-in full-save redemption transaction. Returns non-main
-/// quest notifications and the chapter claims a previously open panel may replay.
+/// Called inside the opt-in full-save redemption transaction. Returns journal
+/// updates for the live client and chapter claims a previously open panel may replay.
 pub(crate) async fn complete(tx: &mut Tx<'_>, uid: i64) -> Result<(Vec<pb::Quest>, Vec<u32>)> {
     let c = cfg();
     let main: BTreeSet<u32> = c
@@ -90,6 +90,11 @@ pub(crate) async fn complete(tx: &mut Tx<'_>, uid: i64) -> Result<(Vec<pb::Quest
     }
     store::save_chapters(tx, uid, &chapters).await?;
     sqlx::query("INSERT INTO of_native_intro(uid,step,claimed,awarded,departed) VALUES($1,4,true,true,true) ON CONFLICT(uid) DO UPDATE SET step=4,claimed=true,awarded=true,departed=true").bind(uid).execute(&mut **tx).await?;
-    changed.retain(|q| !main.contains(&q.quest_id));
+    // Close main quests already shown to the player. The client receives newly
+    // completed main quests together with their chapter receipts on its next login.
+    changed.retain(|q| {
+        !main.contains(&q.quest_id)
+            || before.get(&q.quest_id).is_some_and(|old| matches!(old.status, 1 | 2))
+    });
     Ok((changed, skipped))
 }

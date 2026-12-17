@@ -374,6 +374,29 @@
     "description": "Read native runtime, persistence, network and SQL metrics.",
     "inputSchema": {"additionalProperties": false, "minProperties": 0, "properties": {}, "required": [], "type": "object"}
   },
+  "sakura.lines": {
+    "handler": {"read": "sakura"},
+    "access": "operator",
+    "availability": "running",
+    "description": "查看已接入的游戏线路、单线流量和 Sakura 账号总流量。仅限站长授权。",
+    "inputSchema": {"additionalProperties":false,"properties":{},"required":[],"type":"object"}
+  },
+  "sakura.manage": {
+    "handler": {"write": "sakura"},
+    "access": "operator",
+    "availability": "running",
+    "description": "编辑游戏线路备注或标记维护。需要查看线路权限，仅限站长授权。",
+    "inputSchema": {
+      "type":"object","additionalProperties":false,"required":["id","expected_revision","action"],
+      "properties":{
+        "id":{"type":"integer","minimum":1,"maximum":4294967295},
+        "expected_revision":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+        "action":{"type":"string","enum":["note","maintenance"]},
+        "note":{"type":"string","maxLength":64},
+        "maintenance":{"type":"boolean"}
+      }
+    }
+  },
   "delivery.manage": {
     "handler": {"write": "delivery"},
     "access": "operator",

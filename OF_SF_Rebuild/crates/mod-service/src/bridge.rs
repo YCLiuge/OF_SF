@@ -12,6 +12,9 @@ const PIPE_FRAME: usize = 256 * 1024;
 const CALL_LIMIT: usize = 1024;
 const TIMEOUT: Duration = Duration::from_secs(8);
 
+#[cfg(test)]
+pub(crate) mod fixture;
+
 pub struct Config {
     pub pipe: String,
     pub realm: String,
@@ -57,12 +60,34 @@ pub struct Bridge {
 
 struct Call {
     body: ipc::client_frame::Body,
-    binding: Option<watch::Sender<Option<ipc::BindingScopeUpdate>>>,
+    binding: BindingUse,
     reply: oneshot::Sender<ipc::reply::Result>,
     deadline: Instant,
 }
 
-type Updates = watch::Receiver<Option<ipc::BindingScopeUpdate>>;
+pub(crate) type Updates = watch::Receiver<Option<ipc::BindingScopeUpdate>>;
+type Publisher = watch::Sender<Option<ipc::BindingScopeUpdate>>;
+
+enum BindingUse {
+    Register(Publisher),
+    PublicChat,
+    PrivateEmoji([(u64, Updates); 2]),
+}
+
+impl BindingUse {
+    fn current(&self, bindings: &HashMap<u64, Publisher>) -> bool {
+        let Self::PrivateEmoji(parties) = self else {
+            return true;
+        };
+        // Numeric IDs are local to a pipe connection. The queue survives a
+        // reconnect, but the watch channel of each individual binding never does.
+        parties.iter().all(|(id, lease)| {
+            bindings
+                .get(id)
+                .is_some_and(|active| active.subscribe().same_channel(lease))
+        })
+    }
+}
 
 impl Bridge {
     pub fn spawn(config: Config) -> Result<Self> {
@@ -85,21 +110,44 @@ impl Bridge {
         let result = self
             .request(
                 ipc::client_frame::Body::BindRole(ipc::BindRole { ticket }),
-                Some(updates),
+                BindingUse::Register(updates),
             )
             .await?;
         Ok((result, watch))
     }
 
     pub async fn send(&self, send: ipc::SendPublicChat) -> Result<ipc::reply::Result> {
-        self.request(ipc::client_frame::Body::SendPublicChat(send), None)
-            .await
+        self.request(
+            ipc::client_frame::Body::SendPublicChat(send),
+            BindingUse::PublicChat,
+        )
+        .await
+    }
+
+    pub(crate) async fn check_private_emoji(
+        &self,
+        check: ipc::CheckPrivateEmoji,
+        sender: &Updates,
+        target: &Updates,
+    ) -> bool {
+        let parties = [
+            (check.sender_binding_id, sender.clone()),
+            (check.target_binding_id, target.clone()),
+        ];
+        matches!(
+            self.request(
+                ipc::client_frame::Body::CheckPrivateEmoji(check),
+                BindingUse::PrivateEmoji(parties),
+            )
+            .await,
+            Ok(ipc::reply::Result::PrivateEmojiAllowed(_))
+        )
     }
 
     async fn request(
         &self,
         body: ipc::client_frame::Body,
-        binding: Option<watch::Sender<Option<ipc::BindingScopeUpdate>>>,
+        binding: BindingUse,
     ) -> Result<ipc::reply::Result> {
         let (reply, result) = oneshot::channel();
         let deadline = Instant::now() + TIMEOUT;
@@ -186,7 +234,7 @@ async fn connection(
     }));
     let _reader = reader;
     let mut pending: HashMap<u64, Call> = HashMap::new();
-    let mut bindings: HashMap<u64, watch::Sender<Option<ipc::BindingScopeUpdate>>> = HashMap::new();
+    let mut bindings: HashMap<u64, Publisher> = HashMap::new();
     let mut next = 1;
     let mut clock = interval(Duration::from_secs(5));
     clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -208,7 +256,8 @@ async fn connection(
             }
             call = calls.recv() => {
                 let Some(mut call) = call else { return Ok(()); };
-                if call.deadline <= Instant::now() || call.reply.is_closed() || pending.len() >= CALL_LIMIT {
+                if call.deadline <= Instant::now() || call.reply.is_closed() || pending.len() >= CALL_LIMIT
+                    || !call.binding.current(&bindings) {
                     continue;
                 }
                 next += 1;
@@ -226,8 +275,11 @@ async fn connection(
                     let Some(call) = pending.remove(&reply.request_id) else {
                         continue;
                     };
+                    if !call.binding.current(&bindings) {
+                        continue;
+                    }
                     if let Some(result) = reply.result {
-                        if let (Some(updates), Reply::RoleBinding(binding)) = (call.binding, &result) {
+                        if let (BindingUse::Register(updates), Reply::RoleBinding(binding)) = (call.binding, &result) {
                             if updates.receiver_count() > 0 {
                                 bindings.insert(binding.binding_id, updates);
                             }

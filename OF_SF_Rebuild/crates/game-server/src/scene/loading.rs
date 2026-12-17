@@ -31,6 +31,7 @@ pub(super) struct Loading {
     since: u64,
     started: Instant,
     retries: u8,
+    early_lead: bool,
     remote: Option<Arc<federation::RemoteView>>,
 }
 
@@ -40,6 +41,7 @@ impl Loading {
             since: room.history.revision,
             started: Instant::now(),
             retries: 0,
+            early_lead: false,
             remote: room.remote.clone(),
         })
     }
@@ -47,7 +49,8 @@ impl Loading {
     fn replay(&self, room: &Room, peer: &Peer) -> io::Result<()> {
         let log = &room.history;
         let count = log.revision - self.since;
-        if count != 0 {
+        let recover_all = peer.recover_initial_roster;
+        if count != 0 || recover_all {
             let mut changed = BTreeMap::new();
             for &(uid, entered) in log.events.iter().rev().take(count as usize) {
                 if uid != peer.player.uid {
@@ -62,16 +65,34 @@ impl Loading {
                 .map(|(&uid, _)| presence_data(uid, pb::SceneActionType::Leave as i32, None));
             let mounted = passengers::vehicle_items(room);
             let restored = crate::profile::roster::restored(&peer.resource_version);
-            let added = changed.keys().filter_map(|uid| {
-                let member = room.members.get(uid)?;
-                (member.peer.room_team() == 0).then(|| {
-                    let actor = projected_actor(member, &mounted, restored);
-                    presence_data(*uid, pb::SceneActionType::Enter as i32, Some(actor))
-                })
-            });
-            send_presence(peer, removed.chain(added))?;
+            let enter = |m: &Member| {
+                let actor = projected_actor(m, &mounted, restored);
+                presence_data(
+                    m.peer.player.uid,
+                    pb::SceneActionType::Enter as i32,
+                    Some(actor),
+                )
+            };
+            if recover_all {
+                // A stationary player already present at 1016 may have no
+                // journal entry at all. Project the *current* audience and
+                // send only to this loading socket, after any stale leaves.
+                let added = room.audience(0, Some(peer.player.uid)).map(enter);
+                send_presence(peer, removed.chain(added))?;
+            } else {
+                let added = changed
+                    .keys()
+                    .filter_map(|uid| room.members.get(uid))
+                    .filter(|member| member.peer.room_team() == 0)
+                    .map(enter);
+                send_presence(peer, removed.chain(added))?;
+            }
         }
-        federation::RemoteView::resume(self.remote.as_deref(), room.remote.as_deref(), peer);
+        if recover_all {
+            federation::RemoteView::restore(self.remote.as_deref(), room.remote.as_deref(), peer);
+        } else {
+            federation::RemoteView::resume(self.remote.as_deref(), room.remote.as_deref(), peer);
+        }
         Ok(())
     }
 }
@@ -99,10 +120,19 @@ impl Cursor {
     }
 
     pub(super) fn ready(&self, room: &Room, key: Key, peer: &Peer) -> io::Result<()> {
-        if let Some(load) = self.loading.take() {
-            self.reconcile(load, room, key, peer, false)?;
+        let Some(mut load) = self.loading.take() else {
+            return Ok(());
+        };
+        // On Android the recorder can start before the scene handler has
+        // attached. Never replay on every frame. Keep one delayed chance
+        // for an early lead, even when the player stops moving afterwards.
+        let early = peer.recover_initial_roster && load.started.elapsed() < EARLY;
+        if early && load.early_lead {
+            self.loading.set(Some(load));
+            return Ok(());
         }
-        Ok(())
+        load.early_lead = early;
+        self.reconcile(load, room, key, peer, early)
     }
 
     // Stationary clients may never send a recorder. Neither ping is proof
@@ -128,7 +158,8 @@ impl Cursor {
             let (key, room) = self.location.as_ref().ok_or_else(gone)?;
             let room = room.lock().unwrap();
             load.retries = due;
-            return self.reconcile(load, &room, *key, peer, true);
+            let keep = !load.early_lead;
+            return self.reconcile(load, &room, *key, peer, keep);
         }
         self.loading.set(Some(load));
         Ok(())

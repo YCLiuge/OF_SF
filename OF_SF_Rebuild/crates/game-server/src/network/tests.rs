@@ -293,6 +293,16 @@ async fn promotion_error_preserves_active_socket_and_its_next_game_commands() {
 }
 
 #[test]
+fn loading_hint_accepts_missing_and_variant_android_labels_only() {
+    for value in ["", "  ", "ANDROID", "Android OS 13", "Unity/Android"] {
+        assert!(recover_initial_roster(value));
+    }
+    for value in ["Windows", "win32", "Linux", "iOS"] {
+        assert!(!recover_initial_roster(value));
+    }
+}
+
+#[test]
 fn invalid_publication_leaves_recipient_available_for_control_frames() {
     let (peer, mut out) = Peer::for_test(player(), 1);
     Broadcast::from_wire_ids(0, Bytes::new()).offer(&peer);
@@ -313,6 +323,34 @@ fn slow_recipient_is_disconnected_without_blocking_another_peer() {
     let (healthy, mut out) = Peer::for_test(player(), 2);
     healthy.send(9113, 99, Bytes::new()).unwrap();
     assert_eq!(out.try_recv().unwrap().packet_id, 99);
+}
+
+#[tokio::test]
+async fn full_write_batch_survives_partial_vectored_writes_and_sequence_wrap() {
+    let (p, mut outgoing) = Peer::new(player(), 1, Arc::new(OutputBudget::new(131072)));
+    let mut want = Vec::new();
+    let mut next = u32::MAX - 1;
+    for i in 0..WRITE_BATCH as u32 {
+        let id = if i % 6 == 0 { 1008 } else { 1206 };
+        let data = if i % 4 == 0 { vec![] } else { vec![i as u8; 300] };
+        let packet = Packet { packet_id: i, msg_id: id, body: data.into() };
+        want.extend(wire::header(&packet, next_sequence(id, &mut next)));
+        want.extend_from_slice(&packet.body);
+        p.send(id, i, packet.body).unwrap();
+    }
+    let mut batch = Vec::new();
+    assert_eq!(outgoing.recv_many(&mut batch, WRITE_BATCH).await, WRITE_BATCH);
+    let (mut read, mut write) = tokio::io::duplex(41);
+    let mut actual = vec![0; want.len()];
+    let mut seq = u32::MAX - 1;
+    let mut headers = Vec::new();
+    let (_, ()) = tokio::try_join!(
+        read.read_exact(&mut actual),
+        write_batch(&mut write, &batch, &mut seq, &mut headers)
+    ).unwrap();
+    assert_eq!(seq, next);
+    assert_eq!(actual, want);
+    assert!(headers.len() <= WRITE_BATCH * 26);
 }
 
 #[tokio::test]

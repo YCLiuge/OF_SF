@@ -84,7 +84,7 @@ def percentiles(milliseconds):
     samples = sorted(milliseconds)
     def rank(q):
         return round(samples[ceil(len(samples) * q) - 1], 3)
-    return dict(n=len(samples), median_ms=rank(.5), p95_ms=rank(.95), max_ms=rank(1))
+    return dict(n=len(samples), median_ms=rank(.5), p95_ms=rank(.95), p99_ms=rank(.99), max_ms=rank(1))
 
 
 def phase(actors, witnesses, controls, frames, hz, active, paced=False):
@@ -431,7 +431,7 @@ def exercise(args):
 if __name__ == "__main__":
     parser = ArgumentParser()
     parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--legacy", type=Path, default=ROOT.parent / "OF_SF/OverField-Server")
+    parser.add_argument("--legacy", type=Path, default=ROOT.parent / "OverField-Server")
     parser.add_argument("--before", action="store_true", help="Assert the previous release's broadcast and stop defects")
     parser.add_argument("--observers", type=int, default=6)
     parser.add_argument("--frames", type=int, default=80)

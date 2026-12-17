@@ -9,6 +9,8 @@ from threading import Barrier
 from time import perf_counter, sleep
 from types import SimpleNamespace
 import os
+import hashlib
+import json
 import secrets
 import socket
 import sys
@@ -75,6 +77,9 @@ def loop_test(players, before):
     for p in players:
         ids = [v.action_id for name, v in p.drain() if name == "SendActionNotice"]
         assert ids == ([] if p is outside else [3385, 3385, 3385, 0]), ids
+    return dict(target_hz=50, requests_each=count, per_recipient_starts=by_member[0][0],
+                per_recipient_poses=by_member[0][1], other_room_events=0,
+                same_room_ping=percentiles(sum(timings[1:-1], [])), control_ping=percentiles(timings[-1]))
 
 
 def boundaries(players):
@@ -114,6 +119,55 @@ def boundaries(players):
     assert not [v for k, v in actor.drain() if k == "SendActionNotice"]
     friend.move_room(1)
     print("PASS independent players, zero packets, stop/restart, alternating events, Mod fields and departure")
+
+
+def selections(players, legacy, unpaced):
+    actor, *observers, outside = players
+    music = json.loads((legacy / "resources/data/PlazaMusic.json").read_bytes())
+    actor.call("ChangeMusicalItem", musical_item_instance_id=music["instruments"][0])
+    song = music["notes"][0]
+    for player in players:
+        player.drain()
+    starts = []
+    origin = perf_counter()
+    for i in range(100):
+        sleep(max(0, origin + .01 * i - perf_counter()))
+        actor.call("PopEmoji", emoji_id=101)
+        starts.append(actor.call("PlayMusicNote", music_note_id=song).start_time)
+    elapsed = perf_counter() - origin
+    assert len(starts) == 100
+    assert all(a <= b for a, b in zip(starts, starts[1:]))
+    expected = list(dict.fromkeys(starts))
+    counts = []
+    for p in players:
+        events = p.drain()
+        emoji = [v.from_player_id for k, v in events if k == "PopEmojiNotice"]
+        heard = [a.player.playing_music_note.start_time
+                 for k, v in events if k == "ServerSceneSyncDataNotice" for row in v.data
+                 if row.player_id == actor.uid for a in row.server_data
+                 if a.action_type == p.wire.pb.SceneActionType_UPDATE_MUSICAL_ITEM]
+        if p is outside:
+            assert not emoji and not heard
+            continue
+        assert heard == expected and set(emoji) == {actor.uid}, (heard, expected, emoji)
+        counts.append((len(emoji), len(heard)))
+        if unpaced:
+            assert len(emoji) == 100 and len(heard) >= 80
+        else:
+            assert all(2 <= n <= 2 + int(elapsed / .2) for n in (len(emoji), len(heard)))
+        if p is actor:
+            print(f"100 emoji + 100 song starts in {elapsed:.3f}s, per same-room client "
+                  f"{len(emoji)} emoji and {len(heard)} song notices; other room 0")
+    actor.call("PlayMusicNote")
+    sleep(.005)
+    assert actor.call("PlayMusicNote", music_note_id=song).start_time > starts[-1]
+    actor.call("PlayMusicNote")
+    for player in players:
+        player.drain()
+    assert len(set(counts)) == 1
+    return dict(target_hz=100, seconds=round(elapsed, 3), requests_each=100,
+                per_recipient_emoji=counts[0][0], per_recipient_songs=counts[0][1],
+                other_room_events=0)
 
 
 def fireworks(players, admin, token):
@@ -158,8 +212,8 @@ def exercise(args):
     sys.path.insert(0, str(args.legacy / "tests"))
     from test_game_realm import MsgId, join_after_intro, login, pb
     from local_game_wire import encode, receive_buffered
-    names = ("SendActionNotice", "SceneInterActionPlayStatusNotice", "ServerSceneSyncDataNotice",
-             "FireworksStartNotice")
+    names = ("SendActionNotice", "SceneInterActionPlayStatusNotice", "ServerSceneSyncDataNotice", "PopEmojiNotice",
+             "FireworksStartNotice", "LifeSkillLevelUpNotice")
     wire = SimpleNamespace(ids=MsgId, pb=pb, encode=encode, receive=receive_buffered,
                            notices={getattr(MsgId, n): n for n in names})
     with ExitStack() as stack:
@@ -172,6 +226,13 @@ def exercise(args):
         stack.enter_context(native_process(args.binary.resolve(), args.legacy / "resources", env, http, game))
         tickets = Path(stack.enter_context(TemporaryDirectory())) / "tickets"
         fixture(query, tickets, args.observers + 2, args.observers + 1)
+        if args.study_test:
+            assert args.observers >= 1
+            # Synthetic fixture role 1 has completed a study while offline.
+            # Role 2 is still learning. The remaining roles have no study.
+            query("""INSERT INTO of_native_life_study(uid,kind,skill,level,start,due)
+                     VALUES (1000001,3,34300,0,1,2),
+                            (1000002,3,34300,0,1,4102444800)""")
         players = []
         for ticket in tickets.read_text().splitlines():
             sock, _, uid = login(game, ticket)
@@ -180,9 +241,17 @@ def exercise(args):
             p = Player(sock, uid, wire, stack)
             players.append(p)
             p.move_room(2 if len(players) == args.observers + 2 else 1)
-        loop_test(players, args.before)
+        if args.study_test:
+            from rust_action_latency import check_study
+            return check_study(players, query)
+        if args.diagnose:
+            from rust_action_latency import diagnose
+            return diagnose(players, query, admin, token, args)
+        metrics = dict(binary_sha256=hashlib.sha256(args.binary.read_bytes()).hexdigest(),
+                       observers=args.observers, actions=loop_test(players, args.before))
         if not args.before:
             boundaries(players)
+            metrics["selections"] = selections(players, args.legacy, args.unpaced_selection)
         fireworks(players, admin, token)
         if not args.before:
             code, data = request(admin, "GET", "/admin/v1/operations/realm.telemetry", token)
@@ -190,14 +259,24 @@ def exercise(args):
             result = data["result"]
             starts = next(s for s in result["scene_fanout"]["notices"] if s["id"] == 2160)
             assert starts["notices"] == starts["recipient_offers"] == 2 * len(players), starts
+            metrics["fireworks"] = starts
             assert set(result["network"]["slow_stages"]) == {"dispatch", "session_gate", "socket_write", "pong_queue"}
+        if args.output:
+            args.output.write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument("--legacy", type=Path, default=ROOT.parent / "OF_SF/OverField-Server")
+    parser.add_argument("--legacy", type=Path, default=ROOT.parent / "OverField-Server")
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/of-game-server.exe")
     parser.add_argument("--pg-bin", type=Path, default=ROOT / ".local/pg/bin")
     parser.add_argument("--observers", type=int, default=12)
+    parser.add_argument("--output", type=Path)
+    parser.add_argument("--diagnose", action="store_true",
+                        help="Compare idle/action ping tails, staggered senders and server delay counters")
+    parser.add_argument("--idle-first", action="store_true", help="Diagnose the cold start without sending actions")
+    parser.add_argument("--study-test", action="store_true", help="Check that only due lessons run a transaction on first ping")
     parser.add_argument("--before", action="store_true")
+    parser.add_argument("--unpaced-selection", action="store_true",
+                        help="Check a pre-pacing build for repeated emoji and music announcements")
     exercise(parser.parse_args())

@@ -14,6 +14,7 @@ use tokio::time::timeout;
 use crate::transport::{connect, read_line, transfer};
 
 const PREVIEW: &str = "/local/v1/accounts/import-preview";
+pub const IMPORT_PREVIEW_LIMIT: usize = 8 * 1024 * 1024;
 const HEADER_LIMIT: usize = 8192;
 const WINDOW: Duration = Duration::from_secs(60);
 
@@ -148,7 +149,7 @@ fn request(head: &[u8], direct: bool) -> Result<Request, u16> {
     }
     let length = len.parse::<usize>().map_err(|_| 413u16)?;
     let maximum = match path {
-        PREVIEW => 2 * 1024 * 1024,
+        PREVIEW => IMPORT_PREVIEW_LIMIT,
         "/local/v1/accounts/change-password" => 4096,
         _ => 2048,
     };
@@ -373,5 +374,15 @@ mod tests {
             assert!(!allowed("POST", &format!("{path}/")));
         }
         assert!(!allowed("POST", "/local/v1/accounts/mod-other"));
+    }
+
+    #[test]
+    fn larger_body_is_reserved_for_save_preview() {
+        let head = |path, len| format!(
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: {len}\r\n\r\n"
+        );
+        assert!(request(head(PREVIEW, IMPORT_PREVIEW_LIMIT).as_bytes(), false).is_ok());
+        assert!(matches!(request(head(PREVIEW, IMPORT_PREVIEW_LIMIT + 1).as_bytes(), false), Err(413)));
+        assert!(matches!(request(head("/local/v1/accounts/login", 2049).as_bytes(), false), Err(413)));
     }
 }

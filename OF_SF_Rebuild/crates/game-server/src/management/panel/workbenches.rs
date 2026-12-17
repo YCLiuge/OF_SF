@@ -47,6 +47,13 @@ const WORKBENCHES: &[Workbench] = &[
         Operations(&["realm.telemetry"]),
     ),
     view(
+        "sakura",
+        "游戏线路与流量",
+        MONITOR,
+        "Sakura FRP 玩家入口、单线用量与账号流量",
+        Operations(&["sakura.lines"]),
+    ),
+    view(
         "duty",
         "在线值班",
         MONITOR,

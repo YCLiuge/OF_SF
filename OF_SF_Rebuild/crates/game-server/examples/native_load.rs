@@ -2,6 +2,8 @@
 #[allow(dead_code)]
 #[path = "../src/proto.rs"]
 mod pb;
+#[path = "native_load/accounting.rs"]
+mod accounting;
 
 use anyhow::{bail, ensure, Context, Result};
 use prost::Message;
@@ -102,6 +104,7 @@ impl<R: AsyncRead + Unpin> Input<R> {
 struct Config {
     burst: bool,
     campaign: bool,
+    actions: bool,
     single: Option<usize>,
     addr: SocketAddr,
     source: IpAddr,
@@ -117,6 +120,11 @@ impl Config {
         self.rounds * if self.single.is_some() { 1 } else { 3 }
     }
     fn op(self, i: usize, turn: usize) -> usize {
+        // In scene mode each source's last movement fences both broadcasts
+        // on all recipient streams. Read through that position for every actor.
+        if self.actions {
+            return [1, 2, 0][turn % 3];
+        }
         self.single.unwrap_or_else(|| operation(i,turn))
     }
     fn round(self, turn: usize) -> usize {
@@ -145,6 +153,7 @@ struct Samples {
     planned: [Vec<u64>; 3],
     lag: Vec<u64>,
     notices: usize,
+    scene_counts: Vec<(usize, Vec<[usize; 2]>)>,
     per_second: Vec<usize>,
 }
 impl Samples {
@@ -155,6 +164,7 @@ impl Samples {
         }
         self.lag.append(&mut other.lag);
         self.notices += other.notices;
+        self.scene_counts.append(&mut other.scene_counts);
         if other.per_second.len() > self.per_second.len() {
             self.per_second.resize(other.per_second.len(), 0);
         }
@@ -172,6 +182,7 @@ async fn emit<W: AsyncWrite + Unpin>(
     start: Instant,
     issued: &Starts,
 ) -> Result<()> {
+    let mut progress = accounting::Progress::begin();
     for (turn, stamp) in issued.iter().enumerate() {
         let when = due(start, c, i, turn);
         if when > Instant::now() {
@@ -181,6 +192,7 @@ async fn emit<W: AsyncWrite + Unpin>(
         let id = (100 + turn) as u32;
         let kind = c.op(i, turn);
         stamp.set(Instant::now()).expect("new sample");
+        progress.attempted += 1;
         match kind {
             0 => {
                 send(
@@ -203,6 +215,13 @@ async fn emit<W: AsyncWrite + Unpin>(
                 )
                 .await?
             }
+            1 if c.actions => send(w, 1967, id, pb::SendActionReq { action_id: 3385 }).await?,
+            2 if c.actions => {
+                send(w, 1919, id, pb::SceneInterActionPlayStatusReq {
+                    action_status: Some(pb::ScenePlayerActionStatus { id: 39, ..Default::default() }),
+                    push_type: 1,
+                }).await?
+            }
             1 => {
                 send(
                     w,
@@ -217,6 +236,7 @@ async fn emit<W: AsyncWrite + Unpin>(
             }
             _ => send(w, 1213, id, pb::GetArchiveInfoReq { key: KEY.into() }).await?,
         }
+        progress.written += 1;
     }
     Ok(())
 }
@@ -229,7 +249,9 @@ async fn observe<R: AsyncRead + Unpin>(
     issued: &Starts,
 ) -> Result<Samples> {
     let mut out = Samples::default();
+    let mut progress = accounting::Progress::begin();
     let movement=c.single.is_none_or(|op|op==0);
+    let mut counts = vec![[0_usize; 2]; if c.actions { c.group } else { 0 }];
     let mut notices = vec![false; if movement { c.group * c.rounds } else { 0 }];
     let mut replies = vec![false; c.turn_count()];
     let mut acknowledged = 0;
@@ -268,12 +290,43 @@ async fn observe<R: AsyncRead + Unpin>(
                 ensure!(!*item, "duplicate movement delivery");
                 *item = true;
                 out.notices += 1;
+                progress.deliveries += 1;
                 if j != i {
                     continue;
                 }
-                if c.single.is_some(){round}else{round * 3 + (0..3).find(|&phase| operation(i, phase) == 0).unwrap()}
+                if c.single.is_some(){round}else{round * 3 + (0..3).find(|&phase| c.op(i, phase) == 0).unwrap()}
             }
-            1212 | 1214 => {
+            1970 | 1922 if c.actions => {
+                ensure!(h.packet_id == 0, "numbered action notice");
+                let (source, kind) = if h.msg_id == 1970 {
+                    let value = pb::SendActionNotice::decode(bytes.as_slice())?;
+                    ensure!(value.status == 1 && value.action_id == 3385, "invalid action");
+                    (value.from_player_id, 0)
+                } else {
+                    let value = pb::SceneInterActionPlayStatusNotice::decode(bytes.as_slice())?;
+                    ensure!(value.status == 1 && value.push_type == 1
+                        && value.action_status.is_some_and(|v| v.id == 39), "invalid pose");
+                    (value.player_id, 1)
+                };
+                let j = source.checked_sub(BASE).context("unexpected scene actor")? as usize;
+                ensure!(j / c.group == i / c.group, "action leaked outside room");
+                counts[j % c.group][kind] += 1;
+                continue;
+            }
+            1968 | 1920 if c.actions => {
+                let turn = h.packet_id.checked_sub(100).context("unexpected scene reply ID")? as usize;
+                ensure!(turn < replies.len() && c.op(i, turn) == if h.msg_id == 1968 { 1 } else { 2 },
+                    "incorrect scene reply");
+                let status = if h.msg_id == 1968 {
+                    pb::SendActionRsp::decode(bytes.as_slice())?.status
+                } else {
+                    pb::SceneInterActionPlayStatusRsp::decode(bytes.as_slice())?.status
+                };
+                progress.rejected += usize::from(status != 1);
+                ensure!(status == 1, "action rejected, status {status}");
+                turn
+            }
+            1212 | 1214 if !c.actions => {
                 let turn = h
                     .packet_id
                     .checked_sub(100)
@@ -310,6 +363,7 @@ async fn observe<R: AsyncRead + Unpin>(
         let sent = *issued[turn].get().context("reply received before issue")?;
         let planned = due(start, c, i, turn);
         let op = c.op(i, turn);
+        progress.confirm(received - sent, received - planned, sent - planned);
         out.actual[op].push((received - sent).as_micros() as u64);
         out.planned[op].push((received - planned).as_micros() as u64);
         out.lag.push((sent - planned).as_micros() as u64);
@@ -320,6 +374,10 @@ async fn observe<R: AsyncRead + Unpin>(
             }
             out.per_second[bucket] += 1;
         }
+    }
+    if c.actions {
+        ensure!(counts.iter().flatten().all(|n| (1..=c.rounds).contains(n)), "missing or extra scene notice");
+        out.scene_counts.push((i / c.group, counts));
     }
     Ok(out)
 }
@@ -487,14 +545,15 @@ async fn run() -> Result<Value> {
     }
     let a: Vec<String> = env::args().skip(1).collect();
     ensure!(
-        a.len() == 8 || (a.len()==9 && matches!(a[8].as_str(),"burst"|"campaign"|"writes"|"reads"|"movement")),
-        "native_load GAME_ADDR TICKETS_FILE GROUP ROUNDS RATE ADMISSIONS SOURCE_IP FIRST_PORT [burst|campaign|writes|reads|movement]"
+        a.len() == 8 || (a.len()==9 && matches!(a[8].as_str(),"burst"|"campaign"|"writes"|"reads"|"movement"|"actions"|"counted-actions")),
+        "native_load GAME_ADDR TICKETS_FILE GROUP ROUNDS RATE ADMISSIONS SOURCE_IP FIRST_PORT [burst|campaign|writes|reads|movement|actions|counted-actions]"
     );
     let tickets = std::fs::read_to_string(&a[1])?;
     let tokens = tickets.lines().map(str::to_owned).collect::<Vec<_>>();
     let c = Config {
         burst: a.get(8).is_some_and(|s| matches!(s.as_str(),"burst"|"campaign")),
         campaign: a.get(8).is_some_and(|s| s == "campaign"),
+        actions: a.get(8).is_some_and(|s| s == "actions" || s == "counted-actions"),
         single: a.get(8).and_then(|s|["movement","writes","reads"].iter().position(|v|*v==s)),
         addr: a[0].parse()?,
         players: tokens.len(),
@@ -516,6 +575,9 @@ async fn run() -> Result<Value> {
             && batch > 0,
         "invalid benchmark dimensions"
     );
+    if a.get(8).is_some_and(|s| s == "counted-actions") {
+        accounting::enable(c.players * c.turn_count(), c.players * c.rounds * c.group);
+    }
     ensure!(
         usize::from(c.first_port) + c.players <= 65536,
         "source ports exceed available range"
@@ -556,6 +618,9 @@ async fn run() -> Result<Value> {
             fence.send(true)?;
             for _ in 0..c.players {fenced.recv().await.context("fence missing")?;}
             let start=Instant::now()+Duration::from_millis(50);
+            if accounting::active() {
+                eprintln!("native_load: ready");
+            }
             begin.send(Some(start))?;
             let mut all=Samples::default();
             for _ in 0..c.players {all.append(done.recv().await.context("reports missing")?);}
@@ -572,7 +637,7 @@ async fn run() -> Result<Value> {
                                  "send_lag_ms":percentiles(&mut all.lag)}));
             }
             let ops=c.players*c.turn_count();
-            let names=["movement","set","get"];
+            let names=if c.actions {["movement","action","pose"]} else {["movement","set","get"]};
             let mut measured=json!({});
             for (j,name) in names.iter().enumerate() {
                 if c.single.is_some_and(|op|op!=j) {continue;}
@@ -584,6 +649,19 @@ async fn run() -> Result<Value> {
                       "completed_requests":ops,"actual_rps":(ops as f64/elapsed).round(),"steady_seconds":elapsed,
                       "admission_seconds":admission.as_secs_f64(),"verified_movement_deliveries":all.notices,
                       "send_lag_ms":percentiles(&mut all.lag),"latency":measured});
+            if c.actions {
+                ensure!(all.scene_counts.len()==c.players, "missing action observers");
+                all.scene_counts.sort_unstable_by_key(|v| v.0);
+                for (index, room) in all.scene_counts.chunks_exact(c.group).enumerate() {
+                    ensure!(room[0].0 == index && room.iter().all(|v| v == &room[0]),
+                        "recipients disagree on actions in room {index}");
+                }
+                summary["mode"]=json!("scene-actions");
+                for (kind, key) in ["verified_action_deliveries", "verified_pose_deliveries"].iter().enumerate() {
+                    let count = all.scene_counts.iter().flat_map(|v| &v.1).map(|n| n[kind]).sum::<usize>();
+                    summary[*key]=json!(count);
+                }
+            }
             if let Some(op)=c.single {
                 summary["mode"]=json!(["paced-movement","paced-sets","database-reads"][op]);
                 if op==1 {summary["commit_ack_per_second"]=json!(all.per_second);}
@@ -591,6 +669,11 @@ async fn run() -> Result<Value> {
             Ok(summary)
         } => answer,
         joined=clients.join_next()=> {
+            if accounting::active() {
+                // Wait for every producer/receiver to release its current
+                // counters before reporting a partial run.
+                clients.shutdown().await;
+            }
             joined.context("no clients")???;
             bail!("client exited before receiving release");
         }
@@ -604,7 +687,15 @@ async fn run() -> Result<Value> {
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() -> Result<()> {
-    let result = timeout(Duration::from_secs(900), run()).await??;
-    println!("{}", serde_json::to_string_pretty(&result)?);
+    let result = timeout(Duration::from_secs(900), run()).await?;
+    if accounting::active() {
+        let mut report = result.as_ref().cloned().unwrap_or_else(|_| json!({}));
+        report["partial"] = json!(result.is_err());
+        report["accounting"] = accounting::report();
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        result?;
+    } else {
+        println!("{}", serde_json::to_string_pretty(&result?)?);
+    }
     Ok(())
 }

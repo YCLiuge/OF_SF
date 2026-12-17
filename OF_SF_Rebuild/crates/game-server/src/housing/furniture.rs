@@ -270,6 +270,13 @@ impl Housing {
         if packet.packet_id != 0 {
             sqlx::query("INSERT INTO of_native_home_receipts VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(player,epoch,room,msg,packet) DO UPDATE SET request=EXCLUDED.request,response=EXCLUDED.response").bind(uid).bind(p.player.epoch).bind(ch).bind(msg as i32).bind(i64::from(packet.packet_id)).bind(&packet.body[..]).bind(&r.body[..]).execute(&mut *tx).await?;
         }
+        // A repeated placement can have a fresh request number. Keep its
+        // receipt and reply, but don't re-read or republish the entire room.
+        if msg == 1681 && r.notice.is_none() {
+            tx.commit().await?;
+            crate::telemetry::action_repeat(p.player.uid, msg);
+            return Ok(p.send(msg + 1, packet.packet_id, r.body)?);
+        }
         let active = Self::public_active(&mut tx, key).await?;
         let public = if active {
             Some(self.snapshot(&mut tx, p, key).await?.0)
@@ -291,29 +298,26 @@ impl Housing {
             s.vacate_chairs(key, &self.seats.handles(fid, item));
         }
         self.activity.lock().unwrap().insert(p.player.uid);
-        if let Some(bag) = r.bag {
-            send(
-                p,
-                1400,
-                0,
-                pb::PackNotice {
-                    status: 1,
-                    items: vec![bag],
-                    ..Default::default()
-                },
-            )?
-        }
-        if let Some(item) = release {
-            release_notice(p, item, 1)?;
-        }
-        for (id, body) in r.progress {
-            p.send(id, 0, body.into())?;
-        }
-        p.send(msg + 1, packet.packet_id, r.body)?;
+        // The commit is already visible. A closing owner must not suppress
+        // the observer notice. Keep the owner's reply before the live update.
+        let delivered = (|| -> Result<()> {
+            if let Some(bag) = r.bag {
+                send(p, 1400, 0, pb::PackNotice {
+                    status: 1, items: vec![bag], ..Default::default()
+                })?;
+            }
+            if let Some(item) = release {
+                release_notice(p, item, 1)?;
+            }
+            for (id, body) in r.progress {
+                p.send(id, 0, body.into())?;
+            }
+            Ok(p.send(msg + 1, packet.packet_id, r.body)?)
+        })();
         if let Some((id, body, exclude)) = r.notice {
             s.publish_room(key, id, body, exclude.then_some(p.player.uid))
         }
-        Ok(())
+        delivered
     }
     async fn place(
         &self,
@@ -343,7 +347,16 @@ impl Housing {
         } else {
             next(tx, ch).await?
         };
-        if self.chair_ids.contains(&fid) {
+        // Both the positive furniture alias and any secondary seat controllers
+        // must stay distinct from public stage chairs.
+        if self.chair_ids.contains(&fid)
+            || residents::ferris_wheel_seats(key, fid).is_some()
+            || self
+                .seats
+                .handles(fid, item)
+                .into_iter()
+                .any(|id| residents::ferris_wheel_seats(key, id).is_some())
+        {
             return fail(1709);
         }
         let other: bool = sqlx::query_scalar(
@@ -404,7 +417,11 @@ impl Housing {
             pos: Some(req.pos.unwrap_or_default()),
             rotation: Some(req.rot.unwrap_or_default()),
         };
-        sqlx::query("INSERT INTO of_native_home_furniture VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(room,fid) DO UPDATE SET data=EXCLUDED.data").bind(ch).bind(fid).bind(uid).bind(i64::from(item)).bind(points).bind(detail.encode_to_vec()).execute(&mut **tx).await?;
+        let changed = sqlx::query("INSERT INTO of_native_home_furniture VALUES($1,$2,$3,$4,$5,$6)
+            ON CONFLICT(room,fid) DO UPDATE SET data=EXCLUDED.data
+            WHERE of_native_home_furniture.data IS DISTINCT FROM EXCLUDED.data")
+            .bind(ch).bind(fid).bind(uid).bind(i64::from(item)).bind(points)
+            .bind(detail.encode_to_vec()).execute(&mut **tx).await?.rows_affected() != 0;
         Ok(ResultFrame {
             status: 1,
             body: pb::PlaceFurnitureRsp {
@@ -420,7 +437,7 @@ impl Housing {
             } else {
                 vec![]
             },
-            notice: Some((
+            notice: changed.then(|| (
                 1696,
                 pb::SceneGardenFurnitureUpdateNotice {
                     status: 1,

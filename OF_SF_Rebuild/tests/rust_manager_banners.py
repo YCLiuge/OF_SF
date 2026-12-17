@@ -6,9 +6,17 @@ from uuid import uuid4
 
 def verify_browser(js, wait, query):
     from admin_console_browser_checks import _change, _click_btn
+    assert js("document.getElementById('publish-banners').hidden")
+    assert js("!document.querySelector('#publish-banners form')")
+    _click_btn(js, wait, '游戏横幅')
     field = 'input[placeholder="输入玩家在游戏内看到的横幅文字"]'
     wait(lambda: js("!!document.querySelector('input[type=datetime-local]')"))
     _change(js, field, '浏览器即时横幅')
+    _click_btn(js, wait, '登录公告')
+    assert js("document.getElementById('publish-banners').hidden")
+    assert js("!document.getElementById('publish-notices').hidden")
+    _click_btn(js, wait, '游戏横幅')
+    assert js("document.querySelector('#publish-banners input').value==='浏览器即时横幅'")
     _click_btn(js, wait, '提交横幅')
     wait(lambda: query("SELECT state FROM of_native_banners WHERE message='浏览器即时横幅'") == ['sent'])
     _change(js, field, '浏览器定时横幅')
@@ -21,6 +29,9 @@ def verify_browser(js, wait, query):
     wait(lambda: query("SELECT state FROM of_native_banners WHERE message='浏览器定时横幅'") == ['cancelled'])
     _click_btn(js, wait, '发送两分钟更新预告')
     wait(lambda: query('SELECT count(*) FROM of_native_update_warning') == ['1'])
+    _click_btn(js, wait, '版本分发')
+    assert js("!document.getElementById('publish-releases').hidden")
+    _click_btn(js, wait, '登录公告')
 
 
 def history(op, owner):

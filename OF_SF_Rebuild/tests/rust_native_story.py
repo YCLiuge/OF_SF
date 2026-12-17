@@ -254,6 +254,8 @@ def run(args):
             for reward_id, amount in ((1001, 100), (1002, 1000)):
                 gift = request(c, "GamePlayReward", 55, reward_id=reward_id, num=1)[0]
                 assert gift.status == 1 and gift.dynamic_treasure_box_info.box_id == reward_id + 2000
+                retry = request(c, "GamePlayReward", 56, reward_id=reward_id, num=1)[0]
+                assert retry == gift  # one unclaimed chest per template
                 chest(gift.dynamic_treasure_box_info.index, 1, amount)
             assert request(c, "Tutorial", 8, tutorial_id=9)[0].status == 1
             assert request(c, "Tutorial", 9, tutorial_id=9)[0].status == 1
@@ -264,6 +266,11 @@ def run(args):
             assert any(q.quest_id == 100011 for q in main.quest_detail.quests)
             assert request(c, "ChangeSceneChannel", 11, scene_id=9999)[0].status == 1
             next_msg(c, MsgId.SceneDataNotice, pb.SceneDataNotice)
+            for reward, expected in ((1001, pb.StatusCode_BAD_REQ), (1002, pb.StatusCode_BAD_REQ),
+                                     (4000, pb.StatusCode_CFG_NOT_FOUND)):
+                refused = request(c, "GamePlayReward", 70, reward_id=reward, num=1)[0]
+                assert refused.status == expected and not refused.items
+                assert not refused.HasField("dynamic_treasure_box_info")
             assert not request(c, "GamePlayReward", 12, reward_id=1003, num=1)[0].items
             assert request(c, "AcceptQuest", 13, **story)[0].quest.quest_id == 100011
             assert request(c, "NpcTalk", 14, id=11000111)[0].status == 3

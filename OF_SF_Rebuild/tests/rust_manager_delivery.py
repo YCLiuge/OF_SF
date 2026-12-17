@@ -145,7 +145,7 @@ if __name__ == "__main__":
     parser.add_argument("--binary", type=Path, default=ROOT / "target/release/of-game-server.exe")
     parser.add_argument("--mod-binary", type=Path, default=ROOT / "target/release/of-mod-service.exe")
     parser.add_argument("--pg-bin", type=Path, default=ROOT / ".local/pg/bin")
-    parser.add_argument("--resources", type=Path, default=ROOT.parent / "OF_SF/OverField-Server/resources")
+    parser.add_argument("--resources", type=Path, default=ROOT.parent / "OverField-Server/resources")
     parser.add_argument("--screenshots", type=Path)
     args = parser.parse_args()
     exercise(args.binary, args.mod_binary, args.pg_bin, args.resources, args.screenshots)

@@ -13,12 +13,12 @@ pub(super) const TABLES: &[&str] = &[
 ];
 const LIMITS: [(&str, usize); 7] = [
     ("heroes", 100),
-    ("quests", 1800),
+    ("quests", 6000),
     ("chapters", 100),
-    ("achievements", 14000),
-    ("stacks", 12000),
+    ("achievements", 32_000),
+    ("stacks", super::STACK_LIMIT),
     ("outfits", 3500),
-    ("gear", 2200),
+    ("gear", super::GEAR_LIMIT),
 ];
 const EXTRA: &[&str] = &[
     "format",

@@ -1,4 +1,27 @@
-# Rust 主服与原服对照回归
+# 选择 Rust 回归用例
+
+[工程首页](../README.md) · [结果与边界](../REVIEW.md) · [主服运行](../RUST_SERVER.md)
+
+## 从本次改动选测试
+
+这些脚本可能新建数据库、启动主服、使用端口或打开测试浏览器。使用隔离环境与合成角色。已有结果见 [协议与广播](../crates/game-server/GAME_RUNTIME_REVIEW.md) 和 [长测与撤压](../crates/game-server/ENDURANCE_RECOVERY.md)。
+
+| 改动 | 首先运行或阅读 | 追加对照 |
+| --- | --- | --- |
+| 首屏、角色、同场投递 | [游戏回归入口](rust_game_regression.py) 的 `scene` 组 · [可见性](rust_scene_visibility.py) | 静止、换频、断线、重连和慢接收者 |
+| 管理权限、线路 | [管理员委派](rust_manager_delegation.py) · [模拟线路](rust_manager_sakura.py) | [浏览器线路页](rust_manager_lines_browser.py) · [独立负载](rust_manager_isolation.py) |
+| 游戏下载和受管发布 | [内容调速](rust_manager_delivery.py) · [发布](rust_mod_publish.py) | [发布工作台](rust_manager_mod_browser.py) · [下载对象](../tools/test_game_delivery.py) |
+| 表情、画架与房间 | [作者命令对照](rust_realtime_author.py) · [角色绑定](rust_mod_bridge.py) | 双端原生表情栏、不同频道、第三人、离开与重新进入 |
+| 容量和长期稳定性 | [容量脚本](rust_game_capacity.py) | 先核对负载工具、数据库与时钟。用专项报告记录失败、撤压和恢复 |
+
+以下示例从工程根目录运行。`$game` 指向已编译的测试主程序，`$legacy` 指向授权的原版对照工程根，`$pgBin` 指向隔离 PostgreSQL 工具目录，`$report` 是本次新结果文件。
+
+```powershell
+python -B tests/rust_game_regression.py --binary $game --legacy $legacy --pg-bin $pgBin --groups scene --output $report
+python -B tests/rust_manager_sakura.py --binary $game --pg-bin $pgBin --resources (Join-Path $legacy 'resources')
+```
+
+`--groups` 还支持 `game`、`load`、`story`、`federation` 和 `relay`。它们的额外输入和耗时不同，逐组检查。下文保留当时的基线、脚本索引和旧服未通过断言。
 
 ## 2026-12-12 万人本机回归
 
@@ -72,7 +95,7 @@ JSON 中 `runtime.shared`、`runtime.compat_input`、`runtime.supervisor` 分别
 
 ## 2026-12-07 本机结果
 
-对工作区原服的 120 个默认入口分别执行。本次使用内置 Windows Python、debug 版本 Rust 场景库和本地原服资源。113 个用例经过重构服务入口并通过，其中实际启动了 247 次共享输入服务、1 次兼容输入服务、3 个重构主管子进程。资源快照用例通过其独立组件校验。默认入口没有报告缺失外部依赖。另有 6 项在重构版与未修改的原服上均失败，两边落在同一条用例断言。[逐项测试结果](results/native-2026-12-07.json)
+对工作区原服的 120 个默认入口分别执行。本次使用内置 Windows Python、debug 版本 Rust 场景库和本地原服资源。113 个用例经过重构服务入口并通过，其中实际启动了 247 次共享输入服务、1 次兼容输入服务、3 个重构主管子进程。资源快照用例通过其独立组件校验。默认入口没有报告缺失外部依赖。另有 6 项在重构版与未修改的原服上均失败，两边落在同一条用例断言。可按上方命令在独立本机环境生成新报告。
 
 | 原服用例 | 首个未通过的用例断言 |
 |---|---|

@@ -23,6 +23,14 @@ def exercise(legacy,peer,dsn,pb,connect):
         native=pb.ItemDetail(main_item=pb.ItemInfo(item_id=clothes,item_tag=21,outfit=pb.Outfit(outfit_id=clothes,dye_schemes=[pb.OutfitDyeScheme(is_un_lock=True)])))
         query(f"INSERT INTO of_native_econ_items VALUES({uid},false,{clothes},decode('{native.SerializeToString().hex()}','hex')) ON CONFLICT(uid,instance,item_key) DO UPDATE SET payload=excluded.payload")
         for item,n in [(401,3),(404,1),(102,100),(108,100)]:set_balance(item,n)
+        channel=pb.CommonParam(param_type=pb.COMMON_PARAM_TYPE_INT,int_value=2)
+        original_channel=call(peer.stream,"GenericGameA",201,generic_msg_id=8)
+        assert original_channel.status==1 and original_channel.generic_msg_id==8
+        assert list(original_channel.params)==[pb.CommonParam(param_type=pb.COMMON_PARAM_TYPE_INT)]
+        rejected=call(peer.stream,"GenericGameA",202,generic_msg_id=9)
+        assert rejected.status==pb.StatusCode_BAD_REQ and rejected.generic_msg_id==9
+        updated=call(peer.stream,"GenericGameA",203,generic_msg_id=9,params=[channel])
+        assert updated.status==1 and updated.generic_msg_id==9 and list(updated.params)==[channel]
         a=request("OutfitDyeUnlockIndex",10,index=1)
         assert a.status==1 and request("OutfitDyeUnlockIndex",10,index=1)==a
         assert request("OutfitDyeUnlockIndex",11,index=1).status==1405
@@ -41,8 +49,11 @@ def exercise(legacy,peer,dsn,pb,connect):
         assert request("OutfitDye",17,**params)==fixed
         assert (amount(404),amount(102))==(0,0)
         other,_=connect(True,"dye-witness")
+        assert call(other.stream,"GenericGameA",201,generic_msg_id=8)==original_channel
         assert call(other.stream,"OutFitDyeSave",18,outfit_id=clothes,pos=5,scheme_index=1,is_save_dye_result=True).status!=1
         peer.stream.close();peer,main=connect(False)
+        stored=call(peer.stream,"GenericGameA",201,generic_msg_id=8)
+        assert stored.status==1 and list(stored.params)==[channel]
         assert main.un_save_outfit_dye_scheme.pos==5 and main.un_save_outfit_dye_scheme.color==fixed.pos_color
         assert request("OutFitDyeSave",213,pos=6,scheme_index=1,is_save_dye_result=True).status==1404
         saved=request("OutFitDyeSave",18,pos=5,scheme_index=1,is_save_dye_result=True)

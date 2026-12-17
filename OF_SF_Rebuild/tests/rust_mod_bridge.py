@@ -17,18 +17,40 @@ import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from threading import Event
 from time import monotonic, sleep, time_ns
 from urllib.parse import urlsplit, urlunsplit
 from uuid import uuid4
 
 from archive_retirement import ROOT, connection
 from archive_roundtrip import of_rebuild, test_ports
-from websockets.sync.client import connect
+from websockets.sync.client import ClientConnection, connect
 import win32file
 import win32pipe
 
 
-def run(game_exe, mod_exe, legacy, protoc, tls=False, service_fixture_root=None):
+class OrderedHandshake(ClientConnection):
+    """Start reading after the HTTP upgrade request has left the TLS socket."""
+
+    def __init__(self, *args, **kwargs):
+        self.request_sent = Event()
+        super().__init__(*args, **kwargs)
+
+    def recv_events(self):
+        # On Windows a background OpenSSL read of TLS 1.3 session tickets can
+        # race the first write. Keep both gateways' real TLS settings intact.
+        self.request_sent.wait(timeout=10)
+        super().recv_events()
+
+    def send_data(self):
+        try:
+            super().send_data()
+        finally:
+            self.request_sent.set()
+
+
+def run(game_exe, mod_exe, legacy, protoc, tls=False, service_fixture_root=None, relay_ingress=None,
+        android_relay=False, pc_relay=False):
     base = os.environ["OFSF_DATABASE_URL"]
     assert urlsplit(base).hostname == "127.0.0.1", "use an isolated local PostgreSQL database"
     sid = next(csv.reader([subprocess.check_output(
@@ -41,7 +63,7 @@ def run(game_exe, mod_exe, legacy, protoc, tls=False, service_fixture_root=None)
     sequence = count(10001)
     of_rebuild.load_legacy(legacy)
     sys.path.insert(0, str(legacy / "tests"))
-    from test_game_realm import encode, join_after_intro, login, pb, receive
+    from test_game_realm import MsgId, encode, join_after_intro, login, pb, receive
     tls_context = None
 
     def open_tls(route, port=public):
@@ -63,7 +85,7 @@ def run(game_exe, mod_exe, legacy, protoc, tls=False, service_fixture_root=None)
                     return
             except OSError:
                 if proc.poll() is not None or monotonic() >= deadline:
-                    raise RuntimeError(log.read_text(errors="replace")[-4000:])
+                    raise RuntimeError(f"{log.stem} failed to start (exit={proc.poll()})")
                 sleep(.05)
 
     def recv_native(stream, number, cls, packet=None):
@@ -97,6 +119,23 @@ def run(game_exe, mod_exe, legacy, protoc, tls=False, service_fixture_root=None)
 
     with ExitStack() as stack:
         files = Path(stack.enter_context(TemporaryDirectory(dir=service_fixture_root)))
+        if android_relay:
+            assert tls and relay_ingress and not service_fixture_root
+            probe = ROOT / "tests/android_relay/AndroidRelay.csproj"
+            lib = ROOT.parent / "OF_SF_Launcher/android/game_mod/lib"
+            android = files / "probe"
+            # Build before acquiring any one-use tickets or opening game sessions.
+            build = dict(os.environ, DOTNET_CLI_HOME=str(files), APPDATA=str(files),
+                         DOTNET_CLI_TELEMETRY_OPTOUT="1", DOTNET_ADD_GLOBAL_TOOLS_TO_PATH="0",
+                         DOTNET_NOLOGO="1")
+            build.pop("OFSF_DATABASE_URL", None)
+            subprocess.run(["dotnet", "build", str(probe), "-c", "Release", "--source", str(lib),
+                            "--artifacts-path", str(files / "artifacts"), "--output", str(android),
+                            "-p:UseSharedCompilation=false", "--verbosity", "quiet"],
+                           check=True, env=build, timeout=90)
+            if pc_relay:
+                from pc_relay_probe import build_pc_probe
+                desktop = build_pc_probe(ROOT, files, build)
         proto = ROOT / "crates/mod-protocol/proto"
         subprocess.run([protoc, f"--proto_path={proto}", f"--python_out={files}",
                         "mod-extension-v1.proto", "mod-player-v1.proto"], check=True)
@@ -149,11 +188,24 @@ def run(game_exe, mod_exe, legacy, protoc, tls=False, service_fixture_root=None)
             )
         else:
             start("game", game_args, public if tls else http)
-            stop_mod = start("mod", [mod_exe, "realtime", "--listen", "127.0.0.1:0",
+            tcp_relay = restored_rt if relay_ingress else 0
+            stop_mod = start("mod", [mod_exe, "realtime", "--listen", f"127.0.0.1:{tcp_relay}",
                                      "--ws-listen", f"127.0.0.1:{ws_port}"], ws_port)
         if tls and not service_fixture_root:
+            # Assemble the legacy adapter in the disposable directory, never touch the source
+            # or a deployed listener. This also installs the production mod-bind allow-list.
+            adapter = ROOT / "compat/mod-ingress"
+            sys.path.insert(0, str(adapter))
+            stack.callback(sys.path.remove, str(adapter))
+            from stage_player_gateway import stage
+            (files / "player_gateway.py").write_bytes(stage((legacy / "app/player_gateway.py").read_bytes()))
+            shutil.copyfile(adapter / "player_gateway_mod.py", files / "player_gateway_mod.py")
+            ingress = ""
+            if relay_ingress:
+                ingress = f"127.0.0.1:{realtime_port}"
+                start("mod-ingress", [str(relay_ingress), "--listen", ingress], realtime_port)
             legacy_key = query("SELECT encode(key,'hex') FROM of_native_gateway_key")[0]
-            start("old-gateway", [sys.executable, "-c", """
+            start("old-gateway", [sys.executable, "-B", "-c", """
 import asyncio
 import os
 import sys
@@ -169,15 +221,17 @@ async def main():
         await server.serve_forever()
 
 asyncio.run(main())
-""", str(ROOT.parent / "OverField-Server/app"), str(legacy / "app"), str(legacy / "app/upstream"),
+""", str(files), str(legacy / "app"), str(legacy / "app/upstream"),
                  str(http), str(game),
                  str(old_gateway), str(certs / "server.pem"), str(certs / "server.key")],
-                  old_gateway, dict(env, OFSF_TEST_GATEWAY_KEY=legacy_key))
+                  old_gateway, dict(env, OFSF_TEST_GATEWAY_KEY=legacy_key, OFSF_MOD_PUBLIC_INGRESS=ingress))
 
         def grant_for(name):
             profile = post("register", username="mod-" + name, nickname="模组" + name,
                            password=secrets.token_urlsafe(24))
             return post("launch", slot=profile["slot"], ticket=profile["ticket"])
+
+        channels, nicknames = {}, {}
 
         def native(grant):
             if tls:
@@ -192,7 +246,9 @@ asyncio.run(main())
             else:
                 stream, _, uid = login(game, grant["ticket"])
                 stack.enter_context(closing(stream))
-            join_after_intro(stream)
+            main, plaza = join_after_intro(stream)
+            nicknames[uid] = main.player_name
+            channels[uid] = (plaza.data.channel_id, plaza.data.channel_label)
             return stream, uid
 
         grant_a, grant_b = grant_for("Alice"), grant_for("Bob")
@@ -212,10 +268,12 @@ asyncio.run(main())
             assert reply.HasField("ticket") and len(reply.ticket.ticket) == 32
             return reply.ticket.ticket
 
-        def session():
+        def session(port=public):
             if tls:
-                return connect(f"wss://localhost:{public}/mod/v1/session", ssl=tls_context,
-                               subprotocols=["ofsf.mod.player.v1"], compression=None)
+                ordered = os.name == "nt" and os.environ.get("OFSF_TEST_PARALLEL_TLS_HANDSHAKE") != "1"
+                return connect(f"wss://localhost:{port}/mod/v1/session", ssl=tls_context,
+                               create_connection=OrderedHandshake if ordered else ClientConnection,
+                               subprotocols=["ofsf.mod.player.v1"], compression=None, close_timeout=2)
             return connect(f"ws://127.0.0.1:{ws_port}/mod/v1/session",
                            subprotocols=["ofsf.mod.player.v1"], compression=None)
 
@@ -234,6 +292,17 @@ asyncio.run(main())
         if tls and not service_fixture_root:
             post("mod-bind", expected=(404,), account_port=old_gateway, direct=True, **control)
             post("mod-other", expected=(404,), account_port=old_gateway, **control)
+        # The WebSocket listener starts independently of the game pipe. Wait for a
+        # definitive IPC response without consuming or retrying a real one-use ticket.
+        deadline = monotonic() + 10
+        while True:
+            with session() as probe:
+                code = bind(probe, bytes(32)).failure.code
+            if code != player.ERROR_CODE_UNAVAILABLE:
+                assert code == player.ERROR_CODE_BIND_REQUIRED, code
+                break
+            assert monotonic() < deadline, "Mod game pipe not ready"
+            sleep(.2)
         broker_port = old_gateway if tls and not service_fixture_root else public
         launcher_ticket = post("mod-bind", account_port=broker_port, **control)
         assert launcher_ticket["expires_in_ms"] == 30_000
@@ -271,6 +340,77 @@ asyncio.run(main())
             assert receive_player(ws).binding_invalidated.reason.code == player.ERROR_CODE_BIND_REQUIRED
             assert query(f"SELECT seq FROM of_native_messages WHERE sender={author} AND origin_module='test-module'") == [str(receipt.message_id)]
 
+        if relay_ingress:
+            from rust_mod_relay import check_role_binding_compatibility, exercise
+            check_role_binding_compatibility(ipc)
+
+            def move(label, scene=9999, stream=b):
+                changed = game_call(stream, MsgId.ChangeSceneChannelReq,
+                                    pb.ChangeSceneChannelReq(scene_id=scene, channel_label=label),
+                                    MsgId.ChangeSceneChannelRsp, pb.ChangeSceneChannelRsp)
+                assert changed.status == pb.StatusCode_OK
+                current = recv_native(stream, MsgId.SceneDataNotice, pb.SceneDataNotice)
+                assert current.data.scene_id == scene and current.data.channel_id == changed.channel_id
+                return current.data.channel_id
+
+            def social(action):
+                # All player-driven relationship changes go through the native game socket.
+                def rpc(stream, command, **values):
+                    req, rsp = command + "Req", command + "Rsp"
+                    result = game_call(stream, getattr(MsgId, req), getattr(pb, req)(**values),
+                                       getattr(MsgId, rsp), getattr(pb, rsp))
+                    assert result.status == pb.StatusCode_OK, (command, result.status)
+                    return result
+
+                if action in ("request", "befriend"):
+                    rpc(a, "FriendAdd", player_id=bob)
+                if action in ("accept", "befriend"):
+                    rpc(b, "FriendHandle", player_id=author, is_agree=True)
+                elif action == "delete":
+                    rpc(a, "FriendDel", player_id=bob)
+                elif action in ("block", "unblock"):
+                    rpc(b, "FriendBlack", player_id=author, is_remove=action == "unblock")
+                elif action in ("rename", "restore"):
+                    name = "改名乙" if action == "rename" else nicknames[bob]
+                    assert rpc(b, "ChangeNickName", nick_name=name).nick_name == name
+                elif action in ("one_sided", "repair"):
+                    # A legacy partial friendship cannot be created via the current native API.
+                    status = 1 if action == "one_sided" else 2
+                    query(f"UPDATE of_native_friends SET status={status} WHERE owner={bob} AND other_uid={author}")
+                else:
+                    assert action == "request"
+                expected = {"request": ["1"], "one_sided": ["1", "2"], "block": ["3"],
+                            "delete": [], "unblock": []}.get(action, ["2", "2"])
+                assert query(f"SELECT status FROM of_native_friends WHERE (owner,other_uid) IN "
+                             f"(({author},{bob}),({bob},{author})) ORDER BY status") == expected, action
+
+            other = dict(slot=grant_b["slot"], resume=grant_b["resume"], module_id="test-module")
+            names = nicknames[author], nicknames[bob]
+            assert names == ("模组Alice", "模组Bob")
+            assert channels[author][0] == channels[bob][0] > 0
+            exercise(player, session, post, bind, public, old_gateway, control, other, channels[bob],
+                     move, social, names, tcp_relay, (author, bob))
+            if android_relay:
+                from hashlib import sha256
+                cert = ssl.PEM_cert_to_DER_cert((certs / "server.pem").read_text(encoding="ascii"))
+                probe_input = {"pin": sha256(cert).hexdigest(), "physical": channels[bob][0], "names": names,
+                               "rust": dict(control, port=public), "compat": dict(other, port=old_gateway)}
+                result = subprocess.run(["dotnet", str(android / "AndroidRelay.dll")],
+                                        input=json.dumps(probe_input).encode(), capture_output=True,
+                                        env=build, timeout=40)
+                if result.returncode:
+                    detail = result.stderr.decode("ascii", "replace").strip()
+                    if not re.fullmatch(r"FAIL [a-zA-Z -]+ \([a-zA-Z0-9]+\)", detail):
+                        detail = "Android relay probe failed"
+                    raise RuntimeError(detail)
+                assert result.stdout.strip() == b"PASS Android relay"
+                print("PASS Android RealmRelayEndpoint + RealmRelayStream + Chat.Client on both TLS gateways, BOARD, emoji and channel denial")
+                if pc_relay:
+                    from pc_relay_probe import exercise as cross_relay
+                    cross_relay(desktop, android / "AndroidRelay.dll", build, post, move,
+                                lambda label, scene=9999: move(label, scene, a), social, names,
+                                *channels[bob], probe_input["pin"], public, old_gateway, control, other)
+
         if service_fixture_root:
             try:
                 handle = win32file.CreateFile(pipe, 0xC0000000, 0, None, win32file.OPEN_EXISTING,
@@ -287,11 +427,6 @@ asyncio.run(main())
         # Exercise the IPC-only subscriptions directly as the registered host.
         # The public player WebSocket has no room or history read operation.
         stop_mod()
-        win32pipe.WaitNamedPipe(pipe, 5_000)
-        handle = win32file.CreateFile(pipe, 0xC0000000, 0, None, win32file.OPEN_EXISTING,
-                                      0x00110000, None)
-        stack.callback(handle.Close)
-        ipc_ids = count(1)
 
         def read_exact(n):
             deadline = monotonic() + 10
@@ -318,7 +453,28 @@ asyncio.run(main())
             assert result.request_id == id
             return result
 
-        assert pipe_call(hello=ipc.Hello(major_version=1, expected_realm_id=fixture)).HasField("welcome")
+        # The service can exit before the game has finished draining its old pipe instance.
+        # Retry only the credential-free Hello. No bind ticket or command is ever replayed.
+        deadline = monotonic() + 5
+        while True:
+            win32pipe.WaitNamedPipe(pipe, max(1, int(1000 * (deadline - monotonic()))))
+            handle = win32file.CreateFile(pipe, 0xC0000000, 0, None, win32file.OPEN_EXISTING,
+                                          0x00110000, None)
+            ipc_ids = count(1)
+            try:
+                welcome = pipe_call(hello=ipc.Hello(major_version=1, expected_realm_id=fixture))
+            except win32file.error as error:
+                handle.Close()
+                if error.winerror not in (109, 232, 233) or monotonic() >= deadline:
+                    raise
+                sleep(.05)
+                continue
+            except BaseException:
+                handle.Close()
+                raise
+            stack.callback(handle.Close)
+            assert welcome.HasField("welcome")
+            break
         read_caps = (ipc.CAPABILITY_SCENE_MEMBERS_WATCH, ipc.CAPABILITY_CHAT_PUBLIC_WATCH)
         first = pipe_call(bind_role=ipc.BindRole(ticket=ticket(a, read_caps))).role_binding
         second = pipe_call(bind_role=ipc.BindRole(ticket=ticket(b, read_caps))).role_binding
@@ -533,10 +689,23 @@ if __name__ == "__main__":
     parser.add_argument("--legacy", type=Path, required=True)
     parser.add_argument("--protoc", default="protoc")
     parser.add_argument("--tls", action="store_true", help="use a trusted test certificate and embedded game gateway")
+    parser.add_argument("--relay-ingress", type=Path,
+                        help="add OpenRelay WSS tests on both gateways, using rebuild-mod-ingress.exe")
+    parser.add_argument("--android-relay", action="store_true",
+                        help="also run Android Mod C# transport through both isolated TLS gateways")
+    parser.add_argument("--pc-relay", action="store_true",
+                        help="pair the isolated PC .NET 6 candidate with the Android .NET 8 transport")
     parser.add_argument("--windows-services", type=Path,
                         help="run actual temporary local Task Scheduler and SCM identities in this test directory")
     args = parser.parse_args()
     if args.windows_services and not args.tls:
         parser.error("--windows-services requires --tls")
+    if args.relay_ingress and (not args.tls or args.windows_services):
+        parser.error("--relay-ingress requires --tls and the normal process fixture")
+    if args.android_relay and not args.relay_ingress:
+        parser.error("--android-relay requires --relay-ingress")
+    if args.pc_relay and not args.android_relay:
+        parser.error("--pc-relay requires --android-relay")
     run(str(args.game_bin.resolve()), str(args.mod_bin.resolve()), args.legacy.resolve(), args.protoc,
-        args.tls, args.windows_services)
+        args.tls, args.windows_services, args.relay_ingress.resolve(strict=True) if args.relay_ingress else None,
+        args.android_relay, args.pc_relay)

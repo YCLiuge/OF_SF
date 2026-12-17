@@ -1,6 +1,139 @@
 use super::*;
 
 #[test]
+fn login_clock_does_not_override_a_snapshot_in_an_active_show() {
+    let scene = Scene::new();
+    let (player, mut out) = peer(1000001, 1, 1);
+    scene.join(&player).unwrap();
+    drain(&mut out);
+    let show_time = (tod() + 3600) % 86400;
+    scene
+        .entry(&player)
+        .unwrap()
+        .cursor
+        .lock()
+        .unwrap()
+        .snapshot_tod
+        .set(show_time);
+    scene.finish_login(&player).unwrap();
+    let notices = drain(&mut out);
+    assert_eq!(notices.len(), 2);
+    let clock = pb::ServerSceneSyncDataNotice::decode(notices[1].body.clone()).unwrap();
+    let clock = &clock.data[0].server_data[0];
+    assert_eq!((clock.action_type, clock.tod_time), (20, show_time));
+}
+
+#[test]
+fn batched_movement_keeps_latest_position_and_rotation_for_reconnect() {
+    let scene = Scene::new();
+    let (p, mut out) = peer(1000001, 1, 1);
+    scene.join(&p).unwrap();
+    drain(&mut out);
+    let position = |x| {
+        Some(pb::Vector3 {
+            x,
+            ..Default::default()
+        })
+    };
+    let updates = pb::PlayerRecorderData {
+        char_recorder_data_lst: vec![
+            pb::CharacterRecorderData {
+                char_id: 101001,
+                pos: position(1),
+                rot: position(2),
+                ..Default::default()
+            },
+            pb::CharacterRecorderData {
+                char_id: 101001,
+                data_lst: vec![
+                    pb::SyncRecorderProperty {
+                        sync_type: 1,
+                        pos: position(3),
+                        ..Default::default()
+                    },
+                    pb::SyncRecorderProperty {
+                        sync_type: 1,
+                        pos: position(4),
+                        ..Default::default()
+                    },
+                    pb::SyncRecorderProperty {
+                        sync_type: 1,
+                        is_static: true,
+                        pos: position(5),
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            },
+            pb::CharacterRecorderData {
+                char_id: 101002,
+                pos: position(6),
+                rot: position(7),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    scene
+        .handle(
+            &p,
+            &request(
+                1203,
+                pb::PlayerSceneRecordReq {
+                    data: Some(updates.clone()),
+                },
+            ),
+        )
+        .unwrap();
+    let (_, _, pos, rot) = scene.pose(&p).unwrap();
+    assert_eq!(pb::Vector3::decode(pos).unwrap().x, 4);
+    assert_eq!(pb::Vector3::decode(rot).unwrap().x, 2);
+    let notice = pb::PlayerSceneSyncDataNotice::decode(out.try_recv().unwrap().body).unwrap();
+    assert_eq!(notice.data[0].data, [updates]);
+}
+
+#[test]
+fn stalled_listener_does_not_interrupt_a_full_room_stream() {
+    let scene = Scene::new();
+    let (source, mut source_out) = peer(1000001, 1, 1);
+    let (healthy, mut healthy_out) = peer(1000002, 2, 1);
+    let (stalled, mut stalled_out) = peer(1000003, 3, 1);
+    for p in [&stalled, &source, &healthy] {
+        scene.join(p).unwrap();
+    }
+    for out in [&mut source_out, &mut healthy_out, &mut stalled_out] {
+        drain(out);
+    }
+    let mut movement = request(
+        1203,
+        pb::PlayerSceneRecordReq {
+            data: Some(pb::PlayerRecorderData {
+                char_recorder_data_lst: vec![pb::CharacterRecorderData {
+                    char_id: 101001,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }),
+        },
+    );
+    for i in 1..=1024 {
+        movement.packet_id = i;
+        scene.handle(&source, &movement).unwrap();
+        for out in [&mut source_out, &mut healthy_out] {
+            let notice = drain(out);
+            assert_eq!(notice.last().unwrap().msg_id, 1206);
+            assert_eq!(notice.iter().filter(|f| f.msg_id == 1206).count(), 1);
+        }
+    }
+    assert!(stalled.is_disconnected());
+    assert!(!source.is_disconnected() && !healthy.is_disconnected());
+    scene
+        .handle(&healthy, &request(1007, pb::PlayerPingReq::default()))
+        .unwrap();
+    assert_eq!(healthy_out.try_recv().unwrap().msg_id, 1008);
+}
+
+#[test]
 fn fishing_clock_reads_cannot_acknowledge_a_fireworks_transition() {
     use crate::management::fireworks;
     use std::sync::atomic::Ordering;

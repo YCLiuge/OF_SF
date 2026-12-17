@@ -1040,7 +1040,12 @@ pub(crate) async fn handle(
             } else if rules()?.bags.contains_key(&q.item_id) {
                 super::boxes::handle(&mut tx, uid, q, packet).await?
             } else {
-                return Ok(None);
+                // A material is not usable just because its number also
+                // identifies a reward pool. This is a handled refusal.
+                vec![(1960, packet, crate::proto::ItemUseRsp {
+                    status: crate::proto::StatusCode::BadReq as i32,
+                    ..Default::default()
+                }.encode_to_vec())]
             }
         }
         2131 | 2133 | 2135 => {

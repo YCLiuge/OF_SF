@@ -88,6 +88,7 @@ struct Room {
 struct Cursor {
     // Replaced whenever the client receives a fresh SceneData snapshot.
     loading: std::cell::Cell<Option<Box<loading::Loading>>>,
+    snapshot_tod: std::cell::Cell<u32>,
     paused_public: std::cell::Cell<Option<Box<PublicRoster>>>,
     // This allowance belongs to the visitor, including while temporarily
     // detached from this garden for a private dungeon.
@@ -353,6 +354,7 @@ fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> pb::SceneDat
 fn send_snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> io::Result<()> {
     let snapshot = snapshot(room, key, peer, cursor);
     peer.send(1016, 0, snapshot.encode_to_vec().into())?;
+    cursor.snapshot_tod.set(snapshot.data.as_ref().unwrap().tod_time);
     crate::management::fireworks::snapshot_sent(
         peer,
         key.1,
@@ -555,6 +557,7 @@ impl Scene {
                     peer: peer.clone(),
                     cursor: Mutex::new(Cursor {
                         loading: Default::default(),
+                        snapshot_tod: Default::default(),
                         paused_public: Default::default(),
                         like_budget: 0,
                         hud: Hud::default(),
@@ -599,7 +602,14 @@ impl Scene {
             0,
             presence(peer.player.uid, 1, Some(member.view.clone())),
         )?;
-        peer.send(1208, 0, presence(0, 20, None))
+        // An in-progress show supplies its own clock in 1016. Sending the
+        // ordinary world clock here would undo it until the show ends.
+        let mut clock = presence_data(0, 20, None);
+        clock.server_data[0].tod_time = cursor.snapshot_tod.get();
+        peer.send(1208, 0, wire(pb::ServerSceneSyncDataNotice {
+            status: 1,
+            data: vec![clock],
+        }))
     }
     pub fn location(&self, peer: &Peer) -> Option<Key> {
         let e = self.entry(peer).ok()?;

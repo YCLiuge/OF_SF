@@ -74,6 +74,6 @@ def exercise(binary, legacy):
 if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--legacy", type=Path, default=ROOT.parent / "OF_SF" / "OverField-Server")
+    parser.add_argument("--legacy", type=Path, default=ROOT.parent / "OverField-Server")
     args = parser.parse_args()
     exercise(args.binary.resolve(strict=True), args.legacy.resolve(strict=True))

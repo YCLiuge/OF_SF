@@ -902,6 +902,7 @@ dependencies = [
  "lz4_flex",
  "md-5",
  "of-delivery-control",
+ "of-line-control",
  "of-mod-protocol",
  "percent-encoding",
  "png",
@@ -928,6 +929,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "of-line-control"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "of-mod-protocol"
 version = "0.1.0"
 dependencies = [
@@ -943,6 +954,7 @@ dependencies = [
  "hex",
  "of-delivery-control",
  "of-mod-protocol",
+ "of-service-host",
  "prost",
  "rand",
  "ring",
@@ -950,6 +962,27 @@ dependencies = [
  "serde_json",
  "sha2",
  "time",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "of-sakura-agent"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "of-line-control",
+ "of-service-host",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "of-service-host"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
  "tokio",
  "windows-sys 0.61.2",
 ]

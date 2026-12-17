@@ -8,29 +8,38 @@ type Fires = BTreeMap<u32, (i64, pb::CampFire)>;
 static CACHE: LazyLock<Shards<Key, Fires>> =
     LazyLock::new(|| std::array::from_fn(|_| Mutex::default()));
 static NEXT: AtomicI64 = AtomicI64::new(i64::MAX);
-static COUNT:std::sync::atomic::AtomicUsize=std::sync::atomic::AtomicUsize::new(0);
-static RESCHEDULE:tokio::sync::Notify=tokio::sync::Notify::const_new();
+static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+static RESCHEDULE: tokio::sync::Notify = tokio::sync::Notify::const_new();
 fn insert(key: Key, ends: i64, fire: pb::CampFire) {
-    let mut rooms=CACHE[shard(key)]
-        .lock()
-        .unwrap();
-    if rooms.entry(key)
+    let mut rooms = CACHE[shard(key)].lock().unwrap();
+    if rooms
+        .entry(key)
         .or_default()
-        .insert(fire.id, (ends, fire)).is_none(){COUNT.fetch_add(1,Ordering::Release);}
+        .insert(fire.id, (ends, fire))
+        .is_none()
+    {
+        COUNT.fetch_add(1, Ordering::Release);
+    }
     drop(rooms);
-    if NEXT.fetch_min(ends, Ordering::AcqRel)>ends{RESCHEDULE.notify_one();}
+    if NEXT.fetch_min(ends, Ordering::AcqRel) > ends {
+        RESCHEDULE.notify_one();
+    }
 }
 fn remove(key: Key, id: u32) {
     let mut rooms = CACHE[shard(key)].lock().unwrap();
     if let Some(f) = rooms.get_mut(&key) {
-        if f.remove(&id).is_some(){COUNT.fetch_sub(1,Ordering::Release);}
+        if f.remove(&id).is_some() {
+            COUNT.fetch_sub(1, Ordering::Release);
+        }
         if f.is_empty() {
             rooms.remove(&key);
         }
     }
 }
 pub(crate) fn snapshot(key: Key) -> Vec<pb::CampFire> {
-    if COUNT.load(Ordering::Acquire)==0{return vec![];}
+    if COUNT.load(Ordering::Acquire) == 0 {
+        return vec![];
+    }
     let at = stamp();
     CACHE[shard(key)]
         .lock()
@@ -60,15 +69,31 @@ pub(super) async fn load(db: &PgPool) -> Result<()> {
     }
     Ok(())
 }
-pub(crate) async fn run_timers(db:&PgPool,s:&Scene,mut shutdown:tokio::sync::watch::Receiver<bool>){
-    loop{
-        let when=NEXT.load(Ordering::Acquire);
-        if when<=stamp(){
-            if let Err(e)=expire(db,s).await{eprintln!("campfire cleanup failed: {e}");tokio::select!{_=shutdown.changed()=>return,_=tokio::time::sleep(std::time::Duration::from_secs(1))=>{}}}
-            if *shutdown.borrow(){return;}tokio::task::yield_now().await;continue
+pub(crate) async fn run_timers(
+    db: &PgPool,
+    s: &Scene,
+    mut shutdown: tokio::sync::watch::Receiver<bool>,
+) {
+    loop {
+        let when = NEXT.load(Ordering::Acquire);
+        if when <= stamp() {
+            if let Err(e) = expire(db, s).await {
+                eprintln!("campfire cleanup failed: {e}");
+                tokio::select! {_=shutdown.changed()=>return,_=tokio::time::sleep(std::time::Duration::from_secs(1))=>{}}
+            }
+            if *shutdown.borrow() {
+                return;
+            }
+            tokio::task::yield_now().await;
+            continue;
         }
-        if when==i64::MAX{tokio::select!{_=shutdown.changed()=>return,_=RESCHEDULE.notified()=>{}}}
-        else{let delay=std::time::Duration::from_millis(when.saturating_sub(stamp()).max(0) as u64);tokio::select!{_=shutdown.changed()=>return,_=RESCHEDULE.notified()=>{},_=tokio::time::sleep(delay)=>{}}}
+        if when == i64::MAX {
+            tokio::select! {_=shutdown.changed()=>return,_=RESCHEDULE.notified()=>{}}
+        } else {
+            let delay =
+                std::time::Duration::from_millis(when.saturating_sub(stamp()).max(0) as u64);
+            tokio::select! {_=shutdown.changed()=>return,_=RESCHEDULE.notified()=>{},_=tokio::time::sleep(delay)=>{}}
+        }
     }
 }
 async fn expire(db: &PgPool, s: &Scene) -> Result<()> {

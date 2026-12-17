@@ -494,10 +494,6 @@ impl Action {
                 let id = pb::AreaUnlockReq::decode(b)?.area_id;
                 (id == 101).then_some(Self::Device(id, packet.msg_id == 1903))
             }
-            1451 => {
-                let q = pb::GamePlayRewardReq::decode(b)?;
-                (q.reward_id == 1003).then_some(Self::Start(q.num))
-            }
             1723 => {
                 let q = pb::AcceptQuestReq::decode(b)?;
                 (q.quest_id == STORY && q.quest_type == 1).then_some(Self::Accept)
@@ -582,7 +578,25 @@ pub async fn handle(db: &PgPool, scene: &Scene, p: &Peer, packet: &Packet) -> an
     if field::handle(db, scene, p, packet).await? {
         return Ok(true);
     }
-    let Some(action) = Action::parse(packet)? else {
+    let action = if packet.msg_id == 1451 {
+        // Field chests have already been handled in scene 100. In other
+        // scenes a template number by itself is not a completed game event.
+        let reward = pb::GamePlayRewardReq::decode(packet.body.clone())?;
+        if reward.reward_id != 1003 {
+            let status = match reward.reward_id {
+                1001 | 1002 => pb::StatusCode::BadReq,
+                _ => pb::StatusCode::CfgNotFound,
+            };
+            send(p, vec![native(1452, packet.packet_id, pb::GamePlayRewardRsp {
+                status: status as i32,
+                ..Default::default()
+            })])?;
+            return Ok(true);
+        }
+        Action::Start(reward.num)
+    } else if let Some(action) = Action::parse(packet)? {
+        action
+    } else {
         return directory::handle(db,scene,p,packet).await;
     };
     let (map, _, position, _) = scene

@@ -210,6 +210,14 @@ impl Frames {
 }
 
 impl Updates {
+    pub fn before_restore(&mut self, previous: &View, next: &View) {
+        for (uid, actor) in previous {
+            if !next.get(uid).is_some_and(|current| actor.same_appearance(current)) {
+                self.changes.push(change(*uid, None));
+            }
+        }
+    }
+
     pub fn compare(&mut self, previous: &View, next: &View) {
         let Self { changes, movement } = self;
         for uid in previous.keys().filter(|uid| !next.contains_key(uid)) {

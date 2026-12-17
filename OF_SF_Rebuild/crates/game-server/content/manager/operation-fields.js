@@ -36,6 +36,9 @@ export function fieldLabel(name, key) {
   if (name === 'mod.publish' && key === 'action') return '发布操作';
   if (name === 'mod.publish' && key === 'offset') return '分块起点（字节）';
   if (name === 'delivery.manage' && key === 'action') return '操作';
+  if (name === 'sakura.manage' && key === 'id') return '游戏线路编号';
+  if (name === 'sakura.manage' && key === 'note') return 'Sakura 线路备注';
+  if (name === 'sakura.manage' && key === 'maintenance') return '维护标记';
   if (name === 'release.withdraw' && key === 'version') return '要撤回的当前版本号';
   if (name === 'photos.withdraw' && key === 'code') return '照片分享码';
   if (name === 'capacity.set' && key === 'limit') return '同时连接上限';

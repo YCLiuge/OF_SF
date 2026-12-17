@@ -39,6 +39,10 @@ export function capacityEditorRange() {
 }
 
 const FRIENDLY_ERRORS = {
+  sakura_unavailable:'线路服务暂时无法同步，请稍后重新读取。',
+  sakura_changed:'这条线路已变动。请重新读取并核对最新备注。',
+  sakura_busy:'已有线路操作正在确认，请稍后重试。',
+  sakura_view_required:'请同时勾选「查看游戏线路与账号流量」。',
   delivery_changed:'另一位管理员已改过限速。请读取最新设置后重试。',
   delivery_unavailable:'无法读取或保存下载设置，请检查分发控制目录及权限。',
   mod_invalid_files:'检查发布路径、模块编号、文件类型及必需的主模块。',

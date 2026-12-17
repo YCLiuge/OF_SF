@@ -40,6 +40,33 @@ def exercise(legacy,peer,dsn,pb,connect):
         seen=notices(b,"SceneSitChairRsp")
         assert [(v.player_id,v.chair_id,v.is_sit) for v in seen]==[(owner,1,sitting)]
         assert not notices(c,"SceneSitChairRsp")
+
+    # Day 9's first gondola has four seats. The first nearby chair has only one.
+    def ride(s,seat=3,sitting=True,chair=10126):
+        return rpc(s,"SceneSitChair",chair_id=chair,seat_id=seat,is_sit=sitting)
+    assert ride(a,-1).status==3 and ride(a,4).status==3
+    assert ride(a,1,chair=10141).status==3 and ride(a,0,chair=10231).status==3
+    boarded=ride(a)
+    assert boarded==pb.SceneSitChairRsp(status=1,player_id=owner,chair_id=10126,seat_id=3,is_sit=True),boarded
+    for fid in (10126,101):  # Direct ID, or secondary controllers 10101/10102.
+        assert rpc(a,"PlaceFurniture",furniture_id=fid,furniture_item_id=5043910).status==1709
+    assert ride(a)==boarded and notices(b,"SceneSitChairRsp")==[boarded]
+    assert not notices(c,"SceneSitChairRsp")
+    assert ride(b).status==581 and ride(a,0).status==582
+    assert ride(a,0,False).status==3 and ride(b,0).status==1
+    assert ride(c).status==1  # Same seat on channel 2.
+    snapshot=locate(c,1)
+    assert {(v.player_id,v.chair_id,v.seat_id) for v in snapshot.chair_info_list}=={
+        (owner,10126,3),(student,10126,0)}
+    assert ride(a,sitting=False).status==1
+    locate(b,2)
+    left=notices(c,"SceneSitChairRsp")
+    assert [(v.player_id,v.chair_id,v.seat_id,v.is_sit) for v in left]==[
+        (owner,10126,3,False),(student,10126,0,False)]
+    assert ride(c,0).status==1 and ride(c,0,False).status==1
+    locate(c,2)
+    locate(b,1)
+
     act=pb.ScenePlayerActionStatus(id=39,value1=101)
     assert rpc(a,"SceneInterActionPlayStatus",push_type=2,action_status=act).status==1
     assert notices(b,"SceneInterActionPlayStatusNotice")[0].action_status==act and not notices(c,"SceneInterActionPlayStatusNotice")

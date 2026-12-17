@@ -61,6 +61,7 @@ pub(super) fn load(resources: &Path) -> Result<(), sqlx::Error> {
     super::pets::load(resources,&config)?;
     super::treasure::load(resources)?;
     super::recruit::load(resources, &config)?;
+    super::permanent::load_actors(resources)?;
     let collect_limit = config["config"]["datas"]
         .as_array()
         .and_then(|rows| rows.iter().find(|r| r["key"] == "Mail_CollectMax_Count"))

@@ -53,10 +53,20 @@ END $$;
 
 CREATE OR REPLACE FUNCTION of_native_personal_undo(owner bigint,entities text[],fields text[])
 RETURNS boolean LANGUAGE plpgsql AS $$
-DECLARE tab text; pk text; sets text; kv record;
+DECLARE tab text; pk text; key_match text; sets text; kv record;
 BEGIN
-    IF EXISTS(SELECT FROM of_native_import_delta d LEFT JOIN of_native_personal_snapshot(owner,entities,fields) s USING(entity,k)
-        WHERE d.uid=owner AND d.applied IS DISTINCT FROM s.v) THEN RETURN false; END IF;
+    IF EXISTS(
+        WITH current_rows AS MATERIALIZED (
+            SELECT * FROM of_native_personal_snapshot(owner,entities,fields)
+        ), journal AS MATERIALIZED (
+            SELECT entity,k,applied FROM of_native_import_delta WHERE uid=owner
+        )
+        (SELECT entity,k,applied FROM journal WHERE applied IS NOT NULL
+         EXCEPT SELECT entity,k,v FROM current_rows)
+        UNION ALL
+        (SELECT entity,k,NULL::jsonb FROM journal WHERE applied IS NULL
+         INTERSECT SELECT entity,k,NULL::jsonb FROM current_rows)
+    ) THEN RETURN false; END IF;
     FOR kv IN SELECT k#>>'{}' AS key,prior FROM of_native_import_delta
         WHERE uid=owner AND entity='of_native_players' LOOP
         IF NOT kv.key=ANY(fields) THEN RETURN false;END IF;
@@ -70,10 +80,12 @@ BEGIN
     FOREACH tab IN ARRAY entities LOOP
         IF NOT EXISTS(SELECT FROM of_native_import_delta d WHERE d.uid=owner AND d.entity=tab) THEN CONTINUE;END IF;
         SELECT string_agg(format('%I',a.attname),',' ORDER BY a.attnum) FILTER(WHERE a.attnum=ANY(i.indkey)),
+               string_agg(format('r.%1$I=key.%1$I',a.attname),' AND ' ORDER BY a.attnum) FILTER(WHERE a.attnum=ANY(i.indkey)),
                string_agg(format('%I=EXCLUDED.%I',a.attname,a.attname),',' ORDER BY a.attnum) FILTER(WHERE NOT a.attnum=ANY(i.indkey))
-          INTO pk,sets FROM pg_index i JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum>0 AND NOT a.attisdropped
+          INTO pk,key_match,sets FROM pg_index i JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum>0 AND NOT a.attisdropped
           WHERE i.indisprimary AND i.indrelid=tab::regclass;
-        EXECUTE format('DELETE FROM %I r USING of_native_import_delta d WHERE r.%I=$1 AND d.uid=$1 AND d.entity=$2 AND d.prior IS NULL AND to_jsonb(r) @> d.k',tab,CASE WHEN tab='of_native_home_furniture' THEN 'player' ELSE 'uid' END) USING owner,tab;
+        EXECUTE format('DELETE FROM %1$I r USING of_native_import_delta d CROSS JOIN LATERAL jsonb_populate_record(NULL::%1$I,d.k) key
+          WHERE d.uid=$1 AND d.entity=$2 AND d.prior IS NULL AND %2$s',tab,key_match) USING owner,tab;
         EXECUTE format('INSERT INTO %1$I SELECT (jsonb_populate_record(NULL::%1$I,d.prior)).* FROM of_native_import_delta d WHERE d.uid=$1 AND d.entity=$2 AND d.prior IS NOT NULL ON CONFLICT (%2$s) %3$s',tab,pk,
           CASE WHEN sets IS NULL THEN 'DO NOTHING' ELSE 'DO UPDATE SET '||sets END) USING owner,tab;
     END LOOP;

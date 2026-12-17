@@ -13,6 +13,7 @@ message ClientFrame {
     SendPublicChat send_public_chat = 6;
     CancelWatch cancel_watch = 7;
     Ping ping = 8;
+    CheckPrivateEmoji check_private_emoji = 9;
   }
 }
 
@@ -35,6 +36,7 @@ message Reply {
     Cancelled cancelled = 7;
     Pong pong = 8;
     Failure failure = 9;
+    PrivateEmojiAllowed private_emoji_allowed = 10;
   }
 }
 
@@ -102,11 +104,26 @@ message RoleBindConsentRevoked {
 
 message BindRole { bytes ticket = 1; }
 
+// Authorize a single private Mod emoji using two live bindings on this IPC connection.
+// The game owns channel, relationship and block state. Nicknames must match exactly.
+message CheckPrivateEmoji {
+  uint64 sender_binding_id = 1;
+  uint64 target_binding_id = 2;
+  string sender_nick = 3;
+  string target_nick = 4;
+}
+
+// A missing or unknown result never authorizes delivery.
+message PrivateEmojiAllowed {}
+
 message RoleBinding {
   uint64 binding_id = 1;
   uint32 role_uid = 2;
   repeated Capability allowed = 3;
   repeated PublicChatSendScope public_chat_send_scopes = 4;
+  // Scene entity identifier as encoded for game clients. Zero on older servers.
+  // Never substitute the storage key (role_uid) or session binding_id.
+  uint32 wire_uid = 5;
 }
 
 message BindingScopeUpdate {

@@ -1,4 +1,7 @@
-use crate::bridge::Bridge;
+use crate::{
+    bridge::{Bridge, Updates},
+    realtime,
+};
 use anyhow::{ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use of_mod_protocol::{extension as ipc, player};
@@ -6,7 +9,7 @@ use player::{
     client_message::Body as Command, reply::Result as Reply, server_message::Body as Response,
 };
 use prost::Message;
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     net::TcpStream,
@@ -24,6 +27,7 @@ const PING_INTERVAL: Duration = Duration::from_secs(20);
 pub async fn session(
     socket: TcpStream,
     bridge: Bridge,
+    service: Arc<realtime::Server>,
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
     socket.set_nodelay(true)?;
@@ -41,7 +45,7 @@ pub async fn session(
     let (incoming, mut frames) = mpsc::channel(4);
     let reader = tokio::spawn(async move {
         while let Ok(frame) = read_frame(&mut read).await {
-            if incoming.try_send(frame).is_err() {
+            if incoming.send(frame).await.is_err() {
                 break;
             }
         }
@@ -52,16 +56,20 @@ pub async fn session(
     let Some(client) = timeout(HANDSHAKE, requests.next(&mut frames, &mut write)).await?? else {
         return Ok(());
     };
-    let Some(Command::Bind(bind)) = client.body else {
-        reply(
-            &mut write,
-            client.request_id,
-            failure(player::ErrorCode::BindRequired),
-        )
-        .await?;
-        return send_frame(&mut write, 8, &1008u16.to_be_bytes()).await;
+    let (ticket, relay) = match client.body {
+        Some(Command::Bind(bind)) => (bind.ticket, false),
+        Some(Command::OpenRelay(open)) => (open.ticket, true),
+        _ => {
+            reply(
+                &mut write,
+                client.request_id,
+                failure(player::ErrorCode::BindRequired),
+            )
+            .await?;
+            return send_frame(&mut write, 8, &1008u16.to_be_bytes()).await;
+        }
     };
-    if bind.ticket.len() != 32 {
+    if ticket.len() != 32 {
         reply(
             &mut write,
             client.request_id,
@@ -70,7 +78,7 @@ pub async fn session(
         .await?;
         return send_frame(&mut write, 8, &1008u16.to_be_bytes()).await;
     }
-    let Ok((result, mut updates)) = bridge.bind(bind.ticket).await else {
+    let Ok((result, mut updates)) = bridge.bind(ticket).await else {
         reply(
             &mut write,
             client.request_id,
@@ -100,6 +108,38 @@ pub async fn session(
             return send_frame(&mut write, 8, &1011u16.to_be_bytes()).await;
         }
     };
+    if relay {
+        let Some((channel_id, generation)) = relay_scope(&binding).filter(|grant| {
+            !*stop.borrow()
+                && updates.has_changed().is_ok()
+                && updates
+                    .borrow()
+                    .as_ref()
+                    .is_none_or(|update| retains_scope(update, *grant))
+        }) else {
+            reply(
+                &mut write,
+                client.request_id,
+                failure(player::ErrorCode::PermissionDenied),
+            )
+            .await?;
+            return send_frame(&mut write, 8, &1008u16.to_be_bytes()).await;
+        };
+        reply(
+            &mut write,
+            client.request_id,
+            Reply::RelayReady(player::RelayReady { channel_id }),
+        )
+        .await?;
+        return relay_session(
+            &service,
+            RelayBinding::new(bridge, &binding, (channel_id, generation), updates),
+            stop,
+            &mut frames,
+            &mut write,
+        )
+        .await;
+    }
     reply(
         &mut write,
         client.request_id,
@@ -139,7 +179,8 @@ pub async fn session(
                 match requests.input(frame, &mut write).await? {
                     Input::Continue => (),
                     Input::Closed => return Ok(()),
-                    Input::Command(cmd) => {
+                    Input::Binary(bytes) => {
+                        let cmd = requests.decode(bytes)?;
                         let result = match cmd.body {
                             Some(Command::SendPublicChat(send)) => player_chat(&bridge, binding.binding_id, send).await,
                             _ => failure(player::ErrorCode::InvalidArgument),
@@ -147,6 +188,166 @@ pub async fn session(
                         reply(&mut write, cmd.request_id, result).await?;
                     }
                 }
+            }
+        }
+    }
+}
+
+fn nearby(scopes: &[ipc::PublicChatSendScope]) -> Option<(u32, u64)> {
+    let mut grants = scopes.iter().filter_map(|scope| {
+        let stream = scope.stream?;
+        (stream.kind == player::PublicChatKind::Nearby as i32)
+            .then_some((stream.channel_id, scope.access_generation))
+    });
+    let grant = grants.next()?;
+    (grant.0 != 0 && grant.1 != 0 && grants.next().is_none()).then_some(grant)
+}
+
+fn relay_scope(binding: &ipc::RoleBinding) -> Option<(u32, u64)> {
+    if binding.binding_id == 0
+        || binding.role_uid == 0
+        || !binding
+            .allowed
+            .contains(&(ipc::Capability::ChatPublicSend as i32))
+    {
+        return None;
+    }
+    nearby(&binding.public_chat_send_scopes)
+}
+
+fn retains_scope(update: &ipc::BindingScopeUpdate, grant: (u32, u64)) -> bool {
+    update.ended.is_none() && nearby(&update.public_chat_send_scopes) == Some(grant)
+}
+
+// Binding IDs and storage keys stay inside the service. Only the public scene
+// ID provided by the game may be used to anchor a bubble on another client.
+pub(crate) struct RelayBinding {
+    bridge: Bridge,
+    id: u64,
+    scene_actor: Option<std::num::NonZeroU32>,
+    grant: (u32, u64),
+    updates: Updates,
+}
+
+impl RelayBinding {
+    pub(crate) fn new(
+        bridge: Bridge,
+        binding: &ipc::RoleBinding,
+        grant: (u32, u64),
+        updates: Updates,
+    ) -> Self {
+        Self {
+            bridge,
+            id: binding.binding_id,
+            scene_actor: std::num::NonZeroU32::new(binding.wire_uid),
+            grant,
+            updates,
+        }
+    }
+
+    pub(crate) fn scene_actor(&self) -> Option<u32> {
+        self.scene_actor.map(std::num::NonZeroU32::get)
+    }
+
+    pub(crate) fn channel(&self) -> u32 {
+        self.grant.0
+    }
+
+    pub(crate) fn current(&self) -> bool {
+        self.updates.has_changed().is_ok()
+            && self.updates.borrow().as_ref().is_none_or(|update| {
+                update.binding_id == self.id && retains_scope(update, self.grant)
+            })
+    }
+
+    pub(crate) async fn permits_private(
+        &self,
+        sender: &str,
+        target: &Self,
+        recipient: &str,
+    ) -> bool {
+        self.current()
+            && target.current()
+            && self
+                .bridge
+                .check_private_emoji(
+                    ipc::CheckPrivateEmoji {
+                        sender_binding_id: self.id,
+                        target_binding_id: target.id,
+                        sender_nick: sender.to_owned(),
+                        target_nick: recipient.to_owned(),
+                    },
+                    &self.updates,
+                    &target.updates,
+                )
+                .await
+    }
+}
+
+async fn relay_session(
+    service: &realtime::Server,
+    binding: RelayBinding,
+    mut stop: watch::Receiver<bool>,
+    frames: &mut mpsc::Receiver<Frame>,
+    write: &mut (impl AsyncWrite + Unpin),
+) -> Result<()> {
+    // No socket forwarding or detached relay tasks. Dropping this scope drops the
+    // service future (including its registration and writer) before closing WS.
+    let close = {
+        let (local, remote) = tokio::io::duplex(LIMIT);
+        let grant = binding.grant;
+        let mut updates = binding.updates.clone();
+        let stream = service.stream(local, Some(binding), stop.clone());
+        let revoked = async {
+            while updates.changed().await.is_ok() {
+                let update = updates.borrow_and_update();
+                if !update.as_ref().is_some_and(|u| retains_scope(u, grant)) {
+                    break;
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = stop.changed() => 1001u16,
+            _ = revoked => 1008,
+            finished = relay_io(remote, frames, write) => match finished {
+                Ok(None) => return Ok(()),
+                Ok(Some(code)) => code,
+                Err(_) => 1002,
+            },
+            _ = stream => 1000,
+        }
+    };
+    send_frame(write, 8, &close.to_be_bytes()).await
+}
+
+async fn relay_io(
+    mut relay: tokio::io::DuplexStream,
+    frames: &mut mpsc::Receiver<Frame>,
+    write: &mut (impl AsyncWrite + Unpin),
+) -> Result<Option<u16>> {
+    let mut reader = Requests::default();
+    let mut bytes = vec![0u8; LIMIT];
+    let mut heartbeat = interval_at(Instant::now() + PING_INTERVAL, PING_INTERVAL);
+    loop {
+        tokio::select! {
+            _ = heartbeat.tick() => {
+                if reader.awaiting_pong { return Ok(Some(1001)); }
+                send_frame(write, 9, b"ofsf").await?;
+                reader.awaiting_pong = true;
+            }
+            frame = frames.recv() => {
+                let Some(frame) = frame else { return Ok(Some(1002)) };
+                match reader.input(frame, write).await? {
+                    Input::Closed => return Ok(None),
+                    Input::Continue => (),
+                    Input::Binary(chunk) => timeout(WRITE_TIMEOUT, relay.write_all(&chunk)).await??,
+                }
+            }
+            read = relay.read(&mut bytes) => {
+                let n = read?;
+                if n == 0 { return Ok(Some(1000)); }
+                send_frame(write, 2, &bytes[..n]).await?;
             }
         }
     }
@@ -375,7 +576,18 @@ async fn read_frame(read: &mut (impl AsyncRead + Unpin)) -> Result<Frame> {
         127 => anyhow::bail!("WebSocket frame exceeds size limit"),
         size => size as usize,
     };
-    ensure!(size <= LIMIT, "WebSocket frame exceeds size limit");
+    if size > LIMIT {
+        // Closing with unread data can reset the Windows loopback socket before
+        // the gateway forwards our 1002. Discard just this masked frame using
+        // a fixed buffer. Only a 16-bit length can reach here, never a u64.
+        let mut rejected = read.take((4 + size) as u64);
+        let _ = timeout(
+            Duration::from_millis(250),
+            tokio::io::copy(&mut rejected, &mut tokio::io::sink()),
+        )
+        .await;
+        anyhow::bail!("WebSocket frame exceeds size limit");
+    }
     let mut mask = [0; 4];
     read.read_exact(&mut mask).await?;
     let mut payload = vec![0; size];
@@ -415,7 +627,7 @@ struct Requests {
 enum Input {
     Continue,
     Closed,
-    Command(player::ClientMessage),
+    Binary(Vec<u8>),
 }
 
 impl Requests {
@@ -432,7 +644,7 @@ impl Requests {
             match self.input(frame, write).await? {
                 Input::Continue => (),
                 Input::Closed => return Ok(None),
-                Input::Command(cmd) => return Ok(Some(cmd)),
+                Input::Binary(bytes) => return self.decode(bytes).map(Some),
             }
         }
     }
@@ -490,13 +702,17 @@ impl Requests {
             }
             _ => unreachable!("validated WebSocket opcode"),
         };
+        Ok(Input::Binary(bytes))
+    }
+
+    fn decode(&mut self, bytes: Vec<u8>) -> Result<player::ClientMessage> {
         let cmd = player::ClientMessage::decode(bytes.as_slice())?;
         ensure!(
             cmd.request_id > self.last_id,
             "WebSocket request IDs must increase"
         );
         self.last_id = cmd.request_id;
-        Ok(Input::Command(cmd))
+        Ok(cmd)
     }
 }
 

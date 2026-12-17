@@ -1,3 +1,5 @@
+//! One service per Windows process. Workers receive a stop signal and report readiness.
+#![cfg(windows)]
 use anyhow::{ensure, Context, Result};
 use std::{
     ffi::c_void,

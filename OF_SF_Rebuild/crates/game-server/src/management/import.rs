@@ -136,7 +136,7 @@ pub(crate) async fn role(tx: &mut Tx<'_>, uid: i64, r: &Value) -> Result<()> {
             .await?;
     }
     for code in r["codes"].as_array().into_iter().flatten() {
-        if matches!(str_(code)?,"OFALLITEMS"|"OFFULLSAVE"){
+        if matches!(str_(code)?,"OFALLITEMS"|"OFFULLSAVE"|"OFMAXROSTER"|"OFALLITEMS-PROMOTION"){
             sqlx::query("INSERT INTO of_native_permanent_codes VALUES($1,$2)").bind(uid).bind(str_(code)?).execute(&mut **tx).await?;
             continue;
         }

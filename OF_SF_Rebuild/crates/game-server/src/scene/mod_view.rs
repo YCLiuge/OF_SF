@@ -66,6 +66,22 @@ pub(crate) fn allows(bits: u8, cap: Capability) -> bool {
 }
 
 impl ModRole<'_> {
+    // A rename updates the scene member immediately. The login snapshot in
+    // peer.player.name may keep the previous name until the next login.
+    #[cfg(windows)]
+    pub(crate) fn matches_emoji_nick(&self, nick: &str) -> bool {
+        self.cursor.location.as_ref().is_some_and(|(_, room)| {
+            room.lock()
+                .unwrap()
+                .members
+                .get(&self.peer.player.uid)
+                .is_some_and(|member| {
+                    member.peer.generation == self.peer.generation
+                        && member.view.player_name == nick
+                })
+        })
+    }
+
     pub(crate) fn scope(&self, name: Capability, kind: PublicChatKind) -> Option<ModScope> {
         if !allows(self.capabilities, name) {
             return None;

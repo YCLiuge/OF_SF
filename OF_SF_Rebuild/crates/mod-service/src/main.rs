@@ -13,7 +13,7 @@ mod content;
 mod player_ws;
 mod realtime;
 #[cfg(windows)]
-mod scm;
+use of_service_host as scm;
 
 const USAGE: &str = "of-mod-service realtime [--listen 127.0.0.1:9000] [--default-channel general]
                         [--max-connections 12000] [--workers 4] [--ws-listen 127.0.0.1:9001]
@@ -114,6 +114,7 @@ fn run(
                 );
                 unused(&options)?;
                 let service = Arc::new(realtime::Server::new(&default)?);
+                let player_service = service.clone();
                 let listener = bind(address, "realtime").await?;
                 let slots = Arc::new(Semaphore::new(max));
                 let legacy = serve(
@@ -136,7 +137,7 @@ fn run(
                     })?;
                     let listener = bind(addr, "managed player WebSocket").await?;
                     let managed = serve(listener, slots, cancelled, drain, move |socket, stop| {
-                        player_ws::session(socket, bridge.clone(), stop)
+                        player_ws::session(socket, bridge.clone(), player_service.clone(), stop)
                     });
                     report_ready(ready)?;
                     tokio::try_join!(legacy, managed)?;

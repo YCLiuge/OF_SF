@@ -1,4 +1,6 @@
-# 原生家园装饰
+# 历史兼容环境　家园装饰
+
+以下说明适用于旧版 `of_rebuild.py` 对照环境。当前 Rust 主服的原生家园由 `crates/game-server/src/housing.rs` 处理。迁移时分别核对两边的家具与访客状态。
 
 设置 `OFSF_DATABASE_URL` 并经 `of_rebuild.py start` 启动时，服务在接收玩家前导入原服 `player_kv` 的 `room_decor` 命名空间。表中的每个值是客户端定义的 `RoomDecorData`。迁移保留完整 Protobuf，通过 `private_slots` 将内部角色号转换为认证身份槽位。孤立角色、非法位置键及不一致的模板 ID 会中止启动。数据库提交后的完成标记允许中断后续传。成功激活后，同一 SQLite 事务清理旧值并阻挡旧写入。
 

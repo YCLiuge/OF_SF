@@ -45,6 +45,59 @@ fn packets(mut data:&'static [u8])->Vec<Bytes>{
 fn send(peer:&Peer,id:u32,packet:u32,body:impl Message)->io::Result<()>{
     peer.send(id,packet,body.encode_to_vec().into())
 }
+
+pub(crate) async fn channel_preference(
+    pool: &PgPool,
+    peer: &Peer,
+    packet: u32,
+    request: pb::GenericGameAReq,
+) -> io::Result<()> {
+    let uid = i64::from(peer.player.uid);
+    let epoch = peer.player.epoch;
+    let mut reply = pb::GenericGameARsp {
+        generic_msg_id: request.generic_msg_id,
+        status: pb::StatusCode::BadReq as i32,
+        ..Default::default()
+    };
+    if request.param_map.is_empty() {
+        let result: Option<i32> = match (request.generic_msg_id, request.params.as_slice()) {
+            // Settings opens after receiving one integer channel preference.
+            (8, []) => sqlx::query_scalar(
+                "SELECT preferred_channel_type FROM of_native_players WHERE uid=$1 AND epoch=$2",
+            )
+            .bind(uid)
+            .bind(epoch)
+            .fetch_optional(pool)
+            .await,
+            (9, [param]) if (0..=1).contains(&param.param_type) => match i32::try_from(param.int_value) {
+                Ok(value) => sqlx::query_scalar(
+                    "UPDATE of_native_players SET preferred_channel_type=$3 WHERE uid=$1 AND epoch=$2
+                     RETURNING preferred_channel_type",
+                )
+                .bind(uid)
+                .bind(epoch)
+                .bind(value)
+                .fetch_optional(pool)
+                .await,
+                Err(_) => return send(peer, 2302, packet, reply),
+            },
+            _ => return send(peer, 2302, packet, reply),
+        }
+        .map_err(io::Error::other)?;
+        if let Some(value) = result {
+            reply.status = pb::StatusCode::Ok as i32;
+            reply.params.push(pb::CommonParam {
+                param_type: 1,
+                int_value: i64::from(value),
+                ..Default::default()
+            });
+        } else {
+            reply.status = pb::StatusCode::Fail as i32;
+        }
+    }
+    send(peer, 2302, packet, reply)
+}
+
 impl Profiles{
     pub fn new(starter_version:String,resources:&std::path::Path,db:&PgPool)->anyhow::Result<Self>{
         Ok(Self{effects:consumables::Catalog::load(resources)?,dress:dress::Catalog::load(resources).map_err(io::Error::other)?,preferences:preferences::Store::new(db),starter_version,accessories:appearance::Accessories::load(resources)?,panels:panels::Catalog::load(resources)?,
@@ -67,6 +120,7 @@ impl Profiles{
             EXISTS(SELECT FROM of_native_bless_nodes WHERE uid=p.uid) AS blessing_progress,
             (SELECT device FROM of_native_intro t WHERE t.uid=p.uid) AS intro_device,
             p.phone_case,p.wallpaper,p.avatar_frame,p.pendant,p.party,p.world_selected,p.exploration_pet,
+            (SELECT COALESCE(MIN(due), 0) FROM of_native_life_study WHERE uid=p.uid AND due>0) AS life_study_due,
             (EXISTS(SELECT FROM of_native_world_collections WHERE uid=p.uid) OR EXISTS(SELECT FROM of_native_ground_items WHERE uid=p.uid) OR EXISTS(SELECT FROM of_native_gather_counts WHERE uid=p.uid)) AS field_history,
             ARRAY(SELECT scene FROM of_native_challenges WHERE uid=p.uid ORDER BY scene,point) AS challenge_scenes,
             ARRAY(SELECT payload FROM of_native_challenges WHERE uid=p.uid ORDER BY scene,point) AS challenge_data,
@@ -81,6 +135,10 @@ impl Profiles{
             NOT EXISTS(SELECT FROM of_native_econ_removed d WHERE d.uid=p.uid)) AS starter
             FROM of_native_players p LEFT JOIN of_native_econ_roots r USING(uid) WHERE p.uid=$1")
             .bind(uid).bind(&self.starter_version).fetch_one(pool).await.map_err(io::Error::other)?;
+        // Seed the same earliest deadline as life::skills::deadline. A negative
+        // sentinel is still valid for pings arriving before the main profile.
+        // Otherwise even an idle login would open a write transaction on ping.
+        peer.life_study_due.store(row.get("life_study_due"),std::sync::atomic::Ordering::Release);
         let mut devices=std::collections::BTreeMap::new();
         for (map,raw) in row.get::<Vec<i64>,_>("region_scenes").into_iter().zip(row.get::<Vec<Vec<u8>>,_>("region_devices")){
             let area=pb::AreaData::decode(raw.as_slice()).map_err(io::Error::other)?;devices.insert((map as u32,area.area_id),area);
@@ -219,15 +277,23 @@ impl Profiles{
         if replay{warehouse::replay(pool,p,false).await?}
         Ok(())
     }
-    pub async fn after_ping(&self,pool:&PgPool,scene:&Scene,p:&Peer)->io::Result<()>{
+    pub async fn after_ping(&self,pool:&PgPool,scene:&Scene,p:&Peer,work:&mut crate::network::Heartbeat)->io::Result<()>{
+        use crate::network::HeartbeatStep;
         economy::prayer::tick(pool,p).await.map_err(io::Error::other)?;
+        work.mark(HeartbeatStep::Prayer);
         if scene.location(p).is_some(){
             crate::dungeon::part_time::tick(pool,p).await.map_err(io::Error::other)?;
+            work.mark(HeartbeatStep::Jobs);
             self.expire_consumables(pool,scene,p).await.map_err(io::Error::other)?;
+            work.mark(HeartbeatStep::Consumables);
             economy::life::fishing::tick(pool,scene,p).await.map_err(io::Error::other)?;
+            work.mark(HeartbeatStep::Fishing);
             economy::recovery::heartbeat(pool,p).await.map_err(io::Error::other)?;
+            work.mark(HeartbeatStep::Coins);
             economy::life::heartbeat(pool,p).await.map_err(io::Error::other)?;
+            work.mark(HeartbeatStep::Life);
             economy::sign_heartbeat(pool,p).await?;
+            work.mark(HeartbeatStep::Activities);
         }
         Ok(())
     }

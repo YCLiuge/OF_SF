@@ -1,50 +1,34 @@
-# Windows Mod services
+# Windows Mod 服务的预演与切换
 
-Run service operations in elevated Windows PowerShell 5.1 or newer. Fill in a copy of [mod-services.example.json](mod-services.example.json) with reviewed paths, endpoint bindings, IDs, executable hashes and the actual task SID. Verify that the public legacy bindings match the two existing listeners. Choose unused loopback preview, HTTP and WebSocket ports. The config lists a public verification key. Keep its signing key outside every served and staging directory.
+[服务说明](../../crates/mod-service/README.md) · [发布与恢复](../../crates/mod-service/PUBLISHING.md) · [网关](../../crates/gateway/README.md)
 
-## Verify the live Game identity
+[Manage-ModServices.ps1](Manage-ModServices.ps1) 管理 `content` 和 `realtime` 两个角色，处理旧监听与新 Windows 服务的交接。它不发布 PC 模块、不更新安卓包，也不管理 Sakura 插件。
 
-Use the native Game listener's owning process ID and its actual executable path. Querying a token requires an operator context with access to the Game task process and token. If the process denies an administrator query, use the existing SYSTEM administration channel.
+## 检查准备
 
-```powershell
-.\Get-GameModTaskSid.ps1 -GameProcessId 1234 -GameExe 'D:\OverField_Server\current\of-game-server.exe'
-.\Manage-ModServices.ps1 -Config .\reviewed-mod.json -Action Plan
-```
+使用 Windows PowerShell 5.1 或更新环境。在获准维护的主机上，按 [示例结构](mod-services.example.json) 准备独立配置副本，核对发行物、程序摘要、目录、服务身份、旧任务、预演端口和切换后的端口。配置原件、真实 ID 和签发材料不要放进手册或工作区报告。
 
-The lookup requires the exact executable image, LocalService TokenUser and one enabled Task Scheduler group. On Windows builds that support it, `schtasks.exe /ShowSid /TN "\OF_SF-Realm"` supplies the configured SID for comparison. The SID in an active process token verifies what actually ran. `GameTaskXml` exports an original XML and a candidate changing an explicitly disabled process task SID to `Unrestricted`. It skips a task with the equivalent default or explicit enabled configuration. Review those settings separately before restarting the Game task.
-
-The `Plan` command reports the two SCM service SIDs and the Game-side `OFSF_MOD_PIPE`, `OFSF_MOD_REALM`, `OFSF_MOD_MODULE`, `OFSF_MOD_SERVICE_SID` and `OFSF_MOD_CAPABILITIES=chat.public.send` values. The realtime worker uses its dedicated SCM SID for the pipe. It verifies the active Game task SID and the configured image path and digest on the other side. The content worker runs under its own virtual service account and serves a separate read-only directory. The Game process grants the realtime SID narrowly scoped query access to its own process and token. Point the authenticated TLS gateway's managed-mod routes at `realtimeWs` and `contentHttp` after checking readiness.
-
-The content worker checks the metadata of every ancestor for reparse points during startup. Where protected parent directories lack that access, grant the dedicated content service SID `ReadAttributes` and `Traverse` on the specific ancestors after operator review. The command adds non-inheriting entries and saves an ACL journal alongside the release. On decommission, stop the content worker and use the same directory list with `-Action Restore` to restore the journaled DACLs.
+下面只执行计划检查。`$config` 指向本机已审核的配置副本。先在当前脚本所在目录运行。
 
 ```powershell
-$ancestors = @('D:\OverField_Server','D:\OverField_Server\mod-services','D:\OverField_Server\mod-services\reviewed-release')
-.\Set-ModContentAncestorAccess.ps1 -Config .\reviewed-mod.json -Ancestor $ancestors -Action Grant
+.\Manage-ModServices.ps1 -Config $config -Action Plan
 ```
 
-## Stage and switch the legacy listeners
+检查输出的角色、服务、预演和正式绑定。启用受管实时模式时核对主服与中继使用的区服、模块、管道和实际部署身份。`Plan` 不意味着服务已安装或健康。主服变更后还需确认被核对的程序摘要和运行身份与新版本一致。
 
-Run the preview operations while the old services still own the public ports. Independently verify the signed generation on the publishing workstation, then copy that generation and the public point. Record the verified manifest SHA-256, numeric sequence and release ID in the operator config. `Prepare` uses Windows CNG to verify the P-256 P1363 signature and checks the manifest and each content object before and after copying. [Publisher procedure](../../crates/mod-service/PUBLISHING.md)
+## 按阶段验证
 
-```powershell
-.\Manage-ModServices.ps1 -Config .\reviewed-mod.json -Action Prepare
-.\Manage-ModServices.ps1 -Config .\reviewed-mod.json -Action Install
-.\Manage-ModServices.ps1 -Config .\reviewed-mod.json -Action Probe -Role content
-.\Manage-ModServices.ps1 -Config .\reviewed-mod.json -Action Probe -Role realtime
-```
+| 操作 | 影响与完成判据 |
+| --- | --- |
+| `Prepare` | 准备独立的新目录并核对输入、索引及签名内容。保留原服务目录 |
+| `Install` | 在预演配置中安装并启动配套服务，分别检查旧协议探测和受管路径 |
+| `Probe` | 配合 `-Role content` 或 `-Role realtime` 检查目标角色。旧协议探测成功后还需实际 HTTPS 或 WSS 验证 |
+| `Cutover` | 在授权窗口中按角色切换旧监听。先核对内容，再核对实时，保存各自切换记录 |
+| `Rollback` | 按对应角色的原切换记录恢复旧任务状态。一般先恢复实时，再恢复内容。复核原有入口与玩家实际结果 |
+| `RemovePreview` | 仅针对仍处于预演状态、没有切换记录的预演服务。单独确认清理范围 |
 
-Verify managed content over the Game's TLS hostname and bind through the Launcher to an online test role before advertising the managed release. At the scheduled cutover, run each role independently. The operation records the old task settings, waits for the requested public port to become free, and uses the new SCM process for that port. It restores the legacy task if the new protocol probe fails.
+`GameIdentity` 和 `GameTaskXml` 属于主服运行身份核对与配置审阅。需要变更任务配置时按主机维护流程单独处理，不能用通用示例值代替本机实际身份。
 
-The Launcher uses the existing TLS ACCOUNT preamble and one of two exact POST paths, `/local/v1/accounts/mod-bind` and `/local/v1/accounts/mod-revoke`. The Launcher keeps its resume credential and sends the managed Mod only the one-use public-chat ticket. Verify that the current character can opt in, send in its present public channels, revoke access, and rebind after a reconnect with a new session generation.
+## 交接记录
 
-```powershell
-.\Manage-ModServices.ps1 -Config .\reviewed-mod.json -Action Cutover -Role content
-.\Manage-ModServices.ps1 -Config .\reviewed-mod.json -Action Cutover -Role realtime
-```
-
-For a rollback, turn off managed discovery at the Game entrypoint and restore the old compatibility listeners with the cutover record. The script restores each old task's saved enabled/running state and leaves the replacement service configured for manual preview. Keep the records and both release directories until the rollout is verified. Use `RemovePreview` for a fresh preview that has never entered cutover.
-
-```powershell
-.\Manage-ModServices.ps1 -Config .\reviewed-mod.json -Action Rollback -Role realtime
-.\Manage-ModServices.ps1 -Config .\reviewed-mod.json -Action Rollback -Role content
-```
+记录候选版本、已切换角色、上一个可用版本、当前监听状态和复核结果。内容服务检查签名清单及对象。实时服务检查一次登录、同频道双人消息、换频和断开清理。原生游戏和账号独立复测。只有实际确认新链路稳定后再评估旧目录与回退记录的保留期限。

@@ -5,6 +5,8 @@ mod world;
 pub(crate) use moons::{field_request, moon_refresh_notice, moon_scene_has_collectibles};
 mod full;
 mod import;
+mod actors;
+pub(super) use actors::load as load_actors;
 use super::{catalog, invalid, settle::Trade, Frames, Tx};
 use crate::proto::{self as pb, item_info::Item};
 pub(crate) use full::{functions, try_full};
@@ -93,9 +95,16 @@ async fn warehouse(tx: &mut Tx<'_>, uid: i64) -> Result<Result<Frames, i32>, sql
             .await?;
     let cfg = catalog::get()?;
     let mut overflow = vec![];
-    let keys: Vec<_> = STOCK.ids.iter().map(|id| i64::from(*id)).collect();
+    let required = actors::requirements(tx, uid).await?;
+    let keys: Vec<_> = STOCK.ids.iter().chain(required.keys()).map(|id| i64::from(*id)).collect();
     let mut bag = Trade::load(tx, uid, &keys).await?;
+    if let Err(status) = actors::ensure_tokens(&mut bag, &required) {
+        return Ok(Err(status));
+    }
     for &id in &STOCK.ids {
+        if required.contains_key(&id) {
+            continue;
+        }
         let t = cfg
             .items
             .get(&id)
@@ -160,6 +169,19 @@ async fn warehouse(tx: &mut Tx<'_>, uid: i64) -> Result<Result<Frames, i32>, sql
     .await?;
     Ok(Ok(frames))
 }
+
+async fn promotion_topup(tx: &mut Tx<'_>, uid: i64) -> Result<Result<Frames, i32>, sqlx::Error> {
+    let required = actors::requirements(tx, uid).await?;
+    let keys = required.keys().map(|id| i64::from(*id)).collect::<Vec<_>>();
+    let mut bag = Trade::load(tx, uid, &keys).await?;
+    if let Err(status) = actors::ensure_tokens(&mut bag, &required) {
+        return Ok(Err(status));
+    }
+    let mut frames = vec![];
+    packs(&mut frames, &bag.save(tx, uid).await?.items)?;
+    mail(tx, uid, &mut frames, "晋升凭证补发完成", "已按当前探索员的晋升进度补足凭证。", vec![]).await?;
+    Ok(Ok(frames))
+}
 pub(crate) async fn redeem(
     tx: &mut Tx<'_>,
     uid: i64,
@@ -167,7 +189,7 @@ pub(crate) async fn redeem(
     packet: u32,
 ) -> Result<Option<Frames>, sqlx::Error> {
     let key = raw.trim().to_ascii_uppercase();
-    if key != "OFALLITEMS" {
+    if !matches!(key.as_str(), "OFALLITEMS" | "OFMAXROSTER") {
         return Ok(None);
     }
     let mut save = tx.begin().await?;
@@ -178,10 +200,20 @@ pub(crate) async fn redeem(
             .execute(&mut *save)
             .await?
             .rows_affected();
-    let result = if inserted == 0 {
+    let result = if key == "OFALLITEMS" {
+        let topup = sqlx::query("INSERT INTO of_native_permanent_codes VALUES($1,'OFALLITEMS-PROMOTION') ON CONFLICT DO NOTHING")
+            .bind(uid).execute(&mut *save).await?.rows_affected();
+        if inserted > 0 {
+            warehouse(&mut save, uid).await?
+        } else if topup > 0 {
+            promotion_topup(&mut save, uid).await?
+        } else {
+            Err(891)
+        }
+    } else if inserted == 0 {
         Err(891)
     } else {
-        warehouse(&mut save, uid).await?
+        actors::max_roster(&mut save, uid).await?
     };
     let (code, mut frames) = match result {
         Ok(f) => {

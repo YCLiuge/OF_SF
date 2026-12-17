@@ -5,6 +5,7 @@ from itertools import count
 import os
 from pathlib import Path
 import secrets
+import socket
 import sys
 from urllib.parse import urlsplit
 
@@ -100,6 +101,28 @@ def run(binary, legacy, baseline):
                 record, = [data for frame in changed for row in frame if row.player_id == uid for data in row.data]
                 assert tuple(c.char_id for c in record.char_recorder_data_lst) == ids
 
+        def android_recovery(grant, visible, other):
+            stream = stack.enter_context(closing(socket.create_connection(("127.0.0.1", game), 12)))
+            verified = rpc(stream, "VerifyLoginToken", login_token=grant["ticket"])
+            assert verified.status == pb.StatusCode_OK
+            info = rpc(stream, "PlayerLogin", os_name="Android 14", is_reconnect=True,
+                       resource_version="5000-01-01-00-00-00")
+            assert info.status == pb.StatusCode_OK
+            _, initial = join(stream)
+            assert {m.player_id for m in initial.data.players} == visible | {verified.user_id}
+            # Discard the handshake, as if the scene callback was still unattached.
+            barrier(stream)
+            recording = pb.PlayerSceneRecordReq(data=pb.PlayerRecorderData(char_recorder_data_lst=[
+                pb.CharacterRecorderData(char_id=101001, pos=pb.Vector3(x=5345))
+            ])).SerializeToString()
+            for _ in range(4):
+                stream.sendall(encode(MsgId.PlayerSceneRecordReq, recording, next(packets)))
+            frames = barrier(stream)
+            for uid in visible:
+                assert len(roster(frames, uid)) == 1
+            assert not roster(frames, verified.user_id) and not roster(frames, other)
+            assert not any(msg == MsgId.SceneDataNotice for msg, _ in frames)
+
         old, old_uid, _, old_view = enter(profile("Observer", 1), False)
         other, other_uid, _, other_view = enter(profile("Other", 2), True)
         if other_view.channel_id != 2:
@@ -143,8 +166,9 @@ def run(binary, legacy, baseline):
         returned = next(p for p in back.players if p.player_id == uid)
         assert returned.team.char1.pos.x == 3456 and returned.team.char1.char_id == 101001
         assert len(roster(barrier(old), uid)) == 1
+        android_recovery(profile("Android", 1), {uid, old_uid}, other_uid)
         donors(old)
-    print("PASS stale lead repair, same-room entry, unique legacy actors, movement and channel return")
+    print("PASS Android roster recovery, stale lead repair, same-room entry, unique legacy actors, movement and channel return")
 
 
 if __name__ == "__main__":

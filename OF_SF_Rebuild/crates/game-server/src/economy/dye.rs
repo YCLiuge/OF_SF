@@ -395,6 +395,12 @@ async fn execute(
     Ok(response)
 }
 pub(crate) async fn handle(db: &PgPool, scene: &Scene, p: &Peer, r: &Packet) -> Result<()> {
+    if r.msg_id == 2301 {
+        let q = pb::GenericGameAReq::decode(r.body.clone())?;
+        if matches!(q.generic_msg_id, 8 | 9) {
+            return Ok(crate::profile::channel_preference(db, p, r.packet_id, q).await?);
+        }
+    }
     let uid = i64::from(p.player.uid);
     let mut tx = db.begin().await?;
     let session = super::operation_session(&mut tx, uid, p.player.epoch).await?;

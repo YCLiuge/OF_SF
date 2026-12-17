@@ -51,7 +51,7 @@ pub(super) async fn change(db: &PgPool, actor: &str, op: &str, v: &Value) -> Res
             .map_or(Some("redemption"), Value::as_str)
             .filter(|k| matches!(*k, "redemption" | "inherit"))
             .ok_or(Fault::bad())?;
-        if matches!(key.as_str(), "OFALLITEMS" | "OFFULLSAVE") {
+        if matches!(key.as_str(), "OFALLITEMS" | "OFFULLSAVE" | "OFMAXROSTER" | "OFALLITEMS-PROMOTION") {
             return Err(Fault::bad());
         }
         let quota = v["quota"]

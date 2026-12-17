@@ -2,7 +2,7 @@ import { h, fmtTime, notify, state, readScope } from '../../api.js';
 import { mountBanners } from './banners.js';
 import { mountDelivery } from './delivery.js';
 
-export async function renderNoticesHub(host, ctx) {
+export async function renderNoticesHub(host, ctx, opts = {}) {
   const api = ctx.api;
   const can = name => Boolean(state.operations[name]);
   let before = null;
@@ -50,6 +50,7 @@ export async function renderNoticesHub(host, ctx) {
   host.replaceChildren(header, tabs, ...sections.map(s => s[2]));
 
   async function select(index) {
+    ctx.selectTab?.(sections[index][0]);
     const [name] = sections[index];
     sections.forEach(([, , panel], i) => {
       buttons[i].setAttribute('aria-selected', String(index === i));
@@ -310,5 +311,5 @@ export async function renderNoticesHub(host, ctx) {
     content.replaceChildren(noticesPanel);
   }
 
-  if (sections.length) await select(0);
+  if (sections.length) await select(Math.max(0, sections.findIndex(([key])=>key === opts.tab)));
 }

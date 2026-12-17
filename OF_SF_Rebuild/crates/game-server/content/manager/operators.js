@@ -27,6 +27,8 @@ function summary(name, value) {
 
 // Only operations returned by the backend are offered here. Narrowly delegated
 // accounts can use a single operation without needing an entire dashboard's reads.
+import { editorFor } from './app/plugins.js';
+
 export function renderGranted(mount, ctx, opts = {}) {
   const operations = Object.entries(state.operations).filter(([,spec]) => spec.availability !== 'stopped');
   mount.replaceChildren(h('h1', 'wb-title', '管理操作目录'));
@@ -56,6 +58,12 @@ export function renderGranted(mount, ctx, opts = {}) {
     ? '玩家「' + opts.target + '」' : '';
   function show() {
     const spec = state.operations[choice.value], schema = spec.inputSchema;
+    const dedicated = editorFor(choice.value);
+    if (dedicated) {
+      form.replaceChildren(h('h2',null,operationTitle(choice.value)), h('p','muted-note',spec.description),
+        h('div',null,h('button',{type:'button',class:'solid-btn',onClick:()=>ctx.go(dedicated.id,{tab:dedicated.tab})},dedicated.label)));
+      return;
+    }
     const fields = Object.entries(schema.properties || {}).map(([key, prop]) => {
       if (key === 'images' && state.identity?.role !== 'root') {
         if (choice.value !== 'notice.edit') return null;
@@ -80,7 +88,7 @@ export function renderGranted(mount, ctx, opts = {}) {
     const name = choice.value, spec = state.operations[name], fields = spec.inputSchema.properties || {};
     const parts = [], query = new URLSearchParams();
     const submit = form.querySelector('[type=submit]');
-    if (submit.disabled) return;
+    if (!submit || submit.disabled) return;
     try {
       for (const [key, value] of new FormData(form)) {
         if (!value.length) continue;

@@ -1,35 +1,29 @@
-# OverField Rust 主服
+# OF_SF_Rebuild
 
-`of-game-server` 处理账号、游戏协议、房间广播和管理 API。Tokio 调度连接，PostgreSQL 持久化角色和运营数据。生产由 Python 网关终结玩家 TLS。独立部署可启用主服内嵌 Rust TLS 或独立 Rust 网关。[生产接入](../README.md#生产接入) · [架构总览](../docs/architecture.md)
+这里维护 OverField 的 Rust 主服、管理台、Mod 实时与内容服务，以及独立的线路插件。准备部署前，请先阅读 [验收清单](HANDOFF.md) 并核对目标区服版本。
 
-## 构建与验证
+## 从任务开始
 
-在本目录执行。Windows x64 构建需要 Rust stable、MSVC C++ 工具链和 Windows SDK。
+| 要做什么 | 先读 | 实现与验收 |
+| --- | --- | --- |
+| 已有原生发行包，准备开服 | [原生主服运行](RUST_SERVER.md) | [启动参数](crates/game-server/src/settings.rs) · [停服与恢复](OPERATIONS.md) |
+| 排查掉线、进场看不见人、换频 | [故障分流](OPERATIONS.md) | [加载补发](crates/game-server/src/scene/loading.rs) · [可见性测试](tests/rust_scene_visibility.py) |
+| 改玩法、经济或存档 | [架构和状态](ARCHITECTURE.md) · [经济](crates/game-server/ECONOMY.md) | [原生请求](crates/game-server/src/routes.rs) · [实际分派](crates/game-server/src/runtime/dispatch.rs) |
+| 接入 Manager 或分配权限 | [Windows 入口](desktop/manager/README.md) · [管理工作台](crates/game-server/MANAGEMENT.md) | [操作定义](crates/game-server/content/manager-schemas.json) · [权限回归](tests/rust_manager_delegation.py) |
+| 核对玩家线路 | [Sakura 服务](crates/sakura-agent/README.md) | [管理适配器](crates/game-server/src/management/sakura.rs) · [快照与权限测试](tests/rust_manager_sakura.py) |
+| 修改 Mod、自定义消息或表情 | [协议边界](MODS.md) · [实时与内容](crates/mod-service/README.md) | [作者兼容](tests/rust_realtime_author.py) · [受管发布](crates/mod-service/PUBLISHING.md) |
+| 提供游戏下载与修复 | [游戏分发](GAME_DELIVERY.md) · [玩家网关](crates/gateway/README.md) | [内容控制](crates/mod-service/src/content/delivery.rs) · [限速回归](tests/rust_manager_delivery.py) |
+| 准备发行、迁移或评估性能 | [构建和打包](PACKAGING.md) · [旧档迁移](tools/MIGRATION.md) | [验收与历史证据](REVIEW.md) · [回归选项](tests/NATIVE_SUITE.md) |
 
-```powershell
-cargo build --release --locked -p of-game-server
-.\target\release\of-game-server.exe --runtime-info
-.\target\release\of-game-server.exe --list-routes
-```
+## 分清正在运行的组件
 
-`--runtime-info` 查看运行时配置，`--list-routes` 列出请求路由。协议回归使用独立 PostgreSQL 数据库，涉及旧版对照和冷备转换时需准备完整原版运行包。默认目录为仓库根目录的 `OverField-Server/`，支持 `--legacy` 的工具也可指定其他路径。[源码架构](ARCHITECTURE.md) · [原生回归清单](tests/NATIVE_SUITE.md) · [角色可见性回归](tests/rust_scene_visibility.py)
+- `of-game-server` 处理原生账号、游戏会话、在线场景、PostgreSQL 事务和独立管理入口。玩家 TLS 可由主服内置网关承载。
+- `of-mod-service realtime` 处理扩展联机，`of-mod-service content` 提供只读下载。两者可分别运行。游戏角色的可见性由原生场景决定。
+- `of-sakura-agent` 作为独立 Windows 服务 `OFSFSakura` 运行。管理台通过本机文件读取快照和提交变更。维护标记只供值班人员查看。
+- 旧 `OF_SF` 仅用于资源输入、迁移和行为对照。日常维护以本工程对应版本的 Rust 实现为准。
 
-同地图同频道的联机回归包括[客户端加载期间的进出通知](tests/rust_scene_launchers.py)和[服装缺件及新旧客户端显示](tests/rust_scene_outfit.py)。测试使用独立的本机 PostgreSQL 和原服资源。前者还需指定两版启动器与各自的客户端资源目录，参数见 `--help`。
+## 其他工程与资源
 
-本次修复了[时装第六、第七个区域的染色与保存](tests/rust_native_dye.py)、[序章故事五「撤退至安全地点」的触发](tests/rust_native_story.py)和[断线后立即重登](tests/rust_native_tls.py)。[海上舞台布景](tests/rust_plaza_stage.py)按区服活动日历或管理员指定的主题同步，换频道、换地图和重登时沿用同一主题。玩家需使用新版启动器重启游戏才能同步布景。
+PC、安卓、共享 SDK、受管作者模块及实际游戏资源由使用者另行提供。可从[交付说明](GAME_DELIVERY.md)、[Mod 协议与组件](MODS.md)和[回归选项](tests/NATIVE_SUITE.md)了解各自所需的输入。
 
-## 部署与维护
-
-部署时为区服准备 PostgreSQL 数据库，并用 `--resources` 指定服务端玩法配置目录。运行说明提供新服启动、TLS 参数、健康检查、管理和备份流程。Python 用于数据转换、旧服对照和回归测试。[运行说明](RUST_SERVER.md) · [玩法资源与客户端镜像](crates/game-server/RETAIL_RESOURCES.md)
-
-- **存储与迁移** · [PostgreSQL 连接池](RUST_SERVER.md#工作线程与数据库连接) · [堆叠资产库](crates/storage/README.md) · [旧服冷备导入](tools/MIGRATION.md)
-- **玩法与广播** · [从玩家反馈查结算代码](crates/game-server/ECONOMY.md#从症状定位代码) · [进房、广播和退局](ARCHITECTURE.md#房间的生命周期)
-- **管理与排查** · [管理端](crates/game-server/MANAGEMENT.md) · [Windows 管理客户端](desktop/manager/README.md) · [运维定位](OPERATIONS.md)
-- **文件分发** · 在「公告与版本分发 → 下载限速」调整安卓与 PC 的[共用带宽和并发](GAME_DELIVERY.md)。站长可单独授权作者[发布受管 Mod](crates/mod-service/PUBLISHING.md)。
-- **兼容运行** · [Python 兼容服打包](PACKAGING.md) · [可选 Rust 网关](crates/gateway/README.md) · [跨节点公共场景](RUST_SERVER.md#跨节点公共场景)
-
-## Mod 接入
-
-受管 Mod 由 Launcher 从所选区服下载并验签，在独立游戏目录载入宿主。玩家通过 Alt+9 面板主动绑定后，主服按当前角色和在线会话签发公聊票。实时服务与只读内容服务各自运行，并提供旧 Mod 频道和文件协议的兼容入口。[服务与协议](crates/mod-service/README.md) · [签名发布](crates/mod-service/PUBLISHING.md) · [Windows 部署与回退](tools/windows/MOD-SERVICES.md)
-
-自定义客户端按账号或角色票据登录。开发者可为自定义游戏消息注册独立的本机扩展服务。对接时按实际客户端验证票据、扩展消息和重连。[扩展协议与 Python 插件](MODS.md)
+单独取得发行包时，请从随包的 `RUST_SERVER.md` 开始。工作区源码链接、历史结果与可选工具只在相应工程或配套包中提供。

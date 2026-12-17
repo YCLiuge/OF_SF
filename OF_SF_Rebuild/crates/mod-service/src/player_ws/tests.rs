@@ -4,6 +4,125 @@ use ipc::{client_frame::Body, reply::Result as IpcReply, server_frame::Body as I
 use sha2::{Digest, Sha256};
 use tokio::net::{windows::named_pipe::ServerOptions, TcpListener};
 
+#[test]
+fn relay_needs_one_current_nonzero_nearby_grant() {
+    let mut binding = ipc::RoleBinding {
+        binding_id: 1,
+        role_uid: 2,
+        wire_uid: 100002,
+        allowed: vec![ipc::Capability::ChatPublicSend as i32],
+        public_chat_send_scopes: vec![],
+    };
+    let scope = |kind, channel_id, access_generation| ipc::PublicChatSendScope {
+        stream: Some(ipc::PublicChatStream { kind, channel_id }),
+        access_generation,
+    };
+    for scopes in [
+        vec![],
+        vec![scope(2, 4, 1)],
+        vec![scope(1, 0, 1)],
+        vec![scope(1, 4, 0)],
+        vec![scope(1, 4, 1), scope(1, 5, 2)],
+    ] {
+        binding.public_chat_send_scopes = scopes;
+        assert_eq!(relay_scope(&binding), None);
+    }
+    binding.public_chat_send_scopes = vec![scope(2, 999, 2), scope(1, 4, 1)];
+    assert_eq!(relay_scope(&binding), Some((4, 1)));
+    binding.allowed.clear();
+    assert_eq!(relay_scope(&binding), None);
+    let mut update = ipc::BindingScopeUpdate {
+        binding_id: 1,
+        public_chat_send_scopes: binding.public_chat_send_scopes,
+        ended: None,
+    };
+    assert!(retains_scope(&update, (4, 1)));
+    assert!(!retains_scope(&update, (4, 2)));
+    update.ended = Some(ipc::Failure::default());
+    assert!(!retains_scope(&update, (4, 1)));
+}
+
+#[tokio::test]
+async fn oversized_frame_discard_is_bounded_by_length_and_time() {
+    for size in [LIMIT, LIMIT + 1, usize::from(u16::MAX)] {
+        let mut bytes = vec![0x82, 0xfe];
+        bytes.extend_from_slice(&(size as u16).to_be_bytes());
+        bytes.resize(bytes.len() + 4 + size, 0);
+        bytes.extend_from_slice(b"next");
+        let mut input = bytes.as_slice();
+        let result = read_frame(&mut input).await;
+        assert_eq!(result.is_ok(), size == LIMIT);
+        assert_eq!(input, b"next");
+    }
+
+    // Reject a 64-bit declaration at the header. Do not read its length or
+    // wait for any amount of data named by that field.
+    let mut huge: &[u8] = &[0x82, 0xff, 0x7f, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff];
+    assert!(read_frame(&mut huge).await.is_err());
+    assert_eq!(huge.len(), 8);
+
+    // A sender that keeps the connection open and withholds the body cannot
+    // prevent the relay from closing this session.
+    let (mut sender, mut receiver) = tokio::io::duplex(8);
+    sender.write_all(&[0x82, 0xfe, 0x40, 0x01]).await.unwrap();
+    assert!(timeout(Duration::from_secs(1), read_frame(&mut receiver))
+        .await
+        .unwrap()
+        .is_err());
+}
+
+#[tokio::test]
+async fn relay_caps_messages_and_preserves_stream_bytes() {
+    let mut input = Requests::default();
+    let mut sink = tokio::io::sink();
+    input
+        .input(
+            Frame {
+                fin: false,
+                kind: 2,
+                payload: vec![0; LIMIT],
+            },
+            &mut sink,
+        )
+        .await
+        .unwrap();
+    assert!(input
+        .input(
+            Frame {
+                fin: true,
+                kind: 0,
+                payload: vec![0]
+            },
+            &mut sink
+        )
+        .await
+        .is_err());
+    let (mut source, peer) = tokio::io::duplex(LIMIT * 3);
+    let (mut client, mut write) = tokio::io::duplex(LIMIT * 3);
+    let (commands, mut frames) = mpsc::channel(1);
+    let data = format!("BOARDMSG {}\r\nPING\n", "图".repeat(9000)).into_bytes();
+    source.write_all(&data).await.unwrap();
+    let pump = tokio::spawn(async move { relay_io(peer, &mut frames, &mut write).await.unwrap() });
+    let mut result = Vec::new();
+    while result.len() < data.len() {
+        result.extend(
+            timeout(Duration::from_secs(1), read_binary(&mut client))
+                .await
+                .unwrap(),
+        );
+    }
+    assert_eq!(data, result);
+    commands
+        .send(Frame {
+            fin: true,
+            kind: 8,
+            payload: vec![],
+        })
+        .await
+        .unwrap();
+    assert_eq!(pump.await.unwrap(), None);
+}
+
 async fn read_request(socket: &mut (impl AsyncRead + Unpin)) -> ipc::ClientFrame {
     let mut bytes = vec![0; socket.read_u32().await.unwrap() as usize];
     socket.read_exact(&mut bytes).await.unwrap();
@@ -37,7 +156,7 @@ async fn send_masked(socket: &mut TcpStream, kind: u8, fin: bool, input: &[u8]) 
     socket.write_all(&bytes).await.unwrap();
 }
 
-async fn read_player(socket: &mut (impl AsyncRead + Unpin)) -> Response {
+async fn read_binary(socket: &mut (impl AsyncRead + Unpin)) -> Vec<u8> {
     assert_eq!(socket.read_u8().await.unwrap(), 0x82);
     let length = socket.read_u8().await.unwrap();
     let length = if length == 126 {
@@ -47,6 +166,12 @@ async fn read_player(socket: &mut (impl AsyncRead + Unpin)) -> Response {
     };
     let mut bytes = vec![0; length];
     socket.read_exact(&mut bytes).await.unwrap();
+    assert!(length <= LIMIT);
+    bytes
+}
+
+async fn read_player(socket: &mut (impl AsyncRead + Unpin)) -> Response {
+    let bytes = read_binary(socket).await;
     player::ServerMessage::decode(bytes.as_slice())
         .unwrap()
         .body
@@ -70,6 +195,15 @@ fn identity() -> String {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn websocket_binding_and_receipt_with_real_windows_pipe() {
+    exercise_binding(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn websocket_relay_with_real_windows_pipe() {
+    exercise_binding(true).await;
+}
+
+async fn exercise_binding(relay: bool) {
     timeout(Duration::from_secs(15), async {
         let pipe = format!(r"\\.\pipe\ofsf-mod-test-{}-{:016x}", std::process::id(), rand::random::<u64>());
         let mut server = ServerOptions::new().first_pipe_instance(true).reject_remote_clients(true).create(&pipe).unwrap();
@@ -91,9 +225,21 @@ async fn websocket_binding_and_receipt_with_real_windows_pipe() {
             let req = read_request(&mut server).await;
             assert!(matches!(req.body, Some(Body::BindRole(ipc::BindRole { ticket })) if ticket == vec![0xab; 32]));
             pipe_reply(&mut server, req.request_id, IpcReply::RoleBinding(ipc::RoleBinding {
-                binding_id: 42, role_uid: 99, allowed: vec![ipc::Capability::ChatPublicSend as i32],
+                binding_id: 42, role_uid: 99, wire_uid: 123499, allowed: vec![ipc::Capability::ChatPublicSend as i32],
                 public_chat_send_scopes: vec![expected],
             })).await;
+            if relay {
+                scope_ack.await.unwrap();
+                pipe_response(&mut server, IpcResponse::BindingScopeUpdate(ipc::BindingScopeUpdate {
+                    binding_id: 42, public_chat_send_scopes: vec![ipc::PublicChatSendScope {
+                        stream: Some(ipc::PublicChatStream { kind: 1, channel_id: 7 }),
+                        access_generation: 10,
+                    }], ended: None,
+                })).await;
+                // Keep IPC alive until the test observes a close caused by the scope change.
+                let _ = server.read_u8().await;
+                return;
+            }
             let req = read_request(&mut server).await;
             let Some(Body::SendPublicChat(send)) = req.body else { panic!("expected IPC chat"); };
             assert_eq!(send.binding_id, 42);
@@ -123,9 +269,11 @@ async fn websocket_binding_and_receipt_with_real_windows_pipe() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let (_stop, cancelled) = watch::channel(false);
+        let rooms = Arc::new(realtime::Server::new("general").unwrap());
+        let managed = rooms.clone();
         let service = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
-            session(socket, bridge, cancelled).await.unwrap();
+            session(socket, bridge, managed, cancelled).await.unwrap();
         });
 
         let mut ws = BufReader::new(TcpStream::connect(addr).await.unwrap());
@@ -140,11 +288,40 @@ async fn websocket_binding_and_receipt_with_real_windows_pipe() {
         assert!(reply_headers.contains("101 Switching Protocols"));
         assert!(reply_headers.contains("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));
 
-        let bind = player::ClientMessage {
-            request_id: 1, body: Some(Command::Bind(player::Bind { ticket: vec![0xab; 32] })),
-        }.encode_to_vec();
+        let ticket = vec![0xab; 32];
+        let command = if relay { Command::OpenRelay(player::OpenRelay { ticket }) }
+            else { Command::Bind(player::Bind { ticket }) };
+        let bind = player::ClientMessage { request_id: 1, body: Some(command) }.encode_to_vec();
         send_masked(ws.get_mut(), 2, false, &bind[..5]).await;
         send_masked(ws.get_mut(), 0, true, &bind[5..]).await;
+        if relay {
+            assert!(matches!(read_player(&mut ws).await, Response::Reply(player::Reply {
+                request_id: 1, result: Some(Reply::RelayReady(player::RelayReady { channel_id: 4 }))
+            })));
+            let welcome = read_binary(&mut ws).await;
+            assert!(welcome.starts_with(b"WELCOME ") && welcome.ends_with(b"\n"));
+            assert_eq!(serde_json::from_slice::<serde_json::Value>(&welcome[8..]).unwrap()["defaultChannel"], "4");
+            // Split a multibyte scalar across two messages, then coalesce subsequent commands.
+            let line = "HELLO {\"nick\":\"测试\"}\r\nJOIN {\"channel\":\"7\"}\nLIST\n".as_bytes();
+            let cut = line.iter().position(|b| *b >= 128).unwrap() + 1;
+            send_masked(ws.get_mut(), 2, true, &line[..cut]).await;
+            send_masked(ws.get_mut(), 2, true, &line[cut..]).await;
+            let mut output = Vec::new();
+            while output.iter().filter(|b| **b == b'\n').count() < 3 {
+                output.extend(read_binary(&mut ws).await);
+            }
+            let lines: Vec<_> = std::str::from_utf8(&output).unwrap().lines().collect();
+            assert!(lines[0].starts_with("OK ") && lines[0].contains("测试"));
+            assert!(lines[1].starts_with("ERR ") && lines[1].contains("not_in_channel"));
+            assert!(lines[2].contains("\"joined\":[\"4\"]") && !lines[2].contains("general"));
+            scope_seen.send(()).unwrap();
+            assert_eq!(ws.read_u8().await.unwrap(), 0x88);
+            assert_eq!(ws.read_u8().await.unwrap(), 2);
+            assert_eq!(ws.read_u16().await.unwrap(), 1008);
+            service.await.unwrap();
+            game.await.unwrap();
+            return;
+        }
         let Response::Reply(player::Reply { request_id: 1, result: Some(Reply::Bound(bound)) }) = read_player(&mut ws).await else { panic!("expected binding"); };
         assert_eq!(bound.scopes.len(), 1);
         let request = player::ClientMessage {

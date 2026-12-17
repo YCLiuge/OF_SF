@@ -4,7 +4,7 @@ use crate::auth::{self, Player};
 use crate::proto::{PlayerLoginReq, VerifyLoginTokenReq};
 use crate::wire::{self, Packet};
 mod budget;
-use budget::{Charge, OutputBudget};
+use budget::{ByteBudget, Charge, OutputBudget, Reservation};
 use prost::{bytes::Bytes, Message};
 use std::collections::{HashMap, VecDeque};
 use std::future::Future;
@@ -18,12 +18,12 @@ use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 #[cfg(test)]
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, watch, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, watch, Semaphore};
 use tokio::task::JoinSet;
 use tokio::time::{timeout, timeout_at, Instant};
 
 mod delay;
-pub(crate) use delay::slow_stages;
+pub(crate) use delay::{slow_stages, Heartbeat, HeartbeatStep};
 
 pub trait GameRuntime: Send + Sync + 'static {
     /// Return None for an invalid/expired/replayed credential. The authority
@@ -98,6 +98,7 @@ const CONTROL_BYTES: usize = 2048;
 const CONTROL_FRAME: u32 = 512;
 const VERSION_LABEL_BYTES: usize = 512;
 const PEER_FRAMES: usize = 512;
+const WRITE_BATCH: usize = 32;
 static PRESSURE_CLOSES: AtomicU64 = AtomicU64::new(0);
 static FULL_ADMISSIONS: AtomicU64 = AtomicU64::new(0);
 static METERS: Mutex<Option<(Weak<Server>, Weak<rebuild_gateway::Admission>)>> = Mutex::new(None);
@@ -183,7 +184,7 @@ struct Outbound {
     packet: Packet,
     pong_queued_at: Option<Instant>,
     // Capacity is charged until the entire frame is written.
-    _peer_bytes: OwnedSemaphorePermit,
+    _peer_bytes: Reservation,
     _capacity: Charge,
 }
 
@@ -193,6 +194,8 @@ pub struct Peer {
     pub generation: u64,
     pub client_version: Arc<str>,
     pub resource_version: Arc<str>,
+    /// A loading hint only. Never used for admission or resource selection.
+    pub(crate) recover_initial_roster: bool,
     pub(crate) last_preference: Arc<Mutex<Option<(String, String)>>>,
     pub(crate) campaign_mail: Arc<crate::management::CampaignMail>,
     pub(crate) part_time_at: Arc<std::sync::atomic::AtomicI64>,
@@ -241,9 +244,9 @@ pub struct Peer {
     closed: watch::Sender<bool>,
     mod_authority: Arc<std::sync::OnceLock<Arc<crate::scene::ModAuthority>>>,
     draining: Arc<AtomicBool>,
-    bytes: Arc<Semaphore>,
+    bytes: ByteBudget,
     total: Arc<OutputBudget>,
-    control: Arc<Semaphore>,
+    control: ByteBudget,
 }
 
 fn fingerprint(text: &str) -> Option<(usize, [u8; 32])> {
@@ -298,6 +301,7 @@ impl Peer {
                 generation,
                 client_version: Arc::from(""),
                 resource_version: Arc::from(""),
+                recover_initial_roster: false,
                 last_preference: Arc::default(),
                 campaign_mail: Arc::default(),
                 part_time_at: Arc::default(),
@@ -338,9 +342,9 @@ impl Peer {
                 closed,
                 mod_authority: Arc::default(),
                 draining: Arc::new(AtomicBool::new(false)),
-                bytes: Arc::new(Semaphore::new(PEER_BYTES)),
+                bytes: ByteBudget::new(PEER_BYTES),
                 total,
-                control: Arc::new(Semaphore::new(CONTROL_BYTES)),
+                control: ByteBudget::new(CONTROL_BYTES),
             },
             rx,
         )
@@ -372,18 +376,14 @@ impl Peer {
         }
         let weight = (body.len() + 32) as u32;
         let queued = (|| {
-            let local = self.bytes.clone().try_acquire_many_owned(weight).ok()?;
+            let local = self.bytes.reserve(weight)?;
             // Bulk data cannot consume another socket's small control reserve.
             // Both paths still enter the same FIFO and obey the peer byte cap.
             let capacity = self.total.charge(self.player.uid, weight).or_else(|| {
                 if weight <= CONTROL_FRAME
                     && matches!(msg_id, 1002 | 1004 | 1008 | 1010 | 1212 | 1214)
                 {
-                    self.control
-                        .clone()
-                        .try_acquire_many_owned(weight)
-                        .ok()
-                        .map(Charge::one)
+                    self.control.reserve(weight).map(Charge::one)
                 } else {
                     None
                 }
@@ -443,6 +443,13 @@ fn version_label(mut label: String) -> Arc<str> {
         label.truncate(end);
     }
     Arc::from(label.as_str())
+}
+
+fn recover_initial_roster(os: &str) -> bool {
+    // Some Android builds send no OS label. The game relay can also omit
+    // the platform from the initial verification request.
+    os.trim().is_empty()
+        || os.as_bytes().windows(7).any(|s| s.eq_ignore_ascii_case(b"android"))
 }
 
 #[cfg(test)]
@@ -505,13 +512,20 @@ async fn write_batch<W: AsyncWrite + Unpin>(
         }
         return writer.write_all(small).await;
     }
-    let heads: Vec<_> = frames
-        .iter()
-        .map(|out| wire::header(&out.packet, next_sequence(out.packet.msg_id, seq)))
-        .collect();
+    // Retain zero-copy bodies for larger batches. Reuse one header buffer
+    // instead of allocating one Vec per frame on every busy socket.
+    small.clear();
+    small.reserve(frames.len() * 26);
+    let mut ends = [0usize; WRITE_BATCH];
+    for (i, out) in frames.iter().enumerate() {
+        wire::append_header(small, &out.packet, next_sequence(out.packet.msg_id, seq));
+        ends[i] = small.len();
+    }
     let mut slices = Vec::with_capacity(frames.len() * 2);
-    for (head, out) in heads.iter().zip(frames) {
-        slices.push(IoSlice::new(head));
+    let mut start = 0;
+    for (end, out) in ends.into_iter().zip(frames) {
+        slices.push(IoSlice::new(&small[start..end]));
+        start = end;
         if !out.packet.body.is_empty() {
             slices.push(IoSlice::new(&out.packet.body));
         }
@@ -534,13 +548,13 @@ async fn writer<W: AsyncWrite + Unpin>(
     write_timeout: Duration,
 ) -> io::Result<()> {
     let mut sequence = 1;
-    let mut batch = Vec::with_capacity(32);
+    let mut batch = Vec::with_capacity(WRITE_BATCH);
     let mut small = Vec::new();
     loop {
         let received = tokio::select! {
             biased;
             _ = stopped(&mut close) => break,
-            n = outgoing.recv_many(&mut batch, 32) => n,
+            n = outgoing.recv_many(&mut batch, WRITE_BATCH) => n,
         };
         if received == 0 {
             break;
@@ -751,6 +765,7 @@ async fn gameplay<R: GameRuntime, S: AsyncRead + Unpin>(
                 PlayerLoginReq::decode(packet.body).map_err(|_| io::ErrorKind::InvalidData)?;
             peer.client_version = version_label(request.client_version);
             peer.resource_version = version_label(request.resource_version);
+            peer.recover_initial_roster = recover_initial_roster(&request.os_name);
             let (scene, channel) =
                 timeout_at(deadline, runtime.login_location(peer, request.is_reconnect)).await??;
             let profile = Arc::make_mut(&mut peer.player);

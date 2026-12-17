@@ -17,6 +17,8 @@ type Tx<'a> = Transaction<'a, Postgres>;
 static CATALOG: OnceLock<Catalog> = OnceLock::new();
 pub(crate) static UPLOADS: Semaphore = Semaphore::const_new(4);
 static WRITERS: Semaphore = Semaphore::const_new(4);
+const GEAR_LIMIT: usize = 24_000;
+const STACK_LIMIT: usize = 32_000;
 const FIELDS: &[&str] = &[
     "name",
     "name_key",
