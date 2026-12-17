@@ -8,6 +8,7 @@ use std::collections::{BTreeMap as Map, BTreeSet as Set};
 
 /// Native typed inventory changes, scoped to one locked player and one outer transaction.
 pub(crate) struct Trade {
+    full_save: bool,
     rows: Map<u32, ItemDetail>,
     dirty: Set<u32>,
     prayer_deltas: Map<u32, i64>,
@@ -22,11 +23,18 @@ pub(super) async fn instance_high(tx: &mut Tx<'_>, uid: i64) -> Result<i64, sqlx
     Ok(allocator(tx, uid).await?.0)
 }
 pub(super) async fn allocator(tx: &mut Tx<'_>, uid: i64) -> Result<(i64, i32), sqlx::Error> {
+    let (high, fields, _) = allocation_state(tx, uid, false).await?;
+    Ok((high, fields))
+}
+
+async fn allocation_state(tx: &mut Tx<'_>, uid: i64, check_full: bool) -> Result<(i64, i32, bool), sqlx::Error> {
     sqlx::query_as("SELECT greatest(coalesce((SELECT high FROM of_native_econ_instance_watermark WHERE uid=$1),0),
           coalesce((SELECT item_key FROM of_native_econ_items WHERE uid=$1 AND instance AND item_key NOT IN(1001001,1002001,1003001,1004001,1005001,1006001) ORDER BY item_key DESC LIMIT 1),0),
           coalesce((SELECT item_key FROM of_native_econ_starter_items WHERE version=(SELECT version FROM of_native_econ_roots WHERE uid=$1) AND instance AND item_key NOT IN(1001001,1002001,1003001,1004001,1005001,1006001) ORDER BY item_key DESC LIMIT 1),0)),
-          treasure_fields | CASE WHEN scene BETWEEN 2 AND 5 THEN 1 << scene ELSE 0 END FROM of_native_players WHERE uid=$1")
-        .bind(uid).fetch_one(&mut **tx).await
+          treasure_fields | CASE WHEN scene BETWEEN 2 AND 5 THEN 1 << scene ELSE 0 END,
+          CASE WHEN $2 THEN EXISTS(SELECT FROM of_native_permanent_codes WHERE uid=$1 AND code='OFFULLSAVE')
+               ELSE false END FROM of_native_players WHERE uid=$1")
+        .bind(uid).bind(check_full).fetch_one(&mut **tx).await
 }
 pub(super) fn rolled_instance(id: u32, key: u32, level: Option<u32>) -> Result<ItemDetail, i32> {
     let t = catalog::get().map_err(|_| 12)?.items.get(&id).ok_or(12)?;
@@ -156,7 +164,10 @@ impl Trade {
                 result.push(d);
             }
             Ok(result)
-        } else if matches!(t.tag, 17 | 21) {
+        } else if t.tag == 17 {
+            let copies = u32::try_from(quantity).unwrap_or(u32::MAX);
+            Ok(vec![self.grant_inscription(id, copies, t.quality)?])
+        } else if t.tag == 21 {
             Ok(vec![self.grant(id, level)?])
         } else {
             let mut d = self.change(id, quantity)?;
@@ -180,8 +191,12 @@ impl Trade {
         for (id, p) in rows {
             items.insert(id as u32, decode(&p)?);
         }
-        let (high, treasure_fields) = allocator(tx, uid).await?;
+        let gear = equipment::get()?;
+        let check_full = keys.iter().any(|&id| u32::try_from(id).ok()
+            .and_then(|id| gear.inscription_cap(id)).is_some());
+        let (high, treasure_fields, full_save) = allocation_state(tx, uid, check_full).await?;
         Ok(Self {
+            full_save,
             rows: items,
             dirty: Set::new(),
             prayer_deltas: Map::new(),
@@ -251,36 +266,21 @@ impl Trade {
                 self.pack.push(d.clone());
                 Ok(d)
             }
-            17 | 21 => {
+            17 => self.grant_inscription(id, 1, t.quality),
+            21 => {
                 if let Some(d) = self.rows.get(&id) {
-                    let m = d
-                        .main_item
-                        .as_ref()
-                        .and_then(|m| m.item.as_ref())
-                        .ok_or(12)?;
-                    if !matches!(
-                        (t.tag, m),
-                        (17, Item::Inscription(_)) | (21, Item::Outfit(_))
-                    ) {
-                        return Err(12);
-                    }
-                    return Ok(d.clone());
+                    return match d.main_item.as_ref().and_then(|m| m.item.as_ref()) {
+                        Some(Item::Outfit(_)) => Ok(d.clone()),
+                        _ => Err(12),
+                    };
                 }
-                let item = if t.tag == 21 {
-                    Item::Outfit(Outfit {
-                        outfit_id: id,
-                        dye_schemes: vec![OutfitDyeScheme {
-                            is_un_lock: true,
-                            ..Default::default()
-                        }],
-                    })
-                } else {
-                    Item::Inscription(Inscription {
-                        inscription_id: id,
-                        level: 1,
+                let item = Item::Outfit(Outfit {
+                    outfit_id: id,
+                    dye_schemes: vec![OutfitDyeScheme {
+                        is_un_lock: true,
                         ..Default::default()
-                    })
-                };
+                    }],
+                });
                 let d = ItemDetail {
                     extra_quality: t.quality,
                     main_item: Some(ItemInfo {
@@ -298,6 +298,52 @@ impl Trade {
             _ => self.change(id, 1),
         }
     }
+    // The inventory stores one record per inscription. Copies change only
+    // its level. Keep the weapon link, custom fields and any higher mod level.
+    fn grant_inscription(&mut self, id: u32, copies: u32, quality: u32) -> Result<ItemDetail, i32> {
+        let cap = equipment::get().map_err(|_| 12)?.inscription_cap(id).unwrap_or(1);
+        self.discovered.insert(i64::from(id));
+        let d = self.rows.entry(id).or_insert_with(|| ItemDetail {
+            extra_quality: quality,
+            main_item: Some(ItemInfo {
+                item_id: id,
+                item_tag: 17,
+                item: Some(Item::Inscription(Inscription {
+                    inscription_id: id,
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let Some(Item::Inscription(rune)) = d.main_item.as_mut().and_then(|m| m.item.as_mut()) else {
+            return Err(12);
+        };
+        if rune.inscription_id != id {
+            return Err(12);
+        }
+        let target = if self.full_save { cap } else { rune.level.saturating_add(copies).min(cap) };
+        if target > rune.level {
+            rune.level = target;
+            self.dirty.insert(id);
+        }
+        Ok(d.clone())
+    }
+
+    pub(super) fn maximize_owned_inscriptions(&mut self) -> Result<bool, sqlx::Error> {
+        let rules = equipment::get()?;
+        for (&id, d) in &mut self.rows {
+            let Some(Item::Inscription(rune)) = d.main_item.as_mut().and_then(|m| m.item.as_mut()) else {
+                continue;
+            };
+            if let Some(cap) = rules.inscription_cap(id).filter(|&cap| rune.inscription_id == id && rune.level < cap) {
+                rune.level = cap;
+                self.dirty.insert(id);
+            }
+        }
+        Ok(!self.dirty.is_empty())
+    }
+
     pub async fn save(self, tx: &mut Tx<'_>, uid: i64) -> Result<PackNotice, sqlx::Error> {
         let mut keys = vec![];
         let mut kinds = vec![];

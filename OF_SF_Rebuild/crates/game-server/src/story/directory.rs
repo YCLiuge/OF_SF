@@ -3,6 +3,7 @@
 mod completion;
 mod config;
 mod events;
+mod map_events;
 pub(crate) mod prologue;
 pub(crate) mod regions;
 mod store;
@@ -102,12 +103,7 @@ async fn allowed(tx: &mut Tx<'_>, uid: i64, gate: &Gate) -> Result<bool> {
     }
     Ok(allowed)
 }
-pub(crate) async fn payout(
-    tx: &mut Tx<'_>,
-    uid: i64,
-    pool_id: u32,
-    typed: bool,
-) -> Result<(Vec<pb::ItemDetail>, Frames)> {
+async fn reward_levels(tx: &mut Tx<'_>, uid: i64) -> Result<(u32, u32)> {
     let (level,world,raw):(i32,Option<i32>,Option<Vec<u8>>)=sqlx::query_as("SELECT level,world_selected,CASE WHEN world_selected IS NULL THEN main_snapshot END FROM of_native_players WHERE uid=$1")
         .bind(uid).fetch_one(&mut **tx).await?;
     let world = match world {
@@ -118,7 +114,16 @@ pub(crate) async fn payout(
             .transpose()?
             .map_or(0, |m| m.world_level),
     };
-    let amounts = economy::ordered_reward(pool_id, world, level as u32)?;
+    Ok((world, level as u32))
+}
+pub(crate) async fn payout(
+    tx: &mut Tx<'_>,
+    uid: i64,
+    pool_id: u32,
+    typed: bool,
+) -> Result<(Vec<pb::ItemDetail>, Frames)> {
+    let (world, level) = reward_levels(tx, uid).await?;
+    let amounts = economy::ordered_reward(pool_id, world, level)?;
     if amounts.is_empty() {
         return Ok((vec![], vec![]));
     }
@@ -336,6 +341,8 @@ async fn claim(
     } else {
         let system = if q.quest_type == 9 && c.extra_ends.contains(&id) {
             "extra_story"
+        } else if matches!(q.quest_type, 0 | 2) && c.map_events.contains_key(&id) {
+            "map_event"
         } else if matches!(q.quest_type, 0 | 8)
             && c.commissions.contains_key(&id)
             && c.steps[&id].limit_num == 1
@@ -370,7 +377,7 @@ async fn claim(
         }
         if paid
             || (quest.status == 3 && !claimable)
-            || (system == "extra_story" && quest.complete_count > 0)
+            || (matches!(system, "extra_story" | "map_event") && quest.complete_count > 0)
         {
             rsp.status = 207;
             return Ok(rsp);
@@ -382,7 +389,17 @@ async fn claim(
             rsp.status = 3;
             return Ok(rsp);
         }
-        let (items, out) = payout(tx, uid, c.steps[&id].reward, system == "commission").await?;
+        let (items, out) = if system == "map_event" {
+            match map_events::reward(tx, uid, &quest).await? {
+                Ok(batch) => batch,
+                Err(status) => {
+                    rsp.status = status;
+                    return Ok(rsp);
+                }
+            }
+        } else {
+            payout(tx, uid, c.steps[&id].reward, system == "commission").await?
+        };
         if items.is_empty() {
             rsp.status = 12;
             return Ok(rsp);
@@ -392,6 +409,15 @@ async fn claim(
         quest.complete_count = 1;
         quest.status = 3;
         store::save_quests(tx, uid, std::slice::from_ref(&quest)).await?;
+        if system == "map_event" {
+            frames.extend(
+                economy::regular_record(
+                    tx, uid, 136, 1, Some(id),
+                    economy::steam(&p.resource_version, &p.client_version),
+                )
+                .await?,
+            );
+        }
         rsp.quest = Some(quest);
         sqlx::query("INSERT INTO of_native_goal_claims VALUES($1,$2,$3)")
             .bind(uid)
@@ -462,6 +488,9 @@ pub(super) async fn handle(db: &PgPool, scene: &Scene, p: &Peer, req: &Packet) -
     tx.commit().await?;
     if gathered {
         p.story_battle.finish(p)?;
+    }
+    if req.msg_id == 1725 {
+        economy::gear::sync_rewarded_inscriptions(scene, p, &out)?;
     }
     send(p, out)?;
     Ok(true)

@@ -405,6 +405,9 @@ impl Runtime {
                     .map_err(io::Error::other)?
             };
             if let Some(packets) = frames {
+                if matches!(req.msg_id, 2151 | 3001) {
+                    economy::gear::sync_rewarded_inscriptions(&self.scene, peer, &packets)?;
+                }
                 for (id, pid, data) in packets {
                     peer.send(id, pid, data.into())?
                 }

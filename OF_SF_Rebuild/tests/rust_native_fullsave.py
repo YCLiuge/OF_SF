@@ -184,3 +184,11 @@ if __name__=="__main__":
             print("PASS restored main journal, original moon info and character medal list over TLS")
             marker,_=connect(True,"marker-probe")
             check_live_marker(marker.stream,pb)
+            from native_prayer_progress import exercise as prayer_progress
+            prayer_progress(connect, dsn, pb)
+            from native_life_tasks import exercise as life_tasks
+            life_tasks(connect, dsn, pb)
+            from native_story_runes import exercise as story_runes
+            story_runes(connect, dsn, pb)
+            from native_owned_runes import exercise as owned_runes
+            owned_runes(connect, dsn, pb)

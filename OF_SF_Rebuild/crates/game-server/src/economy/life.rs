@@ -14,6 +14,8 @@ use std::{
 };
 mod catalog;
 mod crafts;
+mod daily;
+pub(crate) use crafts::food_eaten;
 mod pictorial;
 #[cfg(test)]
 pub(super) use pictorial::pictorial_regression;
@@ -236,7 +238,7 @@ pub(crate) async fn handle(
     let (status, raw) = match q.msg_id {
         1393 => skills::start(&mut save, uid, stamp, decode(&q.body)?, &mut frames).await?,
         1395 => skills::listing(&mut save, uid, decode(&q.body)?).await?,
-        1365 | 1369 | 1387 | 1389 | 1391 => crafts::panel(&mut save, uid, q, &mut frames).await?,
+        1365 | 1369 | 1387 | 1389 | 1391 => crafts::panel(&mut save, uid, q, stamp, &mut frames).await?,
         1379 | 1381 | 1383 | 1385 => crafts::produce(&mut save, uid, q, stamp, &mut frames).await?,
         _ => return Err(invalid("unknown profession message")),
     };

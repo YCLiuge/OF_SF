@@ -8,6 +8,8 @@
 
 | 改动 | 首先运行或阅读 | 追加对照 |
 | --- | --- | --- |
+| 座椅与家具替换 | `scene` 组或 [家园](rust_native_home.py) 的 `--chairs-only` | [三人切图、换座、换家具、断线和旁观](native_chair_lifecycle.py) |
+| 全开档与普通档 | `game` 组或 [全开档](rust_native_fullsave.py) 默认路径 | [生活任务](native_life_tasks.py) · [祈愿](native_prayer_progress.py) · [地图事件](native_story_runes.py) · [铭文与旧档](native_owned_runes.py) |
 | 织造、生活技能和染色槽 | [全配方测试](rust_native_sewing.py) 所在的 `sewing` 组 | 开放与隐藏配方、加工、材料恰好够用、拒绝回滚、重发和重登 |
 | 首屏、角色、同场投递 | [游戏回归入口](rust_game_regression.py) 的 `scene` 组 · [可见性](rust_scene_visibility.py) | 静止、换频、断线、重连和慢接收者 |
 | 管理权限、线路 | [管理员委派](rust_manager_delegation.py) · [模拟线路](rust_manager_sakura.py) | [浏览器线路页](rust_manager_lines_browser.py) · [独立负载](rust_manager_isolation.py) |

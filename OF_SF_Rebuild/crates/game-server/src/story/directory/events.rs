@@ -160,6 +160,10 @@ async fn previous(tx: &mut Tx<'_>, uid: i64, quests: &[pb::Quest]) -> Result<Vec
     use config::Prior;
     let mut out = BTreeSet::new();
     for q in quests.iter().filter(|q| q.status == 1) {
+        // A win recorded before the map assigned a side quest is not a new victory.
+        if cfg().map_events.contains_key(&q.quest_id) {
+            continue;
+        }
         let Some(step) = cfg().steps.get(&q.quest_id) else {
             continue;
         };
@@ -196,6 +200,8 @@ pub(in crate::story) async fn restore(
 ) -> Result<()> {
     restore_progress(pool, p, d).await?;
     p.story_battle.load(&d.quests);
+    p.story_battle.clear_events();
+    p.story_battle.add_events(d.quests.iter().filter(|q| q.status == 1).map(|q| q.quest_id));
     Ok(())
 }
 
@@ -321,12 +327,23 @@ async fn apply(
         let finished = satisfied(&def.phases, &q);
         if finished {
             let manual = rule.extra_ends.contains(&id)
+                || rule.map_events.contains_key(&id)
                 || (rule.commissions.contains_key(&id)
                     && def.limit_num == 1
                     && def.reward != 0
                     && !def.is_immed_reward);
             if manual {
-                q.status = 2
+                q.status = 2;
+                if let Some(event) = rule.map_events.get(&id).filter(|e| e.hide_on_win) {
+                    frames.push(native(
+                        1582,
+                        0,
+                        pb::FlagUnLockRemoveNotice {
+                            status: 1,
+                            flag_ids: vec![event.flag],
+                        },
+                    ));
+                }
             } else {
                 q.status = 3;
                 q.complete_count = q.complete_count.max(1);
@@ -642,12 +659,18 @@ pub(crate) async fn entered(
     if map == 9999 {
         hits.push(11000261);
     }
-    if hits.is_empty() {
+    let event_map = cfg().event_maps.get(&map).filter(|_| old != map);
+    if hits.is_empty() && event_map.is_none() {
         return Ok(());
     }
     let mut tx = store::lock(db, p).await?;
     let mut out = vec![];
     let changed = advance(&mut tx, p, &hits, &mut out).await?;
+    let assigned = if let Some(events) = event_map {
+        map_events::visit(&mut tx, i64::from(p.player.uid), events, &mut out).await?
+    } else {
+        vec![]
+    };
     let battle = if changed && map == 1 {
         Some(
             store::quests(&mut tx, i64::from(p.player.uid), &[100053, 100054, 100055])
@@ -659,6 +682,9 @@ pub(crate) async fn entered(
         None
     };
     tx.commit().await?;
+    if !assigned.is_empty() {
+        p.story_battle.add_events(assigned.into_iter());
+    }
     send(p, out)?;
     if let Some(quests) = battle {
         p.story_battle.load(&quests);

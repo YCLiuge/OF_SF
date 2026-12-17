@@ -91,6 +91,7 @@ pub(crate) async fn restore_effects(
     pool: &PgPool,
     p: &Peer,
     starter_inventory: bool,
+    full_repair: bool,
 ) -> Result<bool> {
     use std::sync::atomic::Ordering;
     // Repeated main-data requests on the same peer reuse the repaired inventory.
@@ -105,38 +106,58 @@ pub(crate) async fn restore_effects(
         .bind(p.player.epoch)
         .fetch_one(&mut *tx)
         .await?;
-    let mut effects = ability::earned_effects(&mut tx, uid).await?;
-    // The current starter warehouse already contains every permanent node item.
-    if !starter_inventory {
-        for (page, nodes) in active_pages(&mut tx, uid).await? {
-            let Some(page) = RULES.pages.get(&page) else {
-                continue;
-            };
-            for &(id, _) in nodes
-                .iter()
-                .filter_map(|node| page.boxes.get(node))
-                .flat_map(|node| &node.grant)
-            {
+    let repaired = if full_repair {
+        !economy::permanent::restore_owned(&mut tx, uid).await?.is_empty()
+    } else {
+        !restore_items(&mut tx, uid, !starter_inventory).await?.is_empty()
+    };
+    tx.commit().await?;
+    p.badge_effects_checked.store(true, Ordering::Release);
+    Ok(repaired)
+}
+
+/// Explicit pages from an older save override starter defaults. Complete
+/// their reward nodes without replacing custom nodes or paying loot twice.
+pub(crate) async fn complete_nodes(tx: &mut Tx<'_>, uid: i64) -> Result<Vec<pb::ItemDetail>> {
+    let mut pages = active_pages(tx, uid).await?;
+    for (&id, page) in &RULES.pages {
+        let active = pages.entry(id).or_default();
+        let mut seen: Set<_> = active.iter().copied().collect();
+        let previous = active.len();
+        active.extend(page.boxes.iter().filter_map(|(&key, node)| {
+            (!node.grant.is_empty() && seen.insert(key)).then_some(key)
+        }));
+        if active.len() != previous {
+            save_page(tx, uid, id, active.clone()).await?;
+        }
+    }
+    restore_items(tx, uid, true).await
+}
+
+async fn restore_items(tx: &mut Tx<'_>, uid: i64, include_tree: bool) -> Result<Vec<pb::ItemDetail>> {
+    let mut effects = ability::earned_effects(tx, uid).await?;
+    // A pristine starter already contains every permanent node item.
+    if include_tree {
+        for (page, nodes) in active_pages(tx, uid).await? {
+            let Some(page) = RULES.pages.get(&page) else { continue };
+            for &(id, _) in nodes.iter().filter_map(|key| page.boxes.get(key)).flat_map(|node| &node.grant) {
                 if permanent_node_item(id)? {
                     effects.insert(id);
                 }
             }
         }
     }
-    let mut repaired = false;
-    if !effects.is_empty() {
-        let keys: Vec<_> = effects.iter().copied().map(i64::from).collect();
-        let mut trade = Trade::load(&mut tx, uid, &keys).await?;
-        let restored = ability::fill_effects(&mut trade, effects)
-            .map_err(|status| anyhow!("badge effect repair returned {status}"))?;
-        if !restored.is_empty() {
-            trade.save(&mut tx, uid).await?;
-            repaired = true;
-        }
+    if effects.is_empty() {
+        return Ok(Vec::new());
     }
-    tx.commit().await?;
-    p.badge_effects_checked.store(true, Ordering::Release);
-    Ok(repaired)
+    let keys: Vec<_> = effects.iter().copied().map(i64::from).collect();
+    let mut trade = Trade::load(tx, uid, &keys).await?;
+    let restored = ability::fill_effects(&mut trade, effects)
+        .map_err(|status| anyhow!("badge effect repair returned {status}"))?;
+    if restored.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(trade.save(tx, uid).await?.items)
 }
 
 async fn save_page(tx: &mut Tx<'_>, uid: i64, page: u32, nodes: Vec<u32>) -> Result<()> {

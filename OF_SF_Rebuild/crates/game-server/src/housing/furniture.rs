@@ -5,6 +5,8 @@ struct ResultFrame {
     body: Bytes,
     bag: Option<pb::ItemDetail>,
     notice: Option<Notice>,
+    // A removed, moved or converted furniture object retires all old seats.
+    retired: Option<(i64, u32)>,
     progress: Vec<(u32, Vec<u8>)>,
 }
 impl ResultFrame {
@@ -37,6 +39,7 @@ impl ResultFrame {
             body: body.into(),
             bag: None,
             notice: None,
+            retired: None,
             progress: Vec::new(),
         }
     }
@@ -153,7 +156,6 @@ impl Housing {
                 .fetch_optional(&mut *tx)
                 .await?;
         let mut cleared = Vec::new();
-        let mut removed = None;
         let mut release = None;
         let mut r = match msg {
             2507 => {
@@ -192,7 +194,9 @@ impl Housing {
                         .execute(&mut *tx)
                         .await?;
                     let mut r = ResultFrame::id(msg, 1, fid);
-                    r.bag = adjust(&mut tx, uid, item as u32, 1).await?;
+                    r.retired = Some((fid, item as u32));
+                    r.bag = Some(adjust(&mut tx, uid, item as u32, 1).await?
+                        .context("held furniture has no refundable stack")?);
                     r
                 } else {
                     ResultFrame::id(msg, 1706, 0)
@@ -213,13 +217,14 @@ impl Housing {
                         .bind(req.furniture_id)
                         .execute(&mut *tx)
                         .await?;
-                        removed = Some((req.furniture_id, item as u32));
+                        r.retired = Some((req.furniture_id, item as u32));
                         if uid == ch {
                             cleared=sqlx::query_scalar::<_,i64>("DELETE FROM of_native_home_residents WHERE owner=$1 AND fid=$2 RETURNING character").bind(uid).bind(req.furniture_id).fetch_all(&mut *tx).await?;
                         }
                         if req.is_put_in_package {
                             release = Some(item as u32);
-                            r.bag = adjust(&mut tx, uid, item as u32, 1).await?
+                            r.bag = Some(adjust(&mut tx, uid, item as u32, 1).await?
+                                .context("placed furniture has no refundable stack")?);
                         } else {
                             sqlx::query("INSERT INTO of_native_home_hand(player,fid,item,room) VALUES($1,$2,$3,$4)")
                                 .bind(uid)
@@ -285,17 +290,17 @@ impl Housing {
         };
         tx.commit().await?;
         self.mark_room(key, active);
-        if !private(key.1) {
-            s.refresh_public_garden(key, public)
+        let handles = r.retired.map(|(fid, item)| self.seats.handles(fid, item)).unwrap_or_default();
+        if private(key.1) {
+            s.vacate_chairs(key, &handles);
+        } else {
+            s.refresh_public_garden(key, public, &handles);
         }
         for cid in cleared {
             residents::recall_notice(s, p, key, cid as u32);
         }
-        if let Some((fid, item)) = removed {
-            if item == 5044010 {
-                s.remove_board(key, fid)
-            }
-            s.vacate_chairs(key, &self.seats.handles(fid, item));
+        if let Some((fid, 5044010)) = r.retired.filter(|_| msg == 1683) {
+            s.remove_board(key, fid);
         }
         self.activity.lock().unwrap().insert(p.player.uid);
         // The commit is already visible. A closing owner must not suppress
@@ -349,13 +354,9 @@ impl Housing {
         };
         // Both the positive furniture alias and any secondary seat controllers
         // must stay distinct from public stage chairs.
-        if self.chair_ids.contains(&fid)
-            || residents::ferris_wheel_seats(key, fid).is_some()
-            || self
-                .seats
-                .handles(fid, item)
-                .into_iter()
-                .any(|id| residents::ferris_wheel_seats(key, id).is_some())
+        if self.seats.fixed.seats(key, fid).is_some()
+            || self.seats.handles(fid, item).into_iter()
+                .any(|id| self.seats.fixed.seats(key, id).is_some())
         {
             return fail(1709);
         }
@@ -437,6 +438,8 @@ impl Housing {
             } else {
                 vec![]
             },
+            retired: (changed && (old.is_some() || held.is_some_and(|(h, _)| h == fid)))
+                .then_some((fid, item)),
             notice: changed.then(|| (
                 1696,
                 pb::SceneGardenFurnitureUpdateNotice {

@@ -10,6 +10,7 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+mod anchors;
 mod arcade;
 mod capacity;
 pub(crate) use arcade::award_arcade;
@@ -70,7 +71,6 @@ pub struct Housing {
     home_base_points: u32,
     daily_likes: i32,
     refresh_hour: i32,
-    chair_ids: HashSet<i64>,
 }
 impl Housing {
     pub async fn open(pool: &PgPool, root: &Path) -> Result<Self> {
@@ -111,12 +111,6 @@ impl Housing {
             .map(|r| (id(r, "item_i_d"), id(r, "home_item_point_num") as i32))
             .collect();
         let chairs = config(root, "HomeChairSeats")?;
-        let chair_ids = chairs["seats"]
-            .as_object()
-            .context("fixed chair IDs")?
-            .keys()
-            .map(|k| k.parse())
-            .collect::<Result<_, _>>()?;
         let scenes = config(root, "Scene")?;
         let clothes = config(root, "Fashion")?;
         let fashion = clothes["fashion_info"]["datas"]
@@ -154,7 +148,6 @@ impl Housing {
             )?,
             daily_likes: *values.get("HomeLikesNum").context("likes cap")?,
             refresh_hour: *values.get("SystemRefreshTime").context("daily refresh")?,
-            chair_ids,
         })
     }
     async fn gate(&self, room: impl Into<i64>) -> OwnedMutexGuard<()> {
@@ -447,6 +440,10 @@ impl Housing {
             self.arcade(db, p, key, packet).await?;
             return Ok(true);
         }
+        if packet.msg_id == 1801 {
+            self.sit(db, s, p, key, packet).await?;
+            return Ok(true);
+        }
         if packet.msg_id == 2765 {
             self.vehicle(db, s, p, key, packet).await?;
             return Ok(true);
@@ -485,7 +482,6 @@ impl Housing {
                     }
                 }
             }
-            1801 => self.sit(db, s, p, key, packet).await?,
             2625 => self.resident(db, s, p, key, packet).await?,
             2611 | 2615 | 2617 | 2619 | 2621 | 2623 => self.schemes(db, s, p, key, packet).await?,
             1685 | 1687 | 1693 | 2205 => self.social(db, s, p, key, packet).await?,

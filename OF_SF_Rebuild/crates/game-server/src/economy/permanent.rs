@@ -4,6 +4,8 @@ mod moons;
 mod world;
 pub(crate) use moons::{field_request, moon_refresh_notice, moon_scene_has_collectibles};
 mod full;
+mod repair;
+pub(crate) use repair::restore_owned;
 mod import;
 mod actors;
 pub(super) use actors::load as load_actors;

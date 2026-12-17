@@ -62,7 +62,8 @@ pub(super) fn init(root: &Path) -> Result<()> {
                         reward: v.map(|v| num(v, "first_reward_i_d")).unwrap_or(0),
                     },
                 );
-            } else if matches!(kind, 0 | 2 | 6)
+            } else if matches!(kind, 0 | 2 | 3 | 6)
+                && point > 0
                 && num(g, "index") == 1
                 && (g["is_item_unlock"] == true || num(g, "is_item_unlock") != 0)
                 && (kind != 0 || data["normal_battles"].get(point.to_string()).is_some())
@@ -188,6 +189,8 @@ pub(crate) fn fill(p: &Peer, (scene, ch): (u32, u32), base: &mut pb::SceneData) 
         base.flags.retain(|f| !flags.contains_key(&f.battle_id));
         base.flags.extend(flags.values().copied());
     }
+    drop(v);
+    p.story_battle.event_flags(scene, &mut base.flag_ids);
 }
 async fn make_prize(
     tx: &mut Tx<'_>,
@@ -234,7 +237,7 @@ impl Catalog {
             fail(p, q, 3)?;
             return Ok(true);
         };
-        if !matches!(r.mission_type, 0 | 1 | 2 | 6) {
+        if !matches!(r.mission_type, 0 | 1 | 2 | 3 | 6) {
             fail(p, q, 30)?;
             return Ok(true);
         }
@@ -346,6 +349,7 @@ impl Catalog {
             *p.active_flag.lock().unwrap() = next;
         }
         if info.state == 1 {
+            p.story_battle.event_won(map, point);
             if point == prologue::BATTLE {
                 p.story_battle.finish(p)?;
             }

@@ -83,6 +83,7 @@ def run(args):
             fixture("native_economy", "--fishing")
             for flag in ("--field", "--courses", "--arena", "--jobs"):
                 fixture("native_teams", flag)
+            fixture("native_fullsave")
             for flag in ("--roster", "--dye", "--world", "--pin"):
                 fixture("native_fullsave", flag)
             fixture("native_tls", "--handoff")

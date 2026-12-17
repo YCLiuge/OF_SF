@@ -1,5 +1,6 @@
 //! Roster equipment reads and mutations use the same instance keys as the bag.
 mod projection;
+pub(crate) use projection::sync_rewarded_inscriptions;
 mod exploration;
 pub(crate) use exploration::wear_exploration;
 mod inscription;

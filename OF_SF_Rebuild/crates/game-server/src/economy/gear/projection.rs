@@ -34,3 +34,39 @@ pub(super) fn apply(c:&mut pb::SceneCharacter,g:&pb::SceneCharacter)->bool{
     (c.weapon_id,c.weapon_star,c.inscription_id,c.inscription_lv)=next;
     c.armors.clone_from(&g.armors);c.posters.clone_from(&g.posters);true
 }
+
+/// Only reward handlers call this, after commit. Avoid scanning player inventory
+/// or publishing an actor for duplicate rewards and unequipped inscriptions.
+pub(crate) fn sync_rewarded_inscriptions(
+    scene: &Scene, p: &Peer, frames: &super::super::Frames,
+) -> std::io::Result<()> {
+    let mut levels = BTreeMap::<u32, u32>::new();
+    for (id, _, body) in frames {
+        if *id != 1400 { continue; }
+        let pack = pb::PackNotice::decode(body.as_slice()).map_err(std::io::Error::other)?;
+        for d in pack.items {
+            if let Some(Item::Inscription(i)) = d.main_item.and_then(|m| m.item) {
+                if i.weapon_instance_id != 0 {
+                    let level = levels.entry(i.inscription_id).or_default();
+                    *level = (*level).max(i.level);
+                }
+            }
+        }
+    }
+    if levels.is_empty() || scene.location(p).is_none() {
+        return Ok(());
+    }
+    scene.update_actor_if(p, pb::SceneActionType::UpdateInscription as i32, |view| {
+        let Some(team) = view.team.as_mut() else { return false };
+        let mut changed = false;
+        for c in [&mut team.char1, &mut team.char2, &mut team.char3].into_iter().flatten() {
+            if let Some(&level) = levels.get(&c.inscription_id) {
+                if c.inscription_lv < level {
+                    c.inscription_lv = level;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    })
+}

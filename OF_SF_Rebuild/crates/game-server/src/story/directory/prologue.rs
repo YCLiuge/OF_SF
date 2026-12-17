@@ -81,7 +81,12 @@ const VISIBLE: u8 = 2;
 
 /// A peer's ordered session owns the transitions. Movement never queries SQL.
 #[derive(Default)]
-pub(crate) struct Battle(AtomicU8);
+pub(crate) struct Battle(
+    AtomicU8,
+    // Only active event markers, keyed by map and battle ID. The player
+    // session updates this projection after the journal transaction commits.
+    std::sync::Mutex<Map<u32, Map<u32, u32>>>,
+);
 
 // SceneBattle001 / 常规战_11021 / DisplayRoot / 触发碰撞, in centimetres.
 // Quest resource 1000531 hands off between the long-range tracker and the
@@ -97,6 +102,31 @@ fn distance_squared(pos: pb::Vector3) -> f64 {
 }
 
 impl Battle {
+    pub(super) fn add_events(&self, ids: impl Iterator<Item = u32>) {
+        let mut events = self.1.lock().unwrap();
+        for id in ids {
+            if let Some(e) = cfg().map_events.get(&id) {
+                events.entry(e.scene).or_default().insert(e.point, e.flag);
+            }
+        }
+    }
+
+    pub(crate) fn event_flags(&self, scene: u32, flags: &mut Vec<u32>) {
+        if let Some(active) = self.1.lock().unwrap().get(&scene) {
+            flags.extend(active.values().copied());
+        }
+    }
+
+    pub(crate) fn event_won(&self, scene: u32, point: u32) {
+        if let Some(active) = self.1.lock().unwrap().get_mut(&scene) {
+            active.remove(&point);
+        }
+    }
+
+    pub(crate) fn clear_events(&self) {
+        self.1.lock().unwrap().clear();
+    }
+
     pub(super) fn load(&self, quests: &[pb::Quest]) {
         let pending = quests.iter().any(|q| q.quest_id == STEP && q.status == 1)
             && !quests

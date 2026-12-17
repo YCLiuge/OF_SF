@@ -392,6 +392,9 @@ impl Profiles {
         }
         events.push(Event::Scene(kind, vec![key], true));
         if kind == FOOD {
+            for (id, _, body) in economy::life::food_eaten(&mut tx, uid, req.num, stamp).await? {
+                events.push(Event::Owner(id, body));
+            }
             for (id, body) in economy::prayer::record(&mut tx, uid, 75, &[], req.num).await? {
                 events.push(Event::Owner(id, body));
             }

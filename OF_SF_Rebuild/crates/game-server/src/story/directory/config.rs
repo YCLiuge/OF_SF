@@ -53,6 +53,8 @@ pub(super) struct Step {
     #[serde(default)]
     pub reward: u32,
     #[serde(default)]
+    pub first_reward: u32,
+    #[serde(default)]
     pub limit_num: u32,
     #[serde(default)]
     pub is_immed_reward: bool,
@@ -85,6 +87,19 @@ pub(super) struct Commission {
     #[serde(skip)]
     pub actor: u32,
 }
+pub(super) struct MapEvent {
+    pub scene: u32,
+    pub flag: u32,
+    pub point: u32,
+    pub condition: u32,
+    pub hide_on_win: bool,
+}
+
+#[derive(Default)]
+pub(super) struct EventMap {
+    pub gate: u32,
+    pub quests: Vec<u32>,
+}
 pub(super) struct Config {
     pub stories: Map<u32, Story>,
     pub chapters: Map<u32, Chapter>,
@@ -96,6 +111,9 @@ pub(super) struct Config {
     pub extra_ends: BTreeSet<u32>,
     pub commissions: Map<u32, Commission>,
     pub event_quests: BTreeSet<u32>,
+    pub map_events: Map<u32, MapEvent>,
+    pub event_maps: Map<u32, EventMap>,
+    pub map_slots: usize,
     pub mechanisms: Map<u32, Vec<u32>>,
     pub mechanism_ranges: Map<(u32, u32), f64>,
     pub entries: Map<u32, Vec<u32>>,
@@ -227,7 +245,8 @@ pub(crate) fn load(root: &Path) -> anyhow::Result<()> {
     }
     let mut scene_points = Map::new();
     let mut map_caps = Map::new();
-    for r in table(&read("Scene")?, "scene_progress")? {
+    let scenes = read("Scene")?;
+    for r in table(&scenes, "scene_progress")? {
         scene_points.insert(
             id(r)?,
             r["scene_progress_info"]
@@ -315,7 +334,7 @@ pub(crate) fn load(root: &Path) -> anyhow::Result<()> {
             }
         }
     }
-    let event_quests = table(&read("Activity")?, "activity")?
+    let event_quests: BTreeSet<_> = table(&read("Activity")?, "activity")?
         .iter()
         .filter_map(|r| r["quest_i_d"].as_u64().map(|k| k as u32))
         .collect();
@@ -328,19 +347,77 @@ pub(crate) fn load(root: &Path) -> anyhow::Result<()> {
         }
     }
     let mut special = Map::new();
+    let mut battles = Map::new();
+    let nodes = read("NormalMonsterNodes")?;
     for row in table(&read("Flag")?, "flag")? {
         let scene = row["scene_i_d"].as_u64().unwrap_or_default() as u32;
         for group in row["flag_group_info"].as_array().into_iter().flatten() {
-            if group["index"] == 1
-                && group["is_item_unlock"] == true
-                && matches!(group["new_mission_type"].as_u64(), Some(2 | 6))
+            if group["index"] != 1 || group["is_item_unlock"] != true {
+                continue;
+            }
+            let Some(target) = group["relation_i_d"].as_u64() else {
+                continue;
+            };
+            let kind = group["new_mission_type"].as_u64().unwrap_or(0);
+            if matches!(kind, 2 | 6) {
+                special.insert(target as u32, scene);
+            }
+            if matches!(kind, 2 | 3 | 6)
+                || (kind == 0 && nodes["normal_battles"].get(target.to_string()).is_some())
             {
-                if let Some(target) = group["relation_i_d"].as_u64() {
-                    special.insert(target as u32, scene);
-                }
+                battles.insert((scene, id(row)?), (target as u32, kind));
             }
         }
     }
+    // A side quest is a map event only when both its authored map marker
+    // and its single FinishMission objective name the same playable battle.
+    let map_slots = table(&read("GlobalConfig")?, "config")?
+        .iter()
+        .find(|r| r["key"] == "RandomQuestGetNum")
+        .and_then(|r| r["values"][0].as_str()?.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut event_maps = Map::new();
+    for row in table(&scenes, "scene")? {
+        if matches!(row["new_scene_unlock_type"].as_u64(), Some(4 | 5)) {
+            if let Some(gate) = row["para1"].as_u64() {
+                event_maps.insert(id(row)?, EventMap { gate: gate as u32, quests: vec![] });
+            }
+        }
+    }
+    let mut map_events = Map::new();
+    for row in table(&quest, "quest_resource")? {
+        let qid = id(row)?;
+        let Some(s) = steps.get(&qid) else { continue };
+        if s.new_type != 2 || s.limit_num != 1 || s.is_immed_reward
+            || s.reward == 0 || s.first_reward == 0 || event_quests.contains(&qid)
+            || groups[&s.quest_group].len() != 1
+        {
+            continue;
+        }
+        let [phase] = s.phases.as_slice() else { continue };
+        let &[condition] = phase.as_slice() else { continue };
+        let Some(goal) = objectives.get(&condition) else { continue };
+        let Some([item]) = row["quest_resource_items"].as_array().map(Vec::as_slice) else {
+            continue;
+        };
+        let (Some(scene), Some(flag)) = (item["scene_i_d"].as_u64(), item["quest_resource_i_d"].as_u64()) else {
+            continue;
+        };
+        let (scene, flag) = (scene as u32, flag as u32);
+        let Some(&(point, kind)) = battles.get(&(scene, flag)) else { continue };
+        let Some(map) = event_maps.get_mut(&scene) else { continue };
+        if item["new_quest_resource_type"] == 1 && goal.new_achieve_condition == 4
+            && goal.count_param == 1 && goal.param.len() == 1 && goal.param[0] == point
+        {
+            map.quests.push(qid);
+            map_events.insert(qid, MapEvent {
+                scene, flag, point, condition,
+                // Defender and gather battles already remove their marker alongside the chest.
+                hide_on_win: matches!(kind, 0 | 3),
+            });
+        }
+    }
+    event_maps.retain(|_, map| !map.quests.is_empty());
     let mut prior = Map::new();
     for (&id, goal) in &objectives {
         if !by_condition.contains_key(&id) || goal.count_param != 1 || goal.param.len() != 1 {
@@ -372,6 +449,9 @@ pub(crate) fn load(root: &Path) -> anyhow::Result<()> {
             extra_ends,
             commissions,
             event_quests,
+            map_events,
+            event_maps,
+            map_slots,
             mechanisms,
             mechanism_ranges,
             entries,

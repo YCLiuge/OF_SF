@@ -190,6 +190,7 @@ impl Scene {
             },
         )
     }
+    #[cfg(test)]
     pub fn on_support(&self, key: Key, uid: u32) -> bool {
         self.existing_room(key).is_some_and(|r| {
             r.lock()

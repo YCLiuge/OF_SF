@@ -11,6 +11,7 @@ pub(super) enum Action<'a> {
         fire: bool,
     },
     BurntDish,
+    Ate(u32),
     Learned(u32),
 }
 
@@ -21,6 +22,7 @@ impl Action<'_> {
         let is = |n: u32| params.len() == 1 && params[0].as_u64() == Some(n.into());
         match *self {
             Action::Learned(event) => condition == event && params.is_empty(),
+            Action::Ate(_) => condition == 75 && params.is_empty(),
             Action::BurntDish => condition == 23 && params.is_empty(),
             Action::Crafted {
                 activity: Activity::Cook,
@@ -81,8 +83,11 @@ pub(super) async fn note(
     }
     let previous = counts(tx, uid, &ids).await?;
     let mut changed = Vec::with_capacity(ids.len());
-    let mut gain = 0u32;
-    let day = shop::calendar::format(stamp + (if kind == 1 { 3 } else { 4 }) * 3600);
+    let mut advances = Vec::new();
+    let units = match action {
+        Action::Ate(n) => n,
+        _ => 1,
+    };
     for aid in ids {
         let rule = &cfg.goals[&aid];
         let mut old = previous.get(&aid).copied().unwrap_or_default();
@@ -91,15 +96,18 @@ pub(super) async fn note(
                 old = old.max(previous_book);
             }
         }
-        let count = old.saturating_add(1);
+        let count = old.saturating_add(units);
         changed.push(pb::Achieve {
             achieve_id: aid,
             count: count.into(),
         });
         if let Some(task) = daily.get(&aid) {
-            gain = gain.saturating_add(
-                proficiency(tx, uid, aid, &day[..10], old, count, rule, task).await?,
-            );
+            advances.push(daily::Advance {
+                id: aid,
+                old,
+                next: count,
+                task,
+            });
         }
     }
     // All four milestones and the applicable daily goals go to Postgres together.
@@ -117,6 +125,7 @@ pub(super) async fn note(
     .bind(values)
     .execute(&mut **tx)
     .await?;
+    let gain = daily::settle(tx, uid, kind, stamp, &advances, &mut changed).await?;
     out.push((
         1378,
         0,
@@ -168,6 +177,8 @@ pub(in crate::economy::life) async fn studied(
     out: &mut Frames,
 ) -> Result<(), sqlx::Error> {
     let event = match kind {
+        1 => 24,
+        2 => 29,
         3 => 53,
         4 => 52,
         5 => 54,
@@ -176,4 +187,16 @@ pub(in crate::economy::life) async fn studied(
     let mut life = base(tx, uid, kind).await?;
     note(tx, uid, &mut life, Action::Learned(event), stamp, out).await?;
     dispatch(tx, uid, event, out).await
+}
+
+pub(crate) async fn food_eaten(
+    tx: &mut Tx<'_>,
+    uid: i64,
+    count: u32,
+    stamp: i64,
+) -> Result<Frames, sqlx::Error> {
+    let mut frames = Vec::new();
+    let mut life = base(tx, uid, 1).await?;
+    note(tx, uid, &mut life, Action::Ate(count), stamp, &mut frames).await?;
+    Ok(frames)
 }

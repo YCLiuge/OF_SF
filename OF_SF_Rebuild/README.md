@@ -9,6 +9,8 @@
 | 已有原生发行包，准备开服 | [原生主服运行](RUST_SERVER.md) | [启动参数](crates/game-server/src/settings.rs) · [停服与恢复](OPERATIONS.md) |
 | 排查掉线、进场看不见人、换频 | [故障分流](OPERATIONS.md) | [加载补发](crates/game-server/src/scene/loading.rs) · [可见性测试](tests/rust_scene_visibility.py) |
 | 改玩法、经济或存档 | [架构和状态](ARCHITECTURE.md) · [经济](crates/game-server/ECONOMY.md) | [原生请求](crates/game-server/src/routes.rs) · [实际分派](crates/game-server/src/runtime/dispatch.rs) |
+| 坐不了椅子、换家具后仍占座 | [座椅排查](crates/game-server/GAME_RUNTIME_REVIEW.md#座椅与家具) | [联机复验](tests/native_chair_lifecycle.py) |
+| 生活任务不涨、铭文等级异常 | [普通档与全开档](crates/game-server/ECONOMY.md#生活任务与铭文) | [隔离回归](tests/rust_native_fullsave.py) |
 | 排查织造、扣料或染色槽 | [织造结算](crates/game-server/ECONOMY.md#时装织造) | [制作入口](crates/game-server/src/economy/life/crafts.rs) · [全配方回归](tests/rust_native_sewing.py) |
 | 接入 Manager 或分配权限 | [Windows 入口](desktop/manager/README.md) · [管理工作台](crates/game-server/MANAGEMENT.md) | [操作定义](crates/game-server/content/manager-schemas.json) · [权限回归](tests/rust_manager_delegation.py) |
 | 核对玩家线路 | [Sakura 服务](crates/sakura-agent/README.md) | [管理适配器](crates/game-server/src/management/sakura.rs) · [快照与权限测试](tests/rust_manager_sakura.py) |

@@ -120,6 +120,7 @@ impl Housing {
             }
             _ => {
                 pb::DoLikesReq::decode(packet.body.clone())?;
+                let mut notices = Vec::new();
                 let mut r = pb::DoLikesRsp {
                     status: 3,
                     ..Default::default()
@@ -151,6 +152,7 @@ impl Housing {
                             r.like_nums=sqlx::query_scalar("INSERT INTO of_native_homes(uid,likes) VALUES($1,1) ON CONFLICT(uid) DO UPDATE SET likes=of_native_homes.likes+1 RETURNING likes").bind(room).fetch_one(&mut *tx).await?;
                             r.left_like_nums = left - 1;
                             r.status = 1;
+                            notices = crate::economy::prayer::record_assigned(&mut tx, p, 176, &[]).await?;
                             if packet.packet_id != 0 {
                                 sqlx::query("INSERT INTO of_native_home_receipts VALUES($1,$2,$3,1693,$4,$5,$6)").bind(uid).bind(p.player.epoch).bind(room).bind(i64::from(packet.packet_id)).bind(&packet.body[..]).bind(r.encode_to_vec()).execute(&mut *tx).await?;
                             }
@@ -161,6 +163,9 @@ impl Housing {
                 // Cached receipts returned above must not roll back newer counts.
                 if matches!(r.status, 1 | 903) {
                     scene.update_garden_likes(key, p, r.left_like_nums, Some(r.like_nums));
+                }
+                for (id, pid, body) in notices {
+                    p.send(id, pid, body.into())?;
                 }
                 send(p, 1694, packet.packet_id, r)
             }

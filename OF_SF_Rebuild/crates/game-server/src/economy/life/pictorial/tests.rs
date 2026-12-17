@@ -32,7 +32,7 @@ pub(in crate::economy) async fn pictorial_regression(db: &PgPool) -> anyhow::Res
             .bind(i64::from(achievement))
             .execute(&mut *tx)
             .await?;
-        let progress = achievements(&mut tx, uid, kind, career).await?;
+        let progress = achievements(&mut tx, uid, kind, career, 86400).await?;
         assert!(progress
             .life_achieve
             .iter()

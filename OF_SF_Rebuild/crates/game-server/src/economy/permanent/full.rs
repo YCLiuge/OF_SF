@@ -49,6 +49,9 @@ pub(crate) async fn try_full(db: &PgPool, p: &Peer, packet: &Packet) -> Result<O
         if !quests.is_empty(){frames.push((1718,0,pb::QuestNotice{status:1,quests,..Default::default()}.encode_to_vec()));}
         profile(&mut tx,uid,enrolled,&mut frames).await?;
         world::save(&mut tx,uid,&mut frames).await?;
+        let restored = restore_owned(&mut tx, uid).await?;
+        packs(&mut frames, &restored)?;
+        frames.extend(crate::economy::prayer::unlock_for_full_save(&mut tx, p).await?);
         let (areas, challenges) = world::scene_cache(&mut tx, uid).await?;
         let collections = crate::economy::life::field::read_collections(&mut tx, uid).await?;
         cache = Some((areas, challenges, collections));
@@ -94,6 +97,7 @@ pub(crate) async fn try_full(db: &PgPool, p: &Peer, packet: &Packet) -> Result<O
     );
     tx.commit().await?;
     if let Some((areas, challenges, collections)) = cache {
+        p.story_battle.clear_events();
         p.field_data.lock().unwrap().collections = collections;
         *p.region_devices.lock().unwrap() = areas;
         *p.field_bests.lock().unwrap() = challenges;

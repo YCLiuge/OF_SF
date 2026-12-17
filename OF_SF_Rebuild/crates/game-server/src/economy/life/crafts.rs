@@ -4,6 +4,7 @@ pub(super) mod recipe;
 mod settlement;
 use crate::economy::{catalog as items, prayer, shop};
 pub(super) use progress::studied;
+pub(crate) use progress::food_eaten;
 use rand::{rngs::OsRng, Rng};
 use recipe::{Activity, Bonus};
 
@@ -13,6 +14,7 @@ pub(super) async fn panel(
     tx: &mut Tx<'_>,
     uid: i64,
     q: &Packet,
+    stamp: i64,
     out: &mut Frames,
 ) -> Result<Reply, sqlx::Error> {
     if q.msg_id == 1387 {
@@ -47,7 +49,7 @@ pub(super) async fn panel(
                 life_type: kind,
                 life_skill_info: skills::entries(tx, uid, kind, c).await?,
             });
-            r.life_achieve = Some(achievements(tx, uid, kind, c).await?);
+            r.life_achieve = Some(achievements(tx, uid, kind, c, stamp).await?);
             rsp!(r, OK)
         }
         1391 => {
@@ -55,7 +57,7 @@ pub(super) async fn panel(
             let Some(c) = career else {
                 return Ok(rsp!(r, 30));
             };
-            r.life_achieve = Some(achievements(tx, uid, kind, c).await?);
+            r.life_achieve = Some(achievements(tx, uid, kind, c, stamp).await?);
             rsp!(r, OK)
         }
         1389 => {
@@ -97,26 +99,6 @@ pub(super) async fn panel(
         }
         _ => return Err(invalid("unknown profession panel")),
     })
-}
-pub(super) async fn proficiency(
-    tx: &mut Tx<'_>,
-    uid: i64,
-    aid: u32,
-    day: &str,
-    old: u32,
-    next: u32,
-    rule: &Value,
-    task: &Value,
-) -> Result<u32, sqlx::Error> {
-    let start:i64=sqlx::query_scalar("INSERT INTO of_native_life_daily VALUES($1,$2,$3,$4) ON CONFLICT(uid,day,goal) DO UPDATE SET initial=of_native_life_daily.initial RETURNING initial").bind(uid).bind(day).bind(i64::from(aid)).bind(i64::from(old)).fetch_one(&mut **tx).await?;
-    let tier = |v: u32| {
-        (v.saturating_sub(start as u32) / num(rule, "count_param", 1).max(1)).min(num(
-            task,
-            "complete_limit",
-            u32::MAX,
-        ))
-    };
-    Ok((tier(next) - tier(old)).saturating_mul(num(task, "proficiency", 0)))
 }
 pub(super) async fn set_count(
     tx: &mut Tx<'_>,

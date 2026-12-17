@@ -44,7 +44,8 @@ def run(args):
             finally:
                 proc.terminate();proc.wait(timeout=20)
     users=[{"username":"home-"+k,"nickname":k,"password":secrets.token_urlsafe(24)} for k in
-           ("owner","guest","watcher","stage-owner","stage-guest","plaza-guest")]
+           ("owner","guest","watcher","stage-owner","stage-guest","plaza-guest",
+            "holder","rider","observer")]
     def post(kind,data):
         with closing(HTTPConnection("127.0.0.1",http,timeout=35)) as c:
             c.request("POST","/local/v1/accounts/"+kind,json.dumps(data).encode(),{"Content-Type":"application/json"})
@@ -64,7 +65,7 @@ def run(args):
     def stock(query,uid,item,n):
         d=pb.ItemDetail()
         d.main_item.item_id=item
-        if item in (5043910,5044010):d.main_item.item_tag=pb.EBagItemTag_Furniture
+        if item in (5041006,5043910,5044010):d.main_item.item_tag=pb.EBagItemTag_Furniture
         d.main_item.base_item.item_id=item
         d.main_item.base_item.num=n
         payload=d.SerializeToString().hex()
@@ -103,7 +104,12 @@ def run(args):
         admin("CREATE DATABASE "+database)
         try:
             with connection(dsn) as query:
+                from native_chair_lifecycle import exercise as chairs
                 from native_stage_furniture_actions import exercise as stage_furniture
+                if args.chairs_only:
+                    with serving():
+                        chairs(character,query,stock,count,pb,MsgId)
+                    return
                 if args.public_capacity:
                     from native_public_furniture_capacity import exercise as public_capacity
                     def write_rules(settings, expect_success=True):
@@ -237,6 +243,7 @@ def run(args):
                         assert call(c,"TakeOutFurniture",50,furniture_id=fid,is_put_in_package=True).status==1
                         assert count(query,owner,item)==balance
                     stage_furniture(character,query,stock,count,pb,MsgId)
+                    chairs(character,query,stock,count,pb,MsgId)
         finally:admin("DROP DATABASE "+database+" WITH (FORCE)")
     print("PASS private house/friend travel, likes, decor, escrow, three furnishing schemes, visitor furniture, chairs, fashion/vehicle support, cycle rejection, residents, party conflicts, preview, three-player Gomoku, durable arcade redemption, restart and public reclaim")
 
@@ -244,6 +251,7 @@ if __name__=="__main__":
     cli=ArgumentParser(description=__doc__)
     cli.add_argument("--legacy",type=Path,default=ROOT.parent/"OverField-Server")
     cli.add_argument("--server",type=Path,default=ROOT/"target/debug/of-game-server.exe")
+    cli.add_argument("--chairs-only",action="store_true",help="Run only the multiplayer chair lifecycle checks")
     cli.add_argument("--stage-only",action="store_true")
     cli.add_argument("--public-capacity", action="store_true")
     run(cli.parse_args())

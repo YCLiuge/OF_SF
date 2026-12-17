@@ -1,21 +1,7 @@
 use super::*;
 
-// HomeChairSeats covers only the base map. The CN HomeStage/摩天轮 bundle
-// (a8fa12ad6f1622f2cd6a0da2d3a8cda9) has seven prefabs, each with 15 four-seat
-// gondolas followed by six single chairs. Preserve the prefab's full Index on
-// the wire and in room snapshots, including across changes of the daily stage.
-pub(super) fn ferris_wheel_seats(key: Key, chair_id: i64) -> Option<i32> {
-    const FIRST: i64 = 10_084;
-    const PER_STAGE: i64 = 21;
-    if key.0 != PLAZA || !(FIRST..FIRST + 7 * PER_STAGE).contains(&chair_id) || private(key.1) {
-        return None;
-    }
-    let index = (chair_id - FIRST) % PER_STAGE;
-    Some(if index < 15 { 4 } else { 1 })
-}
-
 pub(super) struct Catalog {
-    fixed: HashMap<i64, i32>,
+    pub(super) fixed: anchors::Anchors,
     furniture: HashMap<u32, i32>,
     qualification: HashMap<u32, (u32, i64)>,
 }
@@ -76,7 +62,7 @@ impl Catalog {
             .map(|(k, v)| Ok((k.parse()?, v.as_i64().context("seat count")? as i32)))
             .collect::<Result<_>>()?;
         Ok(Self {
-            fixed,
+            fixed: anchors::Anchors::new(fixed),
             furniture,
             qualification,
         })
@@ -175,45 +161,37 @@ impl Housing {
                 .map(|v| (v, v));
             (rsp.status, rsp.seat_id) =
                 s.passenger(key, p, owner, req.seat_id, req.is_sit, false, equipment);
-        } else if s.on_support(key, p.player.uid) && req.is_sit {
-            rsp.status = 582
-        } else if furniture_scene(key.0) {
-            let fixed = self
-                .seats
-                .fixed
-                .get(&req.chair_id)
-                .copied()
-                .or_else(|| ferris_wheel_seats(key, req.chair_id));
-            let count = if let Some(n) = fixed {
-                n
+        } else if !req.is_sit {
+            // The object may already be gone. Only the actor's recorded seat can be released.
+            s.sit(key, p, &mut rsp);
+        } else if let Some(count) = self.seats.fixed.seats(key, req.chair_id) {
+            if (0..count).contains(&req.seat_id) {
+                s.sit(key, p, &mut rsp);
             } else {
-                let mut tx = db.begin().await?;
-                let control = self
-                    .seats
-                    .resolve(&mut tx, key, req.chair_id, true)
-                    .await?;
-                if let Some(c) = control {
-                    rsp.chair_id = c.handle;
-                    if (0..c.count).contains(&req.seat_id)
-                        && req.is_sit
-                        && i64::from(key.1) == c.owner
-                        && occupied(&mut tx, c.owner, c.instance, c.offset + req.seat_id).await?
-                    {
-                        rsp.status = 581
-                    }
-                    tx.commit().await?;
-                    c.count
-                } else {
-                    tx.commit().await?;
-                    0
+                rsp.status = 3;
+            }
+        } else if furniture_scene(key.0) {
+            // Keep furniture lookup, the resident check and admission ordered with
+            // placement/removal. Fixed seats never wait on a database transaction.
+            let _gate = self.gate(furniture_room(key)).await;
+            let mut tx = db.begin().await?;
+            let control = self.seats.resolve(&mut tx, key, req.chair_id, true).await?;
+            if let Some(c) = control.filter(|c| (0..c.count).contains(&req.seat_id)) {
+                rsp.chair_id = c.handle;
+                if i64::from(key.1) == c.owner
+                    && occupied(&mut tx, c.owner, c.instance, c.offset + req.seat_id).await?
+                {
+                    rsp.status = 581;
                 }
-            };
-            if !(0..count).contains(&req.seat_id) {
-                rsp.status = 3
+            } else {
+                rsp.status = 3;
             }
+            tx.commit().await?;
             if rsp.status == 1 {
-                s.sit(key, p, &mut rsp)
+                s.sit(key, p, &mut rsp);
             }
+        } else {
+            rsp.status = 3;
         }
         send(p, 1802, packet.packet_id, rsp)
     }
@@ -466,23 +444,4 @@ async fn occupied(tx: &mut Tx<'_>, uid: i64, fid: i64, seat: i32) -> Result<bool
     .bind(seat)
     .fetch_one(&mut **tx)
     .await?)
-}
-
-#[test]
-fn ferris_wheel_chair_limits_match_the_seven_plaza_prefabs() {
-    let plaza = (PLAZA, 1);
-    // Base, day 1, day 2, days 3–6, day 7, day 8, day 9.
-    for first in [10084, 10189, 10147, 10210, 10168, 10105, 10126] {
-        for chair in first..first + 15 {
-            assert_eq!(ferris_wheel_seats(plaza, chair), Some(4));
-        }
-        for chair in first + 15..first + 21 {
-            assert_eq!(ferris_wheel_seats(plaza, chair), Some(1));
-        }
-    }
-    for id in [i64::MIN, -10126, 0, 83, 10083, 10231, i64::MAX] {
-        assert_eq!(ferris_wheel_seats(plaza, id), None);
-    }
-    assert_eq!(ferris_wheel_seats((LIVE_STAGE, 1), 10126), None);
-    assert_eq!(ferris_wheel_seats((PLAZA, 1_000_001), 10126), None);
 }

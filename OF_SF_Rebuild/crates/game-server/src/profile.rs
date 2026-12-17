@@ -112,6 +112,7 @@ impl Profiles{
             EXISTS(SELECT FROM of_native_secondary_pin WHERE uid=p.uid) AS pin_open,
             EXISTS(SELECT FROM of_native_secondary_pin WHERE uid=p.uid AND verified_epoch=p.epoch) AS pin_verified,
             p.dye_pending,p.dye_misses,EXISTS(SELECT FROM of_native_permanent_codes WHERE uid=p.uid AND code='OFFULLSAVE') AS permanent_functions,
+            NOT EXISTS(SELECT FROM of_native_recovery WHERE uid=p.uid AND kind='full_progress' AND key='effects-v1') AS full_repair_due,
             NOT EXISTS(SELECT FROM of_native_recovery WHERE uid=p.uid AND kind='discovery_index' AND key='v1')
               AND (r.version IS DISTINCT FROM $2 OR EXISTS(SELECT FROM of_native_econ_items WHERE uid=p.uid)
                    OR EXISTS(SELECT FROM of_native_econ_recruit_log WHERE uid=p.uid)) AS repair_discoveries,
@@ -188,8 +189,9 @@ impl Profiles{
         let starter_inventory=row.get::<Option<bool>,_>("starter")==Some(true);
         // A pristine starter already has the permanent node items. Only earned
         // ability levels can require a repair in this case.
-        let badges_repaired = (!starter_inventory || row.get::<bool,_>("ability_progress"))
-            && crate::story::badges::restore_effects(pool, peer, starter_inventory)
+        let full_repair = row.get::<bool,_>("permanent_functions") && row.get::<bool,_>("full_repair_due");
+        let badges_repaired = (full_repair || !starter_inventory || row.get::<bool,_>("ability_progress"))
+            && crate::story::badges::restore_effects(pool, peer, starter_inventory, full_repair)
                 .await.map_err(io::Error::other)?;
         let unchanged=starter_inventory && !furnishings && !repaired && !badges_repaired;
         economy::recovery::on_login(pool,peer,unchanged).await.map_err(io::Error::other)?;

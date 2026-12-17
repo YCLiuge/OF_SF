@@ -16,13 +16,17 @@ struct Equipment {
     values: Table,
     kind: &'static str,
 }
+struct InscriptionRule {
+    cap: u32,
+    install: BTreeMap<u32, i64>,
+}
 pub(super) struct Catalog {
     actor_weapons: BTreeMap<u32, (u32, u32)>,
     posters:std::collections::BTreeSet<u32>,
     pub poster_stars:BTreeMap<u32,std::collections::BTreeSet<u32>>,
     pub illustrations:BTreeMap<u32,Vec<u32>>,
     pub illustration_order: Vec<u32>,
-    inscription_costs: BTreeMap<u32,BTreeMap<u32,i64>>,
+    inscriptions: BTreeMap<u32, InscriptionRule>,
     weapon: Equipment,
     armor: Equipment,
     pub families: BTreeMap<u32, String>,
@@ -118,14 +122,16 @@ pub(super) fn load(resources: &Path) -> Result<(), sqlx::Error> {
                 .collect(),
             posters:list(&poster["poster"]["datas"]).iter().map(|r|n(&r["i_d"])).collect(),
             poster_stars,illustrations,illustration_order,
-            inscription_costs:list(&data("Inscription")?["inscription"]["datas"]).iter().filter_map(|r|{
-                let first=list(&r["inscription_group_info"]).iter().find(|g|n(&g["level"])==1)?;
+            inscriptions:list(&data("Inscription")?["inscription"]["datas"]).iter().filter_map(|r|{
+                let tiers = list(&r["inscription_group_info"]);
+                let cap = tiers.iter().map(|g| n(&g["level"])).max()?;
+                let first = tiers.iter().find(|g| n(&g["level"]) == 1)?;
                 let mut costs=BTreeMap::new();
                 if let Some(coins)=first["need_gold_count"].as_i64().filter(|v|*v>0){costs.insert(101,coins);}
                 for part in list(&first["inscription_need_item"]){
                     *costs.entry(n(&part["need_item_i_d"])).or_default()+=i64::from(n(&part["item_count"]));
                 }
-                Some((n(&r["i_d"]),costs))
+                Some((n(&r["i_d"]), InscriptionRule {cap, install: costs}))
             }).collect(),
             weapon,
             armor: make("Armor", "armor")?,
@@ -171,7 +177,15 @@ impl Catalog {
         // Weapon type 0 is an axe, while 15 is the all-weapon preference.
         (matches!(system, 1..=4) && weapon != 15).then_some(weapon)
     }
-    pub(super) fn inscription_cost(&self,id:u32)->Option<&BTreeMap<u32,i64>>{self.inscription_costs.get(&id)}
+    pub(super) fn inscription_cost(&self, id: u32) -> Option<&BTreeMap<u32, i64>> {
+        self.inscriptions.get(&id).map(|rule| &rule.install)
+    }
+    pub(super) fn inscription_cap(&self, id: u32) -> Option<u32> {
+        self.inscriptions.get(&id).map(|rule| rule.cap)
+    }
+    pub(super) fn inscription_ids(&self) -> impl Iterator<Item = i64> + '_ {
+        self.inscriptions.keys().copied().map(i64::from)
+    }
     fn property_group(&self, weapon:bool, template:u32, level:u32, index:u32) -> Result<(&Equipment,&Value),i32> {
         let equip = if weapon { &self.weapon } else { &self.armor };
         let k = equip.kind;

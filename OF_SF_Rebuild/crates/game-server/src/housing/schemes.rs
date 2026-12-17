@@ -284,7 +284,7 @@ impl Housing {
         let taken:Vec<i64>=sqlx::query_scalar("SELECT fid FROM of_native_home_furniture WHERE room=$1 UNION ALL SELECT fid FROM of_native_home_hand").bind(uid).fetch_all(&mut **tx).await?;
         let mut blocked: HashSet<i64> = taken
             .into_iter()
-            .chain(self.chair_ids.iter().copied())
+            .chain(self.seats.fixed.home_ids())
             .collect();
         let reserved: BTreeSet<i64> = target
             .iter()

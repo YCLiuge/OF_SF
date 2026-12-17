@@ -174,14 +174,25 @@ pub(crate) async fn login(db:&PgPool,peer:&Peer,unchanged:bool,main:&mut pb::Pla
     Ok(out)
 }
 pub(crate) async fn unlock(tx:&mut Tx<'_>,p:&Peer)->Result<Frames,sqlx::Error>{
+    activate(tx, p, false).await
+}
+
+/// The full-save profile already publishes DailyTask with its other unlocks.
+/// Replay today's actual assignments and refresh the newly completed moon map.
+pub(crate) async fn unlock_for_full_save(tx: &mut Tx<'_>, p: &Peer) -> Result<Frames, sqlx::Error> {
+    activate(tx, p, true).await
+}
+
+async fn activate(tx: &mut Tx<'_>, p: &Peer, full_save: bool) -> Result<Frames, sqlx::Error> {
     let uid=i64::from(p.player.uid);
     let first = sqlx::query("INSERT INTO of_native_prayer(uid) VALUES($1) ON CONFLICT DO NOTHING")
         .bind(uid)
         .execute(&mut **tx)
         .await?
         .rows_affected() != 0;
-    let today=day(tx).await?;let (ids,mut frames)=rotate(tx,uid,&today,false).await?;
-    if first {
+    let today = day(tx).await?;
+    let (ids, mut frames) = rotate(tx, uid, &today, full_save).await?;
+    if first && !full_save {
         frames.push((
             1600,
             0,
@@ -190,6 +201,8 @@ pub(crate) async fn unlock(tx:&mut Tx<'_>,p:&Peer)->Result<Frames,sqlx::Error>{
                 unlock_functions: vec![DAILY_TASK_FUNCTION],
             }.encode_to_vec(),
         ));
+    }
+    if first || full_save {
         frames.push(super::permanent::moon_refresh_notice());
     }
     if !frames.is_empty(){frames.push(update(snapshot(tx,uid,&today,&ids).await?));}
@@ -295,18 +308,81 @@ pub(crate) async fn record_one(tx:&mut Tx<'_>,uid:i64,event:u32,params:&[i64],am
     frames.extend(out.into_iter().map(|(id,_,body)|(id,body)));
     let defs=rules()?;
     let applicable:Vec<_>=ids.iter().copied().filter(|id|{let g=&defs.goals[id];only.is_none_or(|q|q==*id) && g.event==event && g.params==params}).collect();
-    if applicable.is_empty(){return Ok(frames)}
-    let mut changed=vec![];
-    for (_,mut q) in quests(tx,uid,&applicable).await?{
-        if q.status!=1{continue}
-        let def=&rules()?.goals[&q.quest_id];
-        repair(&mut q,def);
-        let cond=&mut q.conditions[0];cond.progress=cond.progress.saturating_add(amount).min(def.target);
-        if cond.progress>=def.target{cond.status=2;q.status=2;}
-        save(tx,uid,&q).await?;changed.push(q);
+    if let Some(notice) = advance(tx, uid, &applicable, amount).await? {
+        frames.push((1718, notice));
     }
-    if !changed.is_empty(){frames.push((1718,pb::QuestNotice{status:1,quests:changed,..Default::default()}.encode_to_vec()));}
     Ok(frames)
+}
+
+/// Credit only a prayer that was already assigned when the action succeeded.
+/// In particular, an encounter can itself unlock the daily list later in this
+/// transaction. Neither an unlock nor a day rollover should backdate that win.
+pub(crate) async fn record_assigned(
+    tx: &mut Tx<'_>,
+    p: &Peer,
+    event: u32,
+    params: &[i64],
+) -> Result<Frames, sqlx::Error> {
+    if !p.prayer_active.load(Ordering::Relaxed) {
+        return Ok(vec![]);
+    }
+    let uid = i64::from(p.player.uid);
+    let saved: Option<Vec<i64>> = sqlx::query_scalar(
+        "SELECT selected FROM of_native_prayer WHERE uid=$1 AND
+         day=to_char(transaction_timestamp() AT TIME ZONE 'Asia/Shanghai' - interval '5 hours','YYYY-MM-DD')",
+    )
+    .bind(uid)
+    .fetch_optional(&mut **tx)
+    .await?;
+    let defs = rules()?;
+    let applicable: Vec<_> = saved
+        .into_iter()
+        .flatten()
+        .filter_map(|key| u32::try_from(key).ok())
+        .filter(|id| defs.goals.get(id).is_some_and(|g| g.event == event && g.params == params))
+        .collect();
+    Ok(advance(tx, uid, &applicable, 1)
+        .await?
+        .into_iter()
+        .map(|body| (1718, 0, body))
+        .collect())
+}
+
+async fn advance(
+    tx: &mut Tx<'_>,
+    uid: i64,
+    applicable: &[u32],
+    amount: u32,
+) -> Result<Option<Vec<u8>>, sqlx::Error> {
+    if applicable.is_empty() {
+        return Ok(None);
+    }
+    let mut changed = vec![];
+    for (_, mut q) in quests(tx, uid, applicable).await? {
+        if q.status != 1 {
+            continue;
+        }
+        let def = &rules()?.goals[&q.quest_id];
+        repair(&mut q, def);
+        if q.status == 1 {
+            let cond = &mut q.conditions[0];
+            cond.progress = cond.progress.saturating_add(amount).min(def.target);
+            if cond.progress >= def.target {
+                cond.status = 2;
+                q.status = 2;
+            }
+        }
+        save(tx, uid, &q).await?;
+        changed.push(q);
+    }
+    Ok((!changed.is_empty()).then(|| {
+        pb::QuestNotice {
+            status: 1,
+            quests: changed,
+            ..Default::default()
+        }
+        .encode_to_vec()
+    }))
 }
 
 pub(super) async fn grant_events(tx:&mut Tx<'_>,uid:i64,rewards:&[pb::ItemDetail])->Result<(),sqlx::Error>{

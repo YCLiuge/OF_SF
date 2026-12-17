@@ -75,8 +75,9 @@ pub(super) async fn achievements(
     uid: i64,
     kind: i32,
     c: &Career,
+    stamp: i64,
 ) -> Result<pb::LifeAchieve, sqlx::Error> {
-    let mut totals = counts(tx, uid, &c.goals).await?;
+    let (mut totals, claimed) = daily::panel(tx, uid, kind, c, stamp).await?;
     let goals = &get()?.goals;
     let recorded = book(tx, uid, kind).await?;
     for aid in c.prizes.keys() {
@@ -85,11 +86,6 @@ pub(super) async fn achievements(
             *count = (*count).max(proof(kind, rule, &recorded));
         }
     }
-    let claimed: Vec<i64> =
-        sqlx::query_scalar("SELECT goal FROM of_native_life_claims WHERE uid=$1 ORDER BY goal")
-            .bind(uid)
-            .fetch_all(&mut **tx)
-            .await?;
     Ok(pb::LifeAchieve {
         life_type: kind,
         life_achieve: totals
@@ -100,11 +96,7 @@ pub(super) async fn achievements(
                 count: count.into(),
             })
             .collect(),
-        rewarded_life_achieve_id_lst: claimed
-            .into_iter()
-            .map(|i| i as u32)
-            .filter(|id| c.goals.contains(id))
-            .collect(),
+        rewarded_life_achieve_id_lst: claimed,
     })
 }
 pub(super) async fn claim(

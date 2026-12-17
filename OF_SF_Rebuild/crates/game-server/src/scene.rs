@@ -80,6 +80,7 @@ struct Room {
     mod_journal: Option<mod_view::Journal<of_mod_protocol::extension::MemberChanged>>,
     actions: actions::RoomActions,
     passengers: usize,
+    occupied_seats: BTreeMap<(i64, i32), u32>,
     boards: HashMap<i64, gomoku::Board>,
     members: BTreeMap<u32, Member>,
     garden: Option<Box<pb::SceneData>>,

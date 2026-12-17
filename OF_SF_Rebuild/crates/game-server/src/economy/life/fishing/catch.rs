@@ -38,10 +38,9 @@ async fn milestones(
             .or_default() += n;
         species_totals.insert(id, pictorial::add_book(tx, uid, 2, id, n).await?);
     }
-    let day:String=sqlx::query_scalar("SELECT to_char((transaction_timestamp() AT TIME ZONE 'Asia/Shanghai')-interval '4 hours','YYYY-MM-DD')").fetch_one(&mut **tx).await?;
     let mut changed = vec![];
     let mut published = vec![];
-    let mut xp = 0u32;
+    let mut advances = Vec::new();
     let ids = daily
         .keys()
         .chain(&atlas)
@@ -90,11 +89,12 @@ async fn milestones(
             published.push(a)
         }
         if let Some(task) = daily.get(&aid) {
-            xp = xp.saturating_add(
-                crafts::proficiency(tx, uid, aid, &day, old, count, rule, task).await?,
-            );
+            advances.push(daily::Advance { id: aid, old, next: count, task });
         }
     }
+    let stamp: i64 = sqlx::query_scalar("SELECT floor(extract(epoch FROM transaction_timestamp()))::bigint")
+        .fetch_one(&mut **tx).await?;
+    let xp = daily::settle(tx, uid, 2, stamp, &advances, &mut changed).await?;
     if !published.is_empty() {
         out.push((
             1720,

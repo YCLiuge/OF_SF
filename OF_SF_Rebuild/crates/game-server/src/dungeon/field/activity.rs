@@ -453,6 +453,13 @@ impl Catalog {
                     fail(p, q, 3)?;
                     return Ok(true);
                 }
+                // Story and battle settlement can both unlock prayers below.
+                if kind == 2 {
+                    frames.extend(
+                        crate::economy::prayer::record_assigned(&mut tx, p, 5, &[i64::from(map)])
+                            .await?,
+                    );
+                }
                 let template = if let Some(&(first, repeat)) = puzzle.filter(|_| kind == 1) {
                     let day = &crate::economy::calendar::format(now + 10800)[..10];
                     let n:i64=sqlx::query_scalar("INSERT INTO of_native_riddle_daily AS d VALUES($1,$2,1) ON CONFLICT(uid) DO UPDATE SET count=CASE WHEN d.day=excluded.day THEN d.count+1 ELSE 1 END,day=excluded.day RETURNING count").bind(uid).bind(day).fetch_one(&mut *tx).await?;
