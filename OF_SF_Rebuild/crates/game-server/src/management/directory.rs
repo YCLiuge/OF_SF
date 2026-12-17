@@ -428,7 +428,7 @@ pub(super) async fn detail(db: &PgPool, slot: &str) -> Result<Value, Fault> {
                 Some(Item::Treasure(x)) => ("treasure", 1, x.instance_id, 0, 0, 0, 0, false),
                 Some(Item::Character(_)) => ("character", 1, 0, 0, 0, 0, 0, false),
                 Some(Item::Outfit(_)) => ("outfit", 1, 0, 0, 0, 0, 0, false),
-                Some(Item::Inscription(_)) => ("inscription", 1, 0, 0, 0, 0, 0, false),
+                Some(Item::Inscription(x)) => ("inscription", 1, 0, x.level, 0, 0, 0, false),
                 None => continue,
             };
             let name = label(id);
@@ -439,8 +439,12 @@ pub(super) async fn detail(db: &PgPool, slot: &str) -> Result<Value, Fault> {
                     "level":level,"strength_level":strength,"star":star,"wearer_id":wearer,"is_lock":locked}));
             } else if count > 0 {
                 counts.insert(id, count);
-                bag.push(json!({"item_id":id,"name":name,"group":group,"kind":kind,"count":count,"editable":kind=="base_item"&&id!=1,
-                    "maximum":model.map(|r|r.3).filter(|n|*n>0).unwrap_or(1000000000)}));
+                let mut row = json!({"item_id":id,"name":name,"group":group,"kind":kind,"count":count,"editable":kind=="base_item"&&id!=1,
+                    "maximum":model.map(|r|r.3).filter(|n|*n>0).unwrap_or(1000000000)});
+                if kind == "inscription" {
+                    row["level"] = json!(level);
+                }
+                bag.push(row);
             }
         }
         instances.sort_by_key(|r| std::cmp::Reverse(r["instance_id"].as_u64()));

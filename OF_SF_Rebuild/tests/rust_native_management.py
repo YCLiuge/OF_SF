@@ -277,7 +277,17 @@ def exercise(args,dsn,operators,restore_dsn,temp):
             with tls.open(http) as channel:
                 code,other=http_json(channel,"POST","/local/v1/accounts/login",dict(username="another-player",password=password))
                 assert code==200
+            stone=pb.ItemDetail()
+            stone.main_item.item_id=stone.main_item.inscription.inscription_id=20001
+            stone.main_item.item_tag=pb.EBagItemTag_Inscription
+            stone.main_item.inscription.level=10
+            with connection(dsn) as query:
+                query(f"INSERT INTO of_native_econ_items VALUES({uid},false,20001,"
+                      f"decode('{stone.SerializeToString().hex()}','hex')) ON CONFLICT(uid,instance,item_key) "
+                      "DO UPDATE SET payload=excluded.payload")
             detail=op("accounts.detail?account_ref="+slot,token=owner)[1]["result"]
+            inscription,=[it for it in detail["bag_items"] if it["item_id"]==20001]
+            assert inscription["kind"]=="inscription" and inscription["level"]==10 and not inscription["editable"]
             assert detail["account"]["uid"]==uid and detail["bag_items"] and detail["characters"],(uid,detail["account"],len(detail["bag_items"]),len(detail["characters"]))
             directory=op("accounts.list?query=player-route",token=owner)[1]["result"]["accounts"]
             fields=("uid","account_ref","password_version","has_character","world_level","garden_likes","is_gm")

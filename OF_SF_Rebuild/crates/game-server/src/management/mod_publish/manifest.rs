@@ -80,6 +80,29 @@ fn resource(path: &str) -> bool {
         .any(|ext| leaf.ends_with(ext))
 }
 
+// SDK IDs bind to a single self-contained DLL. Never infer a signed identity
+// from an arbitrary DLL name or accept an SDK file as the mandatory logic.
+fn matching_sdk_name(id: &str, path: &str) -> bool {
+    let leaf = path.rsplit('/').next().unwrap_or_default();
+    if id.eq_ignore_ascii_case("ofsf_sdk_pack") || leaf.eq_ignore_ascii_case("OfSdkPack.dll") {
+        return id == "ofsf_sdk_pack" && leaf == "OfSdkPack.dll";
+    }
+    if !id.to_ascii_lowercase().starts_with("ofsdk_")
+        && !leaf.to_ascii_lowercase().starts_with("ofsdk_")
+    {
+        return true;
+    }
+    let Some(name) = id.strip_prefix("ofsdk_") else {
+        return false;
+    };
+    (2..=16).contains(&name.len())
+        && name.as_bytes()[0].is_ascii_lowercase()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+        && leaf == format!("OfSdk_{name}.dll")
+}
+
 pub(super) fn validate(files: &[Object]) -> Result<()> {
     let invalid = || Fault(400, "mod_invalid_files");
     if !(3..=MAX_FILES).contains(&files.len()) {
@@ -121,7 +144,7 @@ pub(super) fn validate(files: &[Object]) -> Result<()> {
                     .as_deref()
                     .filter(|id| label(id))
                     .ok_or_else(invalid)?;
-                if !modules.insert(id.to_ascii_lowercase()) {
+                if !matching_sdk_name(id, path) || !modules.insert(id.to_ascii_lowercase()) {
                     return Err(invalid());
                 }
                 logic |= id == "logic_main";

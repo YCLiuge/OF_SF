@@ -32,6 +32,11 @@ enum Request {
         offset: usize,
         data: String,
     },
+    #[serde(rename = "set_modules")]
+    SetModules {
+        base_sequence: u64,
+        modules: Vec<store::Toggle>,
+    },
     Publish {
         base_sequence: u64,
         files: Vec<Object>,
@@ -84,86 +89,101 @@ pub(super) async fn execute(
         };
     };
     let scope = (actor.name.clone(), actor.revision());
-    match request {
-        Request::Status { sequence } => blocking(move || store.status(sequence)).await,
+    let (store, base_sequence, files, switches) = match request {
+        Request::Status { sequence } => return blocking(move || store.status(sequence)).await,
         Request::Chunk {
             sha256,
             size,
             offset,
             data,
         } => {
-            blocking(move || {
+            return blocking(move || {
                 UPLOADS
                     .lock()
                     .map_err(|_| unavailable())?
                     .append(scope, sha256, size, offset, &data)
             })
-            .await
+            .await;
+        }
+        Request::SetModules {
+            base_sequence,
+            modules,
+        } => {
+            blocking(move || {
+                let files = store.toggle_files(base_sequence, modules)?;
+                Ok((store, base_sequence, files, true))
+            })
+            .await?
         }
         Request::Publish {
             base_sequence,
             files,
-        } => {
-            validate(&files)?;
-            let owned = scope.clone();
-            let candidate = files.clone();
-            let prepared = blocking(move || {
-                let uploads = UPLOADS
-                    .lock()
-                    .map_err(|_| unavailable())?
-                    .ready(&owned, &candidate);
-                store.prepare(base_sequence, candidate, uploads)
-            })
-            .await;
-            let pending = match prepared {
-                Ok(pending) => pending,
-                Err(error) => {
-                    let mut tx = db.begin().await?;
-                    actions::audit(&mut tx, &actor.name, OP, None, "rejected", error.1).await?;
-                    tx.commit().await?;
-                    return Err(error);
-                }
-            };
-            let guard = authority.operation_guard(actor, OP).await?;
-            let detail =
-                json!({"base_sequence":base_sequence,"sequence":pending.result["sequence"],
-                "digest":pending.result["digest"],"files":files.len()})
-                .to_string();
-            // Commit the actor and intent before changing the filesystem. Failure
-            // to record an intent must never expose a new active generation.
-            let id: i64 = sqlx::query_scalar(
-                "INSERT INTO of_native_management_audit(actor,operation,outcome,detail)
-                VALUES($1,$2,'prepared',$3) RETURNING seq",
-            )
-            .bind(&actor.name)
-            .bind(OP)
-            .bind(&detail)
-            .fetch_one(db)
-            .await?;
-            let result = pending.activate();
-            drop(guard);
-            let outcome = if result.is_ok() {
-                "published"
-            } else {
-                "failed"
-            };
-            // The pointer is authoritative once swapped. Never report a failed
-            // publish solely because finalizing its already-durable audit failed.
-            if sqlx::query("UPDATE of_native_management_audit SET outcome=$1 WHERE seq=$2")
-                .bind(outcome)
-                .bind(id)
-                .execute(db)
-                .await
-                .is_err()
-            {
-                eprintln!("mod.publish audit {id} retained as prepared");
-            }
-            if result.is_ok() {
-                if let Ok(mut uploads) = UPLOADS.lock() {
-                    uploads.release(&scope, &files);
-                }
-            }
-            result
+        } => (store, base_sequence, files, false),
+    };
+    validate(&files)?;
+    let owned = scope.clone();
+    let candidate = files.clone();
+    let prepared = blocking(move || {
+        let uploads = if switches {
+            uploads::Objects::new()
+        } else {
+            UPLOADS
+                .lock()
+                .map_err(|_| unavailable())?
+                .ready(&owned, &candidate)
+        };
+        store.prepare(base_sequence, candidate, uploads)
+    })
+    .await;
+    let pending = match prepared {
+        Ok(pending) => pending,
+        Err(error) => {
+            let mut tx = db.begin().await?;
+            actions::audit(&mut tx, &actor.name, OP, None, "rejected", error.1).await?;
+            tx.commit().await?;
+            return Err(error);
+        }
+    };
+    let guard = authority.operation_guard(actor, OP).await?;
+    let mut detail = json!({"base_sequence":base_sequence,
+        "sequence":pending.result["sequence"],"digest":pending.result["digest"],"files":files.len()});
+    if !pending.changes.is_null() {
+        detail["modules"] = pending.changes.clone();
+    }
+    let detail = detail.to_string();
+    // Commit the actor and intent before changing the filesystem. Failure
+    // to record an intent must never expose a new active generation.
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO of_native_management_audit(actor,operation,outcome,detail)
+        VALUES($1,$2,'prepared',$3) RETURNING seq",
+    )
+    .bind(&actor.name)
+    .bind(OP)
+    .bind(&detail)
+    .fetch_one(db)
+    .await?;
+    let result = pending.activate();
+    drop(guard);
+    let outcome = if result.is_ok() {
+        "published"
+    } else {
+        "failed"
+    };
+    // The pointer is authoritative once swapped. Never report a failed
+    // publish solely because finalizing its already-durable audit failed.
+    if sqlx::query("UPDATE of_native_management_audit SET outcome=$1 WHERE seq=$2")
+        .bind(outcome)
+        .bind(id)
+        .execute(db)
+        .await
+        .is_err()
+    {
+        eprintln!("mod.publish audit {id} retained as prepared");
+    }
+    if result.is_ok() && !switches {
+        if let Ok(mut uploads) = UPLOADS.lock() {
+            uploads.release(&scope, &files);
         }
     }
+    result
 }

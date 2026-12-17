@@ -15,6 +15,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+mod index;
+pub(super) use index::Toggle;
 const HISTORY: usize = 24;
 #[cfg(test)]
 #[path = "tests.rs"]
@@ -117,11 +119,19 @@ fn summary(doc: &Manifest, digest: &str) -> Value {
            "digest":digest,"file_count":doc.objects.len()})
 }
 
-fn status(doc: &Manifest, digest: &str, active: u64, history: Vec<Value>) -> Value {
+fn status(
+    doc: &Manifest,
+    digest: &str,
+    active: u64,
+    history: &index::Catalog,
+    publisher: &str,
+) -> Value {
     json!({"enabled":true,"realm":doc.realm,"channel":doc.channel,"sequence":active,
         "selected_sequence":doc.sequence,"release_id":doc.release_id,"issued_at":doc.issued_at,
         "expires_at":doc.expires_at,"digest":digest,"host_abi":doc.host_abi,
-        "files":doc.objects,"history":history,"limits":super::limits()})
+        "files":doc.objects,"history":history.recent,"limits":super::limits(),
+        "publisher_sha256":publisher, "inactive_modules":history.inactive,
+        "inactive_truncated":history.truncated, "set_modules":true})
 }
 
 impl Store {
@@ -237,14 +247,10 @@ impl Store {
         Ok(versions)
     }
 
-    fn history(&self, doc: &Manifest, digest: &str) -> Result<Vec<Value>> {
-        let mut entries = vec![summary(doc, digest)];
-        for n in self.versions(doc.sequence)?.into_iter().take(HISTORY - 1) {
-            if let Ok((other, hash)) = self.verify(&self.generation(n), n) {
-                entries.push(summary(&other, &hash));
-            }
-        }
-        Ok(entries)
+    fn publisher_digest(&self) -> Result<String> {
+        Ok(sha(
+            &hex::decode(&self.public_key).map_err(|_| unavailable())?
+        ))
     }
 
     pub(super) fn status(&self, sequence: Option<u64>) -> Result<Value> {
@@ -252,15 +258,28 @@ impl Store {
         // Do not report a ready publisher for a read-only content identity
         // or a stale key left over after rotating the discovery configuration.
         self.signing_key()?;
-        let history = self.history(&doc, &ptr.digest)?;
+        let history = self.catalog(&doc, &ptr.digest)?;
+        let publisher = self.publisher_digest()?;
         match sequence {
-            None => Ok(status(&doc, &ptr.digest, ptr.sequence, history)),
-            Some(id) if id == ptr.sequence => Ok(status(&doc, &ptr.digest, ptr.sequence, history)),
+            None => Ok(status(
+                &doc,
+                &ptr.digest,
+                ptr.sequence,
+                &history,
+                &publisher,
+            )),
+            Some(id) if id == ptr.sequence => Ok(status(
+                &doc,
+                &ptr.digest,
+                ptr.sequence,
+                &history,
+                &publisher,
+            )),
             Some(id) if (1..ptr.sequence).contains(&id) => {
                 let (doc, digest) = self
                     .verify(&self.generation(id), id)
                     .map_err(|_| Fault(404, "mod_generation_missing"))?;
-                Ok(status(&doc, &digest, ptr.sequence, history))
+                Ok(status(&doc, &digest, ptr.sequence, &history, &publisher))
             }
             _ => Err(Fault(404, "mod_generation_missing")),
         }
@@ -384,6 +403,7 @@ impl Store {
             store: self,
             _lock: lock,
             result: Value::Null,
+            changes: index::module_changes(&current.objects, &files),
         };
         let store = &pending.store;
         store.copy_objects(&stage, &current, &files, &uploads)?;
@@ -417,10 +437,14 @@ impl Store {
             &pending.temporary,
             &serde_json::to_vec(&pointer).map_err(|_| unavailable())?,
         )?;
-        let mut history = store.history(&current, &pending.previous.digest)?;
-        history.insert(0, summary(&doc, &pointer.digest));
-        history.truncate(HISTORY);
-        pending.result = status(&doc, &pointer.digest, sequence, history);
+        let history = store.catalog(&doc, &pointer.digest)?;
+        pending.result = status(
+            &doc,
+            &pointer.digest,
+            sequence,
+            &history,
+            &store.publisher_digest()?,
+        );
         Ok(pending)
     }
 }
@@ -435,6 +459,7 @@ pub(super) struct Pending {
     generation: PathBuf,
     temporary: PathBuf,
     pub result: Value,
+    pub changes: Value,
 }
 
 impl Pending {

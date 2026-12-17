@@ -16,6 +16,16 @@
 
 表中源码相对于工程的 `crates` 目录。完整源码工程另有 `crates/mod-service/README.md` 和 `PUBLISHING.md`。基础主服包可以独立运行。
 
+## 独立扩展
+
+玩家界面、房间互动和本机资源可以用 [共享 SDK](https://github.com/YCLiuge/OF_MOD_SDK) 实现。每个作者选一个独立包名，包内模块使用自己的命令、存档和消息。沿用区服的下载和实时连接，无需为每个包开放端口。新建服务端玩法或结算规则再选下方主服接口。
+
+1. 作者用 `Build-PC.ps1 -PackId trail` 生成单包，见[构建示例](https://github.com/YCLiuge/OF_MOD_SDK/blob/main/docs/Publishing.md)。包名须以小写字母开头，仅含小写字母、数字和下划线，长 2～16 个字符。
+2. 管理员在[受管 Mod](crates/game-server/MANAGEMENT.md#按模块发布)导入 `spec.json` 所在目录。模块 `ofsdk_trail` 对应 `ManagedModules/OfSdk_trail.dll`。同名包更新时保持编号。
+3. PC 同步第九代或更高版本宿主后，用左 Alt+6 打开「扩展」。独立包首次关闭。已启用包在本机记住选择，DLL 变化后需重新确认。旧版 Community 继续使用 `ofsf_sdk_pack`。
+
+DLL 在游戏进程内执行，管理员发布前需要审核来源和代码。安卓可复用兼容媒体，新增代码需编入安卓组件。原生玩家无需开启受管 Mod。
+
 ## 原生游戏包 Mod
 
 正常登录、获取主数据和入场后，客户端可以使用双方约定的非零请求号。请求号和应答号不得与内置消息及已配置的扩展冲突。`packet_id` 关联请求和应答，原生消息体与压缩限制保持不变。原生账号和游戏登录无需提交客户端 Mod 清单。

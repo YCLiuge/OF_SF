@@ -87,6 +87,7 @@ def verify_reward_workflows(js, until, get, post, query):
         const data = Array.from({length:10003}, (_,i) => ({
           item_id:i+1, instance_id:100000+i, name:'背包样本 '+(i+1), kind:'weapon', group:'测试', count:1,
         }));
+        Object.assign(data.at(-1), {kind:'inscription', level:10, editable:false});
         createInventoryView()(mount, {account:{has_character:true}, bag_items:data,
           instance_items:data, instance_counts:{weapon:data.length}}, () => {}, () => {});
         const table = () => mount.querySelector('.inv-scroll');
@@ -98,15 +99,16 @@ def verify_reward_workflows(js, until, get, post, query):
         search.focus(); search.value='背包样本 10003'; search.dispatchEvent(new Event('input'));
         counts.push(table().querySelectorAll('tbody tr').length);
         const focusKept = document.activeElement===search && table().textContent.includes('#10003');
+        const rune = table().textContent.includes('Lv.10') && !table().textContent.includes('独立外观');
         mount.querySelector('button[data-view=instances]').click();
         counts.push(table().querySelectorAll('tbody tr').length);
         const instance = mount.querySelector('[aria-label="筛选实例物品"]');
         instance.value='110002'; instance.dispatchEvent(new Event('input'));
         counts.push(table().querySelectorAll('tbody tr').length);
-        return {counts,nextStack,focusKept,instance:table().textContent.includes('实例 #110002')};
+        return {counts,nextStack,focusKept,rune,instance:table().textContent.includes('实例 #110002')};
       } finally { mount.remove(); }
     })()""")
-    assert inventory == dict(counts=[40, 1, 40, 1], nextStack="背包样本 41", focusKept=True,
+    assert inventory == dict(counts=[40, 1, 40, 1], nextStack="背包样本 41", focusKept=True, rune=True,
                              instance=True), inventory
     verify_catalog_search(get)
     print("PASS mail template/catalog round trip and delivery, out-of-order reward search, "

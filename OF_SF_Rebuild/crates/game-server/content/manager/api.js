@@ -51,6 +51,7 @@ const FRIENDLY_ERRORS = {
   mod_object_missing:'未找到完整的上传文件，请重新选择后发布。',
   mod_chunk_offset:'上传位置已变化，请再次提交以续传。',
   mod_publish_busy:'已有管理员正在发布，请稍后重新读取。',
+  mod_unknown_module:'这个模块不在已签发的可选模块中，请重新读取，或导入审核过的安装包。',
   mod_sequence_changed:'当前版本已变化，请重新读取并核对差异。',
   mod_generation_exists:'检测到尚未完成的发布版本，请联系站长检查目录。',
   mod_publishing_unavailable:'签名或发布目录不可用，请联系站长检查。',

@@ -261,7 +261,7 @@ def create_fixture(root):
     return key.public_key(), dict(config, private_key=str(root / "test.der"))
 
 
-def verify_signed(http, public, expected, sequence):
+def verify_signed(http, public, expected, sequence, packs=None):
     path = "/mod/v1/realms/fixture/channels/stable/current"
 
     def active():
@@ -275,11 +275,121 @@ def verify_signed(http, public, expected, sequence):
     assert len(fixed) == 64 and headers["ETag"] == '"' + sha256(raw).hexdigest() + '"'
     der = utils.encode_dss_signature(int.from_bytes(fixed[:32], "big"), int.from_bytes(fixed[32:], "big"))
     public.verify(der, raw, ec.ECDSA(hashes.SHA256()))
-    item, = [obj for obj in json.loads(raw)["objects"] if obj["type"] == "module"]
+    doc = json.loads(raw)
+    assert doc["schema"] == 1
+    modules = [obj for obj in doc["objects"] if obj["type"] == "module"]
+    packs = packs or {}
+    assert len(modules) == 1 + len(packs)
+    item, = [obj for obj in modules if obj["module_id"] == "logic_main"]
     assert item["module_id"] == "logic_main" and item["priority"] == 10
     assert item["sha256"] == sha256(expected).hexdigest() and item["size"] == len(expected)
     assert fetch(http, "/mod/v1/objects/" + item["sha256"])[2] == expected
+    for name, data in packs.items():
+        addon, = [obj for obj in modules if obj["module_id"] == "ofsdk_" + name]
+        digest = sha256(data).hexdigest()
+        assert addon == dict(module_id="ofsdk_" + name, type="module", priority=210,
+                             path=f"ManagedModules/OfSdk_{name}.dll", size=len(data), sha256=digest)
+        assert fetch(http, "/mod/v1/objects/" + digest)[2] == data
     return sha256(raw).hexdigest()
+
+
+def check_modules(page, query, root, http, public, original):
+    """Two independent authors, one update and a selective stop/restore across reload."""
+    js = page.js
+    send = "#publish-mods .solid-btn"
+    alpha = "#publish-mods [data-module=ofsdk_alpha]"
+    beta = "#publish-mods [data-module=ofsdk_beta]"
+    packs = {"alpha": b"alpha sample, no executable", "beta": b"beta sample, no executable"}
+
+    def choose(selector, paths):
+        doc = page.command("DOM.getDocument", {})["root"]["nodeId"]
+        picker = page.command("DOM.querySelector", {"nodeId": doc, "selector": selector})["nodeId"]
+        page.command("DOM.setFileInputFiles", {"nodeId": picker, "files": [str(p) for p in paths]})
+
+    def click(selector, text=None):
+        js("document.querySelector(" + json.dumps(selector) + ").scrollIntoView({block:'center'})")
+        page.click(selector, text)
+
+    def shows(selector, text):
+        return js("document.querySelector(" + json.dumps(selector) +
+                  ")?.innerText.includes(" + json.dumps(text) + ")")
+
+    def publish(sequence, expected, chunks):
+        click(send)
+        wait(lambda: shows("#publish-mods [role=status]", f"已签发第 {sequence} 版"))
+        assert js("probe.chunks.length") == chunks
+        verify_signed(http, public, original, sequence, expected)
+
+    files = []
+    for name, data in packs.items():
+        path = root / f"OfSdk_{name}.dll"
+        path.write_bytes(data)
+        files.append(path)
+    generic = "#publish-mods .mod-actions input[type=file]:not([webkitdirectory])"
+    choose(generic, files)
+    wait(lambda: shows(alpha, "待新增") and shows(beta, "待新增"))
+    assert js("probe.chunks.length") == 3
+    assert js("!document.querySelector('#publish-mods [data-module=logic_main]')")
+    publish(7, packs, 5)
+    assert shows(alpha, "已启用") and shows(beta, "已启用")
+
+    # Reject duplicate author IDs without changing either the draft or the store.
+    other = root / "other" / files[0].name
+    other.parent.mkdir()
+    other.write_bytes(b"different build")
+    choose(generic, [files[0], other])
+    wait(lambda: shows("#publish-mods [role=status]", "重复"))
+    assert js("document.querySelector('#publish-mods .solid-btn').disabled && probe.chunks.length===5")
+
+    click(alpha + " .mod-toggle", "停用")
+    assert shows(alpha, "待停用")
+    assert js("document.activeElement.matches('#publish-mods [data-module=ofsdk_alpha] .mod-toggle')")
+    click(alpha + " .mod-toggle", "撤销停用")
+    assert js("document.querySelector('#publish-mods .solid-btn').disabled")
+    click(alpha + " .mod-toggle", "停用")
+    packs["beta"] = b"beta sample revision two"
+    files[1].write_bytes(packs["beta"])
+    choose(beta + " input[type=file]", [files[1]])
+    wait(lambda: shows(beta, "待更新"))
+    assert shows(alpha, "待停用")
+    page.fits("two managed authors")
+    page.screenshot("managed-mod-authors")
+    page.viewport(390, 844)
+    page.fits("two managed authors mobile")
+    page.viewport(1440, 920)
+    click(alpha + " .mod-review", "核对变更")
+    assert js("document.querySelector('#publish-mods select').value === 'changed'")
+    assert js("document.querySelectorAll('#publish-mods [data-module]:not([hidden])').length === 2")
+    publish(8, {"beta": packs["beta"]}, 6)
+
+    # A fresh status response must be sufficient to restore just alpha.
+    count = js("probe.mods.length")
+    click("#publish-mods .panel-head button", "重新读取")
+    wait(lambda: js("probe.mods.length") > count and shows(alpha, "已停用"))
+    js("""(()=>{const q=document.querySelector('#publish-mods input[type=search]');
+        q.value='ALPHA';q.dispatchEvent(new Event('input'))})()""")
+    assert js("document.querySelector('#publish-mods [data-module=ofsdk_beta]').hidden")
+    click(alpha + " .mod-toggle", "启用")
+    assert shows(alpha, "待启用")
+    publish(9, packs, 6)
+    assert js("probe.mods.at(-1)") == ["set_modules", 200, True]
+    assert shows(alpha, "已启用") and shows(beta, "已启用")
+    assert js("document.querySelector('#publish-mods .mod-signer').textContent.includes('公钥 SHA-256')")
+    for intent in ([], [{"module_id":"logic_main","enabled":False,"sha256":"0"*64}],
+                   [{"module_id":"ofsdk_alpha","enabled":False,"sha256":"0"*64}]):
+        body = json.dumps(dict(action="set_modules",base_sequence=9,modules=intent))
+        assert js("fetch('/admin/v1/operations/mod.publish',{method:'POST',headers:{'Content-Type':'application/json'},body:"
+                  + json.dumps(body) + "}).then(r=>r.status)") in (400,409)
+    verify_signed(http, public, original, 9, packs)
+    rows = query("""SELECT detail FROM of_native_management_audit WHERE actor='publisher'
+                    AND operation='mod.publish' AND outcome='published' ORDER BY seq DESC LIMIT 2""")
+    changes = [json.loads(x)["modules"] for x in rows]
+    assert changes == [dict(enabled=["ofsdk_alpha"],disabled=[],updated=[]),
+                       dict(enabled=[],disabled=["ofsdk_alpha"],updated=["ofsdk_beta"])]
+    assert query("""SELECT count(*) FROM of_native_management_audit WHERE actor='publisher'
+                    AND operation='mod.publish' AND outcome='published'""") == ["5"]
+    print("PASS multiple authors, conflict checks, disable, independent update and selective re-enable")
+    return packs
 
 
 def publish_fixture(page, query, root, http, public, config):
@@ -334,6 +444,7 @@ def publish_fixture(page, query, root, http, public, config):
         dict(base_sequence=5, sequence=6, digest=digest6, files=4)]
     assert query("SELECT count(*) FROM of_native_management_audit WHERE operation='mod.publish' AND outcome='prepared'") == ["0"]
     print("PASS Edge enable, file selection, cancel, three verified chunks, signed 4 to 5 to 6, history reuse, audit and live downloads")
+    return check_modules(page, query, root, http, public, original)
 
 
 def verify_permissions(page, passwords, query, fixture):
@@ -378,9 +489,9 @@ def verify_permissions(page, passwords, query, fixture):
         elif account == "root":
             check_tabs(page, TABS)
             tab(page, "mods")
-            wait(lambda: js("document.querySelector('#publish-mods h2')?.innerText.includes('第 6 版')"))
+            wait(lambda: js("document.querySelector('#publish-mods h2')?.innerText.includes('第 9 版')"))
             assert js("probe.mods") == [["status", 200, True]]
-            assert js("document.querySelectorAll('#publish-mods section:last-child .world-row').length") == 3
+            assert js("document.querySelectorAll('#publish-mods section:last-child .world-row').length") == 6
             page.fits("publication tabs with history")
             page.screenshot("managed-mod-history")
             page.viewport(390, 844)
@@ -393,19 +504,19 @@ def verify_permissions(page, passwords, query, fixture):
             js("probe.mods=[]")
             page.click("#publish-mods button", "重新读取")
             unconfigured(page, 1)
-            verify_signed(http, public, b"synthetic-ManagedModules/Logic.dll", 6)
+            verify_signed(http, public, b"synthetic-ManagedModules/Logic.dll", 9, packs)
         elif account == "reader":
             check_tabs(page, ["notices", "banners", "releases"])
             assert js("!document.getElementById('publish-mods') && !probe.mods.length")
-            assert js("""Promise.all(['status','chunk','publish'].map(action=>
+            assert js("""Promise.all(['status','chunk','publish','set_modules'].map(action=>
                 fetch('/admin/v1/operations/mod.publish',{method:'POST',
-                    headers:{'Content-Type':'application/json'},body:JSON.stringify({action})}).then(r=>r.status)))""") == [403] * 3
+                    headers:{'Content-Type':'application/json'},body:JSON.stringify({action})}).then(r=>r.status)))""") == [403] * 4
         else:
             check_tabs(page, ["mods"])
             wait(lambda: visible(page, "mods"))
             unconfigured(page, 1)
             assert js("document.querySelector('.notice-tabs').hidden && !document.getElementById('publish-notices')")
-            publish_fixture(page, query, *fixture)
+            packs = publish_fixture(page, query, *fixture)
         page.click("#logout")
         wait(lambda: js("document.getElementById('workspace').hidden"))
     print("PASS root and Mod-only entry, reader HTTP 403 before/after enable, disabled publication keeps the signed feed")

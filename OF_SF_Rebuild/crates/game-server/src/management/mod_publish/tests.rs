@@ -236,3 +236,144 @@ fn status_requires_the_signing_key_to_match_discovery() {
     assert!(store.active().is_ok());
     assert!(store.status(None).is_err());
 }
+
+fn addon(name: &str, data: &[u8]) -> Object {
+    Object {
+        kind: "module".into(),
+        path: format!("ManagedModules/OfSdk_{name}.dll"),
+        sha256: sha(data),
+        size: data.len(),
+        module_id: Some(format!("ofsdk_{name}")),
+        priority: Some(210),
+    }
+}
+
+fn switch(file: &Object, enabled: bool) -> Toggle {
+    Toggle {
+        module_id: file.module_id.clone().unwrap(),
+        sha256: file.sha256.clone(),
+        enabled,
+    }
+}
+
+#[test]
+fn switch_one_module_past_history_window_and_keep_the_other_upgrade() {
+    let fixture = Fixture::new();
+    let first = addon("alpha", b"one");
+    let second = addon("beta", b"two");
+    let revised = addon("beta", b"three");
+    let mut both = files();
+    both.extend([first.clone(), second.clone()]);
+    let data = [b"one".as_slice(), b"two"]
+        .into_iter()
+        .map(|bytes| (sha(bytes), Arc::new(bytes.to_vec())))
+        .collect();
+    let add = fixture.store().prepare(4, both, data).unwrap();
+    assert_eq!(add.changes["enabled"], json!(["ofsdk_alpha", "ofsdk_beta"]));
+    add.activate().unwrap();
+    let store = fixture.store();
+    assert!(store.toggle_files(4, vec![switch(&first, false)]).is_err());
+    assert!(store
+        .toggle_files(5, vec![switch(&files()[1], false)])
+        .is_err());
+    assert!(store.toggle_files(5, vec![switch(&first, true)]).is_err());
+    assert!(store
+        .toggle_files(5, vec![switch(&first, false); 2])
+        .is_err());
+    assert!(store
+        .toggle_files(5, vec![switch(&revised, false)])
+        .is_err());
+    let left = store.toggle_files(5, vec![switch(&first, false)]).unwrap();
+    let pending = store.prepare(5, left, Objects::new()).unwrap();
+    assert_eq!(pending.changes["disabled"], json!(["ofsdk_alpha"]));
+    let off = pending.activate().unwrap();
+    assert_eq!(off["inactive_modules"][0]["sequence"], 5);
+    let mut latest = files();
+    latest.push(revised.clone());
+    let uploads = Objects::from([(revised.sha256.clone(), Arc::new(b"three".to_vec()))]);
+    let update = fixture.store().prepare(6, latest.clone(), uploads).unwrap();
+    assert_eq!(update.changes["updated"], json!(["ofsdk_beta"]));
+    update.activate().unwrap();
+    let end = 7 + HISTORY as u64;
+    for base in 7..end {
+        fixture
+            .store()
+            .prepare(base, latest.clone(), Objects::new())
+            .unwrap()
+            .activate()
+            .unwrap();
+    }
+    let fresh = fixture.store();
+    let state = fresh.status(None).unwrap();
+    assert_eq!(state["history"].as_array().unwrap().len(), HISTORY);
+    assert_eq!(state["inactive_modules"].as_array().unwrap().len(), 1);
+    assert_eq!(state["inactive_modules"][0]["file"], json!(first));
+    let back = fresh.toggle_files(end, vec![switch(&first, true)]).unwrap();
+    let on = fresh
+        .prepare(end, back, Objects::new())
+        .unwrap()
+        .activate()
+        .unwrap();
+    latest.push(first.clone());
+    assert_eq!(on["files"], json!(latest));
+    assert_eq!(on["inactive_modules"], json!([]));
+    let store = fixture.store();
+    let dir = store.generation(end + 1).join("objects");
+    assert_eq!(fs::read(dir.join(first.sha256)).unwrap(), b"one");
+    assert_eq!(fs::read(dir.join(revised.sha256)).unwrap(), b"three");
+    assert!(store.status(Some(5)).is_ok());
+}
+
+#[test]
+fn reserved_sdk_id_cannot_move_to_another_slot() {
+    let mut table = files();
+    table.push(addon("pack_1", b"x"));
+    validate(&table).unwrap();
+    table[4].module_id = Some("ofsdk_other".into());
+    assert!(validate(&table).is_err());
+    table[4].module_id = Some("author".into());
+    assert!(validate(&table).is_err());
+    for bad in ["a", "_a", "012", "with-dash", "AAAA", "abcdefghijklmnopq"] {
+        table[4] = addon(bad, b"x");
+        assert!(validate(&table).is_err());
+    }
+}
+
+#[test]
+fn disabled_module_metadata_never_substitutes_for_signed_bytes() {
+    let fixture = Fixture::new();
+    let pack = addon("trail", b"v1");
+    let mut both = files();
+    both.push(pack.clone());
+    let data = Objects::from([(pack.sha256.clone(), Arc::new(b"v1".to_vec()))]);
+    fixture
+        .store()
+        .prepare(4, both, data)
+        .unwrap()
+        .activate()
+        .unwrap();
+    fixture
+        .store()
+        .prepare(5, files(), Objects::new())
+        .unwrap()
+        .activate()
+        .unwrap();
+
+    let store = fixture.store();
+    let selected = store.toggle_files(6, vec![switch(&pack, true)]).unwrap();
+    let previous = store.generation(5);
+    let object = previous.join("objects").join(&pack.sha256);
+    fs::write(&object, b"v2").unwrap();
+    assert!(fixture
+        .store()
+        .prepare(6, selected.clone(), Objects::new())
+        .is_err());
+    fs::write(object, b"v1").unwrap();
+    fs::write(store.documents(&previous).join("current.sig"), b"invalid").unwrap();
+    assert!(fixture
+        .store()
+        .prepare(6, selected, Objects::new())
+        .is_err());
+    assert_eq!(store.active().unwrap().0.sequence, 6);
+    assert!(!store.generation(7).exists());
+}

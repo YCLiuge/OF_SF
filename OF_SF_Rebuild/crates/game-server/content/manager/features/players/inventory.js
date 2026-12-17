@@ -8,6 +8,7 @@ const KIND_LABELS = {
   pet: '宠物',
   treasure: '藏宝图',
   outfit: '时装外观',
+  inscription: '铭文',
   base_item: '叠加物品',
   other: '其他',
 };
@@ -186,7 +187,9 @@ export function createInventoryView() {
                               },
                             }, '设数量')
                           )
-                        : h('span', 'mono muted-note', fmtNum(it.count) + (it.editable ? '' : '（独立外观）'))
+                        : h('span', 'mono muted-note', it.kind === 'inscription'
+                            ? (it.level > 0 ? 'Lv.' + fmtNum(it.level) : '等级未知')
+                            : fmtNum(it.count) + (it.kind === 'outfit' ? '（独立外观）' : ''))
                     ),
                     h('td', null,
                       h('div', 'row-actions',

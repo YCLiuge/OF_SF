@@ -29,6 +29,12 @@ python -B tests/rust_manager_sakura.py --binary $game --pg-bin $pgBin --resource
 
 `--groups` 还支持 `load`、`story`、`federation` 和 `relay`。下文保留历史基线、脚本索引和旧服未通过断言。
 
+## 多作者扩展
+
+- `node --test tests/manager_mod_files.mjs` 检查多目录导入、冲突和单包恢复的请求。
+- `cargo test -p of-game-server management::mod_publish` 检查版本冲突、历史签名、损坏对象和跨 24 版恢复。
+- `python tests/rust_manager_mod_browser.py --binary target/release/of-game-server.exe` 在独立数据库和 Edge 中验证授权、草稿、签名下载与两个作者的独立启停。可用 `--pg-bin` 指向本机 PostgreSQL 工具目录。只使用测试内容。
+
 ## 2026-12-12 万人本机回归
 
 调试构建，主服内嵌 TLS，预置游戏票。8 个工作线程，32 条 PostgreSQL 连接，500 个房间各 20 人。测试覆盖单机协议与落库，不含公网、FRP、账号取票或万人同屏。

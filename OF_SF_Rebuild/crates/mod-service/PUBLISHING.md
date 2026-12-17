@@ -22,6 +22,18 @@ PC 受管模块和跨端表情目录使用区服签名发布代。安卓宿主�
 3. 确认已完成审核并获准发布后再选择“签名并发布”。浏览器传输变化的对象，主服串行生成完整清单并切换发布指针。内容进程会独立核验。
 4. 按玩家入口回读生效的签名清单及对象。重启客户端确认实际加载代。对照已有自定义文件、旧端启动、表情和多人互动。记录发布代、时间、摘要和复核结果。
 
+## 单独启停模块
+
+[工作台](../game-server/MANAGEMENT.md#按模块发布)和自动化都使用 `mod.publish`。先用 `status` 取得当前 `sequence`、`files` 和 `inactive_modules`。有 `set_modules: true` 时，纯开关请求只传变化的模块。下面的摘要需换成查询所得完整值。
+
+```json
+{"action":"set_modules","base_sequence":9,"modules":[
+  {"module_id":"ofsdk_trail","sha256":"<64 位小写摘要>","enabled":false}
+]}
+```
+
+启用时取 `inactive_modules[].file` 的编号和摘要，改为 `enabled: true`。主服按当前代重建文件表，核对已签内容与对象摘要，再以新序号发布。新增或替换文件仍走 `chunk` 与 `publish`。发布前后均可查 `mod.publish` 审计，`modules` 列出启用、停用和更新的编号。
+
 ## 结果不确定时
 
 | 现象 | 处理 |
