@@ -23,6 +23,13 @@ mod restaurant;
 pub(crate) mod field;
 pub(super) use catalog::load;
 use catalog::{get, list, num, Career};
+
+/// Material processing is recorded in the same book as finished products.
+pub(super) fn processing_outputs(kind: i32) -> Result<&'static [i64], sqlx::Error> {
+    let career = get()?.careers.get(&kind).ok_or_else(|| invalid("unknown profession"))?;
+    Ok(&career.processing_outputs)
+}
+
 pub(super) async fn import(tx: &mut Tx<'_>, uid: i64, v: &Value) -> Result<(), sqlx::Error> {
     restaurant::import(tx,uid,v).await?;
     field::ground::import(tx,uid,v).await?;

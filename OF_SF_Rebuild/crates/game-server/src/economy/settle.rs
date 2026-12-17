@@ -94,6 +94,34 @@ impl Trade {
     pub fn current(&self, id: u32) -> Option<&ItemDetail> {
         self.rows.get(&id)
     }
+    /// An outfit is an owned object, never a quantity in a BaseItem stack.
+    pub(super) fn outfit(&self, id: u32) -> Option<&Outfit> {
+        let main = self.current(id)?.main_item.as_ref()?;
+        match main.item.as_ref()? {
+            Item::Outfit(o) if main.item_id == id && o.outfit_id == id => Some(o),
+            _ => None,
+        }
+    }
+
+    /// Edit the loaded copy so the inventory write and PackNotice stay atomic
+    /// with the rest of this trade. Never create ownership through this path.
+    pub(super) fn outfit_mut(&mut self, id: u32) -> Result<&mut Outfit, i32> {
+        let main = self
+            .rows
+            .get_mut(&id)
+            .and_then(|d| d.main_item.as_mut())
+            .ok_or(1404)?;
+        let Some(Item::Outfit(o)) = main.item.as_mut() else {
+            return Err(1404);
+        };
+        if main.item_id != id || o.outfit_id != id {
+            return Err(1404);
+        }
+        self.dirty.insert(id);
+        self.discovered.insert(i64::from(id));
+        Ok(o)
+    }
+
     pub fn balance(&self, id: u32) -> i64 {
         match self
             .rows

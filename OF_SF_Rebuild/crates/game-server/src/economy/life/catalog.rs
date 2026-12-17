@@ -1,5 +1,8 @@
+use super::crafts::recipe::Recipe;
 use super::*;
 pub(super) struct Career {
+    pub plans: Map<u32, Recipe>,
+    pub processing_outputs: Vec<i64>,
     pub levels: Map<u32, Value>,
     pub recipes: Map<u32, Value>,
     pub skills: Map<u32, Vec<Value>>,
@@ -107,6 +110,18 @@ pub(in crate::economy) fn load(dir: &Path) -> Result<(), sqlx::Error> {
     {
         let v = sheet(dir, file)?;
         let recipes = table(&v, items);
+        let kind = (k + 1) as i32;
+        let plans: Map<_, _> = recipes
+            .iter()
+            .filter_map(|(&id, row)| Recipe::compile(kind, prefix, row).map(|plan| (id, plan)))
+            .collect();
+        let processing_outputs = plans
+            .values()
+            .filter(|plan| plan.activity.processing())
+            .map(|plan| i64::from(plan.output))
+            .collect::<Set<_>>()
+            .into_iter()
+            .collect();
         let levels = table(&v, level);
         let spell = list(&v[format!("{prefix}_spell")], "datas");
         let skill_order = spell
@@ -140,8 +155,10 @@ pub(in crate::economy) fn load(dir: &Path) -> Result<(), sqlx::Error> {
             return Err(invalid("missing profession training data"));
         }
         careers.insert(
-            (k + 1) as i32,
+            kind,
             Career {
+                plans,
+                processing_outputs,
                 levels,
                 recipes,
                 skills,
@@ -156,7 +173,7 @@ pub(in crate::economy) fn load(dir: &Path) -> Result<(), sqlx::Error> {
         );
     }
     let config = sheet(dir, "GlobalConfig")?;
-    restaurant::load(dir,&config)?;
+    restaurant::load(dir, &config)?;
     field::load(dir)?;
     let (id, rate) = list(&config["config"], "datas")
         .iter()

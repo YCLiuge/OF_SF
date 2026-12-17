@@ -8,6 +8,7 @@
 
 | 改动 | 首先运行或阅读 | 追加对照 |
 | --- | --- | --- |
+| 织造、生活技能和染色槽 | [全配方测试](rust_native_sewing.py) 所在的 `sewing` 组 | 开放与隐藏配方、加工、材料恰好够用、拒绝回滚、重发和重登 |
 | 首屏、角色、同场投递 | [游戏回归入口](rust_game_regression.py) 的 `scene` 组 · [可见性](rust_scene_visibility.py) | 静止、换频、断线、重连和慢接收者 |
 | 管理权限、线路 | [管理员委派](rust_manager_delegation.py) · [模拟线路](rust_manager_sakura.py) | [浏览器线路页](rust_manager_lines_browser.py) · [独立负载](rust_manager_isolation.py) |
 | 游戏下载和受管发布 | [内容调速](rust_manager_delivery.py) · [发布](rust_mod_publish.py) | [发布工作台](rust_manager_mod_browser.py) · [下载对象](../tools/test_game_delivery.py) |
@@ -18,10 +19,13 @@
 
 ```powershell
 python -B tests/rust_game_regression.py --binary $game --legacy $legacy --pg-bin $pgBin --groups scene --output $report
+python -B tests/rust_game_regression.py --binary $game --legacy $legacy --pg-bin $pgBin --groups sewing --output $report
 python -B tests/rust_manager_sakura.py --binary $game --pg-bin $pgBin --resources (Join-Path $legacy 'resources')
 ```
 
-`--groups` 还支持 `game`、`load`、`story`、`federation` 和 `relay`。它们的额外输入和耗时不同，逐组检查。下文保留当时的基线、脚本索引和旧服未通过断言。
+`sewing` 使用独立的 PostgreSQL 临时库，已纳入 `game`。对照修复前的程序时，单独运行 `rust_native_sewing.py` 并传入相同的 `--binary`、`--legacy`、`--pg-bin` 以及 `--reproduce`。该模式要求旧版在材料齐全时返回 13。
+
+`--groups` 还支持 `load`、`story`、`federation` 和 `relay`。下文保留历史基线、脚本索引和旧服未通过断言。
 
 ## 2026-12-12 万人本机回归
 

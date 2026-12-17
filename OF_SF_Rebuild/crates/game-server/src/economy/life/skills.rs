@@ -18,7 +18,9 @@ pub(super) async fn refresh(
         .bind(uid).bind(stamp).fetch_all(&mut **tx).await?;
     if !rows.is_empty() {
         let mut kinds: Map<i32, pb::LifeSkill> = Map::new();
+        let mut completed = Vec::with_capacity(rows.len());
         for (kind, id, lv) in rows {
+            completed.push(kind);
             kinds
                 .entry(kind)
                 .or_insert_with(|| pb::LifeSkill {
@@ -38,6 +40,9 @@ pub(super) async fn refresh(
             }
             .encode_to_vec(),
         ));
+        for kind in completed {
+            crafts::studied(tx, uid, kind, stamp, out).await?;
+        }
     }
     deadline(tx, uid).await
 }
@@ -85,33 +90,24 @@ pub(super) async fn listing(
     result.skill_info = entries(tx, uid, q.life_type, c).await?;
     Ok(rsp!(result, OK))
 }
-pub(super) async fn effects(
+pub(super) async fn learned(
     tx: &mut Tx<'_>,
     uid: i64,
     kind: i32,
-) -> Result<Map<u32, f64>, sqlx::Error> {
+) -> Result<impl Iterator<Item = &'static Value>, sqlx::Error> {
     let c = &get()?.careers[&kind];
-    let mut effects = Map::new();
-    for (id, lv) in sqlx::query_as::<_, (i64, i64)>(
+    let rows = sqlx::query_as::<_, (i64, i64)>(
         "SELECT skill,level FROM of_native_life_study WHERE uid=$1 AND kind=$2 AND level>0",
     )
     .bind(uid)
     .bind(kind)
     .fetch_all(&mut **tx)
-    .await?
-    {
-        if let Some(row) = c
-            .skills
-            .get(&(id as u32))
-            .and_then(|v| v.get(lv as usize - 1))
-        {
-            *effects
-                .entry(num(row, "new_life_spell_effect_type", 0))
-                .or_default() += row["spell_param1"].as_f64().unwrap_or_default();
-        }
-    }
-    Ok(effects)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(move |(id, lv)| c.skills.get(&(id as u32))?.get(lv as usize - 1)))
 }
+
 pub(super) async fn start(
     tx: &mut Tx<'_>,
     uid: i64,
@@ -213,6 +209,7 @@ pub(super) async fn start(
             }
             .encode_to_vec(),
         ));
+        crafts::studied(tx, uid, kind, stamp, out).await?;
     }
     result.life_skills = Some(state);
     if !costs.is_empty() {

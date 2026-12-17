@@ -57,11 +57,16 @@ async fn snapshot(tx:&mut Tx<'_>,uid:i64)->Result<Snapshot,sqlx::Error>{
         ARRAY(SELECT achievement FROM of_native_econ_achievements WHERE uid=p.uid AND achievement BETWEEN 80100101 AND 80100710 ORDER BY achievement) AS ids,
         ARRAY(SELECT count FROM of_native_econ_achievements WHERE uid=p.uid AND achievement BETWEEN 80100101 AND 80100710 ORDER BY achievement) AS counts,
         (SELECT count(*) FROM (SELECT 1 FROM of_native_econ_recruit_log WHERE uid=p.uid LIMIT $2) pulls) AS pulls,
-        ARRAY(SELECT coalesce(sum(b.count),0)::bigint FROM unnest(ARRAY[4,3,5]) WITH ORDINALITY k(kind,ord) LEFT JOIN of_native_life_book b ON b.uid=p.uid AND b.kind=k.kind GROUP BY k.ord ORDER BY k.ord) AS crafts,
+        ARRAY(SELECT coalesce(sum(b.count),0)::bigint FROM unnest(ARRAY[4,3,5]) WITH ORDINALITY k(kind,ord) LEFT JOIN of_native_life_book b ON b.uid=p.uid AND b.kind=k.kind
+            AND CASE k.kind WHEN 4 THEN b.item<>ALL($4::bigint[]) WHEN 5 THEN b.item<>ALL($5::bigint[]) ELSE true END
+            GROUP BY k.ord ORDER BY k.ord) AS crafts,
         ARRAY(SELECT quest FROM of_native_regular_finished WHERE uid=p.uid AND quest=ANY($3)) AS finished,
         ARRAY(SELECT key FROM of_native_goal_claims WHERE uid=p.uid AND system='newcomer_goal') AS claimed,
         ARRAY(SELECT key FROM of_native_goal_claims WHERE uid=p.uid AND system='newcomer_tier') AS tiers FROM of_native_players p WHERE p.uid=$1")
-        .bind(uid).bind(rules.max_pulls).bind(&rules.quests).fetch_one(&mut **tx).await?;
+        .bind(uid).bind(rules.max_pulls).bind(&rules.quests)
+        .bind(crate::economy::life::processing_outputs(4)?)
+        .bind(crate::economy::life::processing_outputs(5)?)
+        .fetch_one(&mut **tx).await?;
     let team=match (row.get::<Option<Vec<u8>>,_>("party"),row.get::<Option<Vec<u8>>,_>("fallback")){
         (Some(raw),_)=>decode(&raw)?,
         (_,Some(raw))=>{

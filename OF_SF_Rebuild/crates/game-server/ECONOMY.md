@@ -50,6 +50,7 @@
 
 | 玩家反馈 | 修改入口 | 回归入口 |
 |---|---|---|
+| 织造提示道具不足 | [配方](src/economy/life/crafts/recipe.rs) · [扣料与发奖](src/economy/life/crafts/settlement.rs) · [任务进度](src/economy/life/crafts/progress.rs) | [全配方回归](../../tests/rust_native_sewing.py) |
 | 祈愿石不刷新 | [地图读写](src/economy/permanent/moons.rs)处理 2575 拾取、2577 查询和 2581 互动。[每日轮换](src/economy/permanent/moons/rotation.rs)只选点，个人互动单独记录 | `rust_native_fullsave.py --world` |
 | 星云树效果缺失 | [节点](src/story/badges.rs)与[能力等级](src/story/badges/ability.rs)共用永久效果补齐逻辑。只补已取得的效果 | `rust_native_story.py` |
 | 幸运采集未结算 | [采集](src/economy/life/field/gather.rs)读取角色装备和幸运标记。[额度](src/economy/life/field/gather/quota.rs)一次查两组计数，发奖成功后一起保存 | `rust_native_economy.py` |
@@ -58,6 +59,16 @@
 | 搜索好友误报禁止 | [搜索](src/social.rs)匹配昵称和公开编号。未命中回 11，参数无效回 3。编号交接时同时核对已发布映射和数据库 | `rust_native_social.py`、`rust_backup.py --identity` |
 
 固定祈愿石点位每角色只领一次，每点 5 片。表情互动点每天北京时间 05:00 更新。两类点位与下表的活动碎片分开结算。
+
+## 时装织造
+
+收到 `1385` 后，先查配方。配方要求持有成品时，读取衣橱里的 `Outfit` 实例，保留原衣。材料和精力按实际消耗扣除。织造记任务 48，纺织加工记任务 51。
+
+- 失败时先看 `1386` 状态。未持有时装为 1404，材料不足为 13，精力不足为 827，配方未开放为 30。拒绝请求不扣料。
+- 织造成功后，保留已有配色，按顺序解锁一个染色槽并发 10 张外观券。五槽已满仍发券。幸运返还只从实扣材料中抽取。
+- `1386` 回报本次产出和返还，`1400` 同步背包最终数量。同一会话重发相同的非零包号与请求体只返回原结果。
+
+用「菲的制服」复验。已持有时装、无消耗减免时，准备 30 精力、4 个斗篷样本、1 个领带样本、2 个羽毛饰品和 3 个打结绳。成功一次后，外观券应从 17 增至 27。重登核对染色槽及任务进度。
 
 ## 复验
 

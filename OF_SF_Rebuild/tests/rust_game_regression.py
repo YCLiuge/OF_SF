@@ -4,6 +4,7 @@ No existing realm, database URL, login or operator configuration is required.
 The tests start synthetic players and close their own temporary servers.
 """
 from argparse import ArgumentParser
+from contextlib import nullcontext
 import hashlib
 import json
 import os
@@ -45,7 +46,11 @@ def run(args):
         check(" ".join((name, *options)), [sys.executable, tests / f"rust_{name}.py",
               key, binary, "--legacy", legacy, *options], measurements=name == "paired_actions")
 
-    with isolated_postgres(args.pg_bin.resolve(strict=True)):
+    if "game" in args.groups or "sewing" in args.groups:
+        check("native_sewing", [sys.executable, tests / "rust_native_sewing.py", "--binary", binary,
+                                "--legacy", legacy, "--pg-bin", args.pg_bin.resolve(strict=True)])
+    needs_group_db = args.test_exe or set(args.groups) - {'sewing'}
+    with isolated_postgres(args.pg_bin.resolve(strict=True)) if needs_group_db else nullcontext():
         os.environ.update(OFSF_RESOURCES=str(legacy / "resources"), PYTHONUTF8="1")
         if args.test_exe:
             check("game unit tests with PostgreSQL", [args.test_exe.resolve(strict=True),
@@ -98,6 +103,6 @@ if __name__ == "__main__":
     parser.add_argument("--pg-bin", type=Path, default=ROOT / ".local/pg/bin")
     parser.add_argument("--test-exe", type=Path, help="Also run the normally ignored Rust tests")
     parser.add_argument("--output", type=Path, help="Save timings and load measurements as JSON")
-    parser.add_argument("--groups", nargs="+", choices=["scene", "game", "load", "story", "federation", "relay"],
+    parser.add_argument("--groups", nargs="+", choices=["scene", "game", "sewing", "load", "story", "federation", "relay"],
                         default=["scene"])
     run(parser.parse_args())

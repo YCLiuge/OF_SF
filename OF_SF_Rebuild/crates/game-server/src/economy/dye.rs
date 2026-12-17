@@ -34,13 +34,9 @@ type Dyes = Vec<(u32, pb::SceneCharacterOutfitPreset)>;
 async fn outfit(tx: &mut Tx<'_>, uid: i64, id: u32) -> Result<(pb::ItemDetail, pb::Outfit)> {
     check(palette::get().outfits.contains(&id), 1404)?;
     let bag = Trade::load(tx, uid, &[i64::from(id)]).await?;
-    let item = bag.current(id).cloned().ok_or(Status(1404))?;
-    let Some(Item::Outfit(o)) = item.main_item.as_ref().and_then(|i| i.item.as_ref()) else {
-        return Err(Status(1404).into());
-    };
-    check(o.outfit_id == id, 1404)?;
-    let o = o.clone();
-    Ok((item, o))
+    let o = bag.outfit(id).ok_or(Status(1404))?;
+    let item = bag.current(id).ok_or(Status(1404))?;
+    Ok((item.clone(), o.clone()))
 }
 async fn store(
     tx: &mut Tx<'_>,
@@ -65,29 +61,49 @@ async fn unlock(
     index: Option<u32>,
     pack: &mut pb::PackNotice,
 ) -> Result<()> {
-    let cfg = palette::get();
     let (item, mut o) = outfit(tx, uid, id).await?;
-    let index = index.unwrap_or_else(|| {
-        o.dye_schemes
-            .iter()
-            .position(|s| !s.is_un_lock)
-            .unwrap_or(o.dye_schemes.len()) as u32
-    });
-    check(index < cfg.slots, 3)?;
-    check(
-        !o.dye_schemes
-            .get(index as usize)
-            .is_some_and(|s| s.is_un_lock),
-        1405,
-    )?;
+    let slots = palette::get().slots;
+    let index = index.unwrap_or_else(|| first_locked(&o, slots));
+    unlock_slot(&mut o, index, slots).map_err(Status)?;
+    store(tx, uid, item, o, pack).await?;
+    Ok(())
+}
+
+fn first_locked(o: &pb::Outfit, slots: u32) -> u32 {
+    o.dye_schemes
+        .iter()
+        .take(slots as usize)
+        .take_while(|s| s.is_un_lock)
+        .count() as u32
+}
+
+fn unlock_slot(o: &mut pb::Outfit, index: u32, slots: u32) -> Result<(), i32> {
+    if index >= slots {
+        return Err(3);
+    }
+    if o.dye_schemes
+        .get(index as usize)
+        .is_some_and(|s| s.is_un_lock)
+    {
+        return Err(1405);
+    }
     while o.dye_schemes.len() <= index as usize {
         o.dye_schemes.push(pb::OutfitDyeScheme {
             scheme_index: o.dye_schemes.len() as u32,
             ..Default::default()
-        })
+        });
     }
     o.dye_schemes[index as usize].is_un_lock = true;
-    store(tx, uid, item, o, pack).await?;
+    Ok(())
+}
+
+/// Sewing still awards its tickets when the wardrobe has no free slots.
+pub(super) fn unlock_woven(o: &mut pb::Outfit) -> Result<(), i32> {
+    let slots = palette::get().slots;
+    let index = first_locked(o, slots);
+    if index < slots {
+        unlock_slot(o, index, slots)?;
+    }
     Ok(())
 }
 async fn costs(
