@@ -331,6 +331,22 @@
     "inputSchema": {"additionalProperties": false, "minProperties": 0, "properties": {"activities": {"items": {"minimum": 1, "type": "integer"}, "maxItems": 64, "type": "array"}, "arcade": {"minimum": 0, "type": "integer"}, "closes_at": {"minLength": 1, "type": "string"}, "opens_at": {"minLength": 1, "type": "string"}, "theme": {"minimum": 1, "type": "integer"}}, "required": [], "type": "object"},
     "versioned": true
   },
+  "scenery.get": {
+    "handler": {"read": "configuration"},
+    "access": "operator",
+    "availability": "any",
+    "description": "Read the seasonal decoration in public plaza channels.",
+    "inputSchema": {"type": "object", "properties": {}, "required": [], "additionalProperties": false},
+    "versioned": true
+  },
+  "scenery.set": {
+    "handler": {"write": "configuration"},
+    "access": "operator",
+    "availability": "any",
+    "description": "Change public plaza decoration without changing the stage or homes.",
+    "inputSchema": {"type": "object", "properties": {"halloween": {"type": "boolean"}}, "required": ["halloween"], "additionalProperties": false},
+    "versioned": true
+  },
   "realm.online": {
     "handler": {"read": "snapshot"},
     "access": "operator",

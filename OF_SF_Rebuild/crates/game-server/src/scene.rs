@@ -1,6 +1,8 @@
 //! Room membership and ordered native fanout. Registry locks only locate room/session
 //! objects. Each room serializes membership snapshots and nonblocking output offers.
 pub(crate) mod actions;
+mod beacons;
+pub(crate) use beacons::beacon_view;
 mod chairs;
 mod chat;
 mod emotes;
@@ -84,7 +86,7 @@ struct Room {
     boards: HashMap<i64, gomoku::Board>,
     members: BTreeMap<u32, Member>,
     garden: Option<Box<pb::SceneData>>,
-    beacons: BTreeMap<u32, pb::MpBeacon>,
+    beacons: BTreeMap<u32, beacons::Beacon>,
 }
 struct Cursor {
     // Replaced whenever the client receives a fresh SceneData snapshot.
@@ -275,7 +277,7 @@ fn snapshot(room: &Room, key: Key, peer: &Peer, cursor: &Cursor) -> pb::SceneDat
         merged.extend(scores.iter().map(|(&id, v)| (id, *v)));
         base.challenges = merged.into_values().collect();
     }
-    base.m_p_beacons = room.beacons.values().cloned().collect();
+    base.m_p_beacons = room.beacons.values().map(|b| b.view(peer.player.uid)).collect();
     if let Some(g) = &room.garden {
         base.scene_garden_data.clone_from(&g.scene_garden_data);
         if let Some(g) = &mut base.scene_garden_data {
@@ -1064,29 +1066,6 @@ impl Scene {
             }
         }
         crate::telemetry::room_fanout(key.1, 2746, recipients);
-    }
-    pub fn publish_beacon(&self, b: pb::MpBeacon) {
-        let key = (b.scene_id, b.channel_label);
-        if let Some(handle) = self.existing_room(key) {
-            let mut r = handle.lock().unwrap();
-            let owner = b.owner_id;
-            let item = if b.status == 0 {
-                r.beacons.remove(&owner);
-                pb::MpBeacon::default()
-            } else {
-                r.beacons.insert(owner, b.clone());
-                b
-            };
-            let raw = wire(pb::SceneMpBeaconNotice {
-                status: 1,
-                beacons: [(owner, item)].into(),
-            });
-            let Ok(notice) = crate::network::Broadcast::new(2424, raw) else { return };
-            for m in r.members.values() {
-                notice.offer(&m.peer);
-            }
-            crate::telemetry::room_fanout(owner, 2424, r.members.len());
-        }
     }
     pub fn transfer_selected(
         &self,

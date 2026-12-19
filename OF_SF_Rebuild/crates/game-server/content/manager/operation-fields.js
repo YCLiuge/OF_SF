@@ -5,6 +5,7 @@ import { RULE_LABELS } from './features/settings/rule-labels.js';
 
 
 export const fieldLabels = {
+  halloween:'万圣节布景',
   ...RULE_LABELS,
   expected_revision:'当前设置版本', bytes_per_second:'每秒字节数', parallel:'并发下载数',
   account_ref: '玩家账号引用', username: '登录账号', nickname: '角色昵称', confirm_username: '再次输入登录账号',

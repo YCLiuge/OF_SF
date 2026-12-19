@@ -58,7 +58,7 @@ pub(super) static FIELDS: &[&[(u32,Field)]] = &[
     &[(1, Wire)], // IntervalRewardReq
     &[(2, Wire)], // IntervalRewardRsp
     &[(5, Nested(102))], // LinkMessage
-    &[(1, Wire), (6, Label), (9, Nested(57))], // MPBeacon
+    &[(6, Label), (9, Nested(57))], // MPBeacon
     &[(1, Wire)], // MPBeacon.MembersEntry
     &[(2, Nested(56))], // MPBeaconActionRsp
     &[(4, Wire)], // MPPlayRoomEvent
@@ -123,7 +123,7 @@ pub(super) static FIELDS: &[&[(u32,Field)]] = &[
     &[(2, Nested(160))], // SceneGardenData.PlayerHandingFurnitureInfoMapEntry
     &[(4, Wire)], // SceneInterActionPlayStatusNotice
     &[(2, Nested(121))], // SceneMPBeaconNotice
-    &[(1, Wire), (2, Nested(56))], // SceneMPBeaconNotice.BeaconsEntry
+    &[(2, Nested(56))], // SceneMPBeaconNotice.BeaconsEntry
     &[(1, Wire)], // ScenePlayer
     &[(2, Nested(122))], // SceneServerData
     &[(2, Wire)], // SceneSitChairRsp

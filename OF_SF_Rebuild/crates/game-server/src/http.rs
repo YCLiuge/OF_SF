@@ -177,6 +177,7 @@ async fn serve_one(
             if include_plaza{
                 let (calendar, stage)=crate::management::calendar::client_projection(true);
                 plan["plaza"]=calendar;
+                plan["plaza_scenery"]=crate::management::calendar::client_scenery();
                 plan["plaza_stage"]=json!(stage);
                 plan["plaza_stage_path"]=crate::management::calendar::DATA["stage_paths"][stage.to_string()].clone();
                 return public_payload(&mut stream,method,"application/json; charset=utf-8",&crate::feature_assets::plan(&mut plan)?).await
@@ -213,6 +214,8 @@ async fn serve_one(
             let session=std::env::var("OF_NATIVE_SESSION").ok().filter(|v|v.len()<=128 && v.bytes().all(|v|v.is_ascii_alphanumeric()||b"._-".contains(&v))).unwrap_or_default();
             (200,json!({"ok":true,"service":REALM,"nativeBuild":"online-pc-1.1.12","nativeSession":session,"status":"ok","engine":"rust","requests":rt.requests(),"unimplemented_requests":rt.unimplemented()}))
         },
+        // Older launchers compare this object verbatim with local_profile.region.
+        // Keep live display policy out of the stable discovery document.
         ("GET","/local/v1/region")=>(200,region()),
         ("POST","/local/v1/profiles"|"/local/v1/sessions")=>match serde_json::from_slice(&body){
             Ok(v)=>rt.accounts.local_profile(path.ends_with("/profiles"),v,region()).await.unwrap_or_else(|Failure(code,why)|(code,json!({"error":why}))),
@@ -241,7 +244,18 @@ async fn serve_one(
                     else{crate::accounts::seats::request(&rt.accounts,path.rsplit('/').next().unwrap(),v,endpoints).await.unwrap_or_else(|Failure(code,why)|(code,json!({"error":why})))}
                 },
                 Ok(v) if path=="/local/v1/accounts/claim-gift"=>crate::accounts::gifts::claim(&rt.accounts.pool,&rt.scene,v).await.unwrap_or_else(|Failure(code,why)|(code,json!({"error":why}))),
-                Ok(v)=>rt.accounts.request(&path["/local/v1/accounts/".len()..],v,source.as_deref()).await.unwrap_or_else(|Failure(code,why)|(code,json!({"error":why}))),
+                Ok(v)=>{
+                    let action=&path["/local/v1/accounts/".len()..];
+                    match rt.accounts.request(action,v,source.as_deref()).await {
+                        Ok((code,mut reply))=>{
+                            if matches!(action,"login"|"register") && reply.get("ticket").is_some(){
+                                reply["plaza_scenery"]=crate::management::calendar::client_scenery();
+                            }
+                            (code,reply)
+                        }
+                        Err(Failure(code,why))=>(code,json!({"error":why})),
+                    }
+                },
                 Err(_)=>(400,json!({"error":"invalid_request"})),
             }
         },

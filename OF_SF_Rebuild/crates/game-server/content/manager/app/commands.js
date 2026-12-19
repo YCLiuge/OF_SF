@@ -19,6 +19,7 @@ export function installCommands(router) {
     ['players','gm','游戏内 /gm 授权与安全审计','gm 授权 管理员 审计'],
     ['world','plaza','自定义罗塔广场海上舞台','罗塔 广场 舞台 街机 主题 plaza'],
     ['world','blessings','编排祈愿树排期','祈愿树 复刻 兑换树 blessings'],
+    ['world','scenery','切换广场万圣节布景','罗塔 南瓜 幽灵 广场 布景 scenery halloween'],
     ['world','fireworks','查看广场烟花时段','烟花 fireworks'],
     ['moderation','reports','查看玩家举报工单','举报 工单 reports'],
     ['moderation','photos','巡检公开照片墙作品','照片墙 截图 下架 photos'],

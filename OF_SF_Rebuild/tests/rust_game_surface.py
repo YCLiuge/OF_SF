@@ -24,7 +24,7 @@ from rust_scene_federation import ROOT, of_rebuild, database, native_process, te
 
 # Five disabled upstream services and two unimplemented requests. A FAIL
 # response is expected here. A missing business route elsewhere is a regression.
-FALLBACK = {2201, 2203, 2263, 2305, 2521, 2571, 2573}
+FALLBACK = {2201, 2203, 2263, 2521, 2571, 2573}
 
 
 def run(args):
@@ -125,6 +125,7 @@ def run(args):
                       summary=summary, requests=rows)
         args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
     assert all(results[n] == ("reply", pb.StatusCode_FAIL) for n in FALLBACK)
+    assert results[2305] == ("reply", pb.StatusCode_BAD_REQ)
     assert results[1451] == ("reply", pb.StatusCode_CFG_NOT_FOUND)
     assert results[1959] == ("reply", pb.StatusCode_BAD_REQ)
     assert missing == sorted(FALLBACK) and runtime["unimplemented_requests"] == len(FALLBACK)

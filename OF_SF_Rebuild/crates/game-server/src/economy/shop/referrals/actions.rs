@@ -112,8 +112,11 @@ pub(super) async fn transaction(
         }
     }
     let session = operation_session(&mut tx, uid, epoch).await?;
-    if code.is_some() && target.is_none_or(|(_, owner)| owner == uid) {
-        return Ok(fail(1512));
+    if code.is_some() && target.is_none() {
+        return Ok(fail(pb::StatusCode::InviteCodeNotExist as i32));
+    }
+    if target.is_some_and(|(_, owner)| owner == uid) {
+        return Ok(fail(pb::StatusCode::InviteCodeIsSelf as i32));
     }
     let wire = target.map_or(id, |(key, _)| key as u32);
     let Some(w) = r

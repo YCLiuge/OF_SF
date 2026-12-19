@@ -11,6 +11,7 @@ use std::{
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use unicode_normalization::UnicodeNormalization;
 mod beacon;
+mod readiness;
 pub(crate) mod import;
 mod roster;
 mod rounds;
@@ -31,7 +32,7 @@ pub struct Teams {
     name_max: usize,
     cooldown: i64,
     range: i64,
-    beacon_roles: Mutex<HashMap<u32, i64>>,
+    beacon_roles: Mutex<HashMap<u32, Arc<pb::MpBeacon>>>,
     gates: Mutex<HashMap<i64, Weak<AsyncMutex<()>>>>,
 }
 static LIVE: OnceLock<Teams> = OnceLock::new();
@@ -99,7 +100,7 @@ fn bytes(m: impl Message) -> Bytes {
 fn failure(code: i32) -> Bytes {
     bytes(pb::MpTeamDismissRsp { status: code })
 }
-fn publish(scene: &Scene, notices: Vec<Notice>) {
+fn publish(scene: &Scene, notices: impl IntoIterator<Item = Notice>) {
     for (players, id, b) in notices {
         for uid in players {
             if let Some(peer) = scene.online_peer(uid) {
@@ -233,7 +234,7 @@ impl Teams {
                         bytes(pb::PlayerMpGameNotice {
                             status: 1,
                             m_p_team: Some(detail),
-                            beacon,
+                            beacon: beacon.map(|b| crate::scene::beacon_view(b, team.2 as u32, p.player.uid)),
                             m_p_room: room,
                         }),
                     )?;
@@ -243,10 +244,26 @@ impl Teams {
         Ok(())
     }
     pub async fn handle(&self, db: &PgPool, s: &Scene, p: &Peer, q: &Packet) -> Result<()> {
+        let ready = match readiness::Request::decode(q) {
+            Ok(request) => request,
+            Err(reply) => return Ok(p.send(q.msg_id + 1, q.packet_id, reply)?),
+        };
         let uid = i64::from(p.player.uid);
-        let team_id = if q.msg_id == 2445 {
+        let known = ready.as_ref().and_then(|_| self.beacon_team(p.player.uid));
+        let team_id = if let Some(id) = known {
+            id
+        } else if q.msg_id == 2445 {
             let wanted = i64::from(pb::MpTeamJoinReq::decode(q.body.clone())?.team_id);
-            sqlx::query_scalar::<_,i64>("SELECT team FROM of_native_mp_beacons WHERE owner=$1 AND NOT EXISTS(SELECT FROM of_native_mp_invites WHERE team=$1 AND player=$2 AND expires>extract(epoch FROM now()))").bind(wanted).bind(uid).fetch_optional(db).await?.unwrap_or(wanted)
+            // The native wire key is the team. Only resolve an older captain
+            // alias when that number does not name a live team.
+            sqlx::query_scalar::<_, i64>(
+                "SELECT team FROM of_native_mp_beacons WHERE owner=$1
+                 AND NOT EXISTS(SELECT FROM of_native_mp_teams WHERE id=$1)",
+            )
+            .bind(wanted)
+            .fetch_optional(db)
+            .await?
+            .unwrap_or(wanted)
         } else {
             sqlx::query_scalar("SELECT team FROM of_native_mp_members WHERE player=$1")
                 .bind(uid)
@@ -255,6 +272,11 @@ impl Teams {
                 .unwrap_or(-uid)
         };
         let _gate = self.gate(team_id).await;
+        if let Some(request) = &ready {
+            if let Some(status) = self.retry_status(s, p, team_id, request) {
+                return Ok(p.send(q.msg_id + 1, q.packet_id, request.reply(status))?);
+            }
+        }
         let mut tx = db.begin().await?;
         if matches!(q.msg_id, 2501 | 2517 | 4700) {
             rounds::play::lock_players(&mut tx, team_id).await?;
@@ -270,7 +292,16 @@ impl Teams {
                 .fetch_optional(&mut *tx)
                 .await?;
         let mut notices = beacon::Effects::default();
-        let reply = if q.msg_id == 2406 {
+        let reply = if let Some(ready) = ready {
+            let status = if own != Some(team_id) || !ready.matches(team_id) {
+                pb::StatusCode::MpNotInTeam
+            } else if let Some(team) = self.team(&mut tx, team_id).await? {
+                self.ready(&mut tx, s, p, &team, ready.in_place, &mut notices).await?
+            } else {
+                pb::StatusCode::MpNotInTeam
+            };
+            ready.reply(status)
+        } else if q.msg_id == 2406 {
             self.create(
                 &mut tx,
                 s,
@@ -438,6 +469,9 @@ impl Teams {
             }
             return Ok(failure(1647));
         }
+        if q.msg_id == 2414 {
+            return self.beacon(tx, s, p, q, &team, notices).await;
+        }
         let members = roster::ids(tx, team.0).await?;
         let others = || {
             members
@@ -447,7 +481,6 @@ impl Teams {
                 .collect::<Vec<_>>()
         };
         Ok(match q.msg_id {
-            2414 | 2469 => self.beacon(tx, s, p, q, &team, notices).await?,
             2422 => {
                 let r = pb::MpTeamInfoReq::decode(q.body.clone())?;
                 if r.team_id != 0 && r.team_id != id {

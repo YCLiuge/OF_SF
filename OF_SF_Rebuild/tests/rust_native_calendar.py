@@ -10,7 +10,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from rust_native_tls import ROOT, connection
 
 
-def exercise(args, op, owner, worker, tls, http, player, slot, pb, encode, receive, temp, dsn):
+def exercise(args, op, owner, worker, tls, http, player, slot, pb, encode, receive, temp, dsn, player_account):
     def public(path, method="GET", **headers):
         with tls.open(http) as sock, closing(HTTPConnection("localhost",timeout=12)) as conn:
             conn.sock=sock
@@ -38,6 +38,38 @@ def exercise(args, op, owner, worker, tls, http, player, slot, pb, encode, recei
     assert {"plaza_stage","plaza_stage_path"}.isdisjoint(json.loads(public("/private/resource-plan")[1]))
     stage_plan=lambda:json.loads(public("/private/resource-plan",**{"X-OF-Resource-Plan":"plaza"})[1])
     assert stage_plan()["plaza_stage"]==plaza["theme"] and stage_plan()["plaza"]==plaza
+    # Both clients see the same snapshot. Stage edits never replace the
+    # independent display choice, including when a legacy editor sends {}.
+    off, on = {"halloween": False}, {"halloween": True}
+    assert get("scenery.get") == off
+    empty_revision = '"' + sha256(b'{"halloween":false}').hexdigest() + '"'
+    assert op("scenery.set", on, cookie=worker)[0] == 403
+    for invalid in ({}, {"halloween": 1}, {"halloween": "false"}, dict(on, theme=2)):
+        assert op("scenery.set", invalid, token=owner)[0] == 400
+    stable_region = json.loads(public("/local/v1/region")[1])
+    assert "plaza_scenery" not in stable_region
+    def display(expected):
+        assert json.loads(public("/local/v1/region")[1]) == stable_region
+        code, login = player_account("login", {})
+        assert code == 200
+        projection = stage_plan()["plaza_scenery"]
+        assert projection == login["plaza_scenery"]
+        assert projection["halloween"] is expected
+        assert 0 < projection["public_min"] <= projection["public_max"] < 1_000_000
+        assert "plaza_scenery" not in json.loads(public("/private/resource-plan")[1])
+    display(False)
+    assert op("scenery.set", on, token=owner, expected=empty_revision)[0] == 200
+    assert get("scenery.get") == on
+    assert op("scenery.set", off, token=owner, expected=empty_revision)[0] == 412
+    assert get("plaza.get") == plaza and stage_plan()["plaza"] == plaza
+    display(True)
+    set_("plaza.set", {})
+    display(True)
+    set_("plaza.set", plaza)
+    display(True)
+    assert set_("scenery.set", off) == off
+    display(False)
+    assert get("plaza.get") == plaza
     catalog = json.loads((args.legacy/"resources/data/Scene.json").read_bytes())["scene_theme"]["datas"]
     paths = {row["i_d"]: row["asset_path"] for row in catalog}
     assert stage_plan()["plaza_stage_path"]==paths[plaza["theme"]]

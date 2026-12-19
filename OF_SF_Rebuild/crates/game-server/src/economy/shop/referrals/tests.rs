@@ -16,7 +16,16 @@ pub(in crate::economy) async fn native_referrals(pool:&PgPool)->Result<(),Box<dy
     assert_eq!(new_login.iter().filter(|p|p.0==4510).count(),1);
     let q=|code:&str|pb::InviteCodeUseReq{code:code.into()}.encode_to_vec();
     let prize=|id,goal|pb::ActivityInviteRewardClaimReq{activity_id:id,condition_id:goal}.encode_to_vec();
-    let own=transaction(pool,owner,0,2254,1,&q("ABC0123456")).await?.0;assert_eq!(pb::InviteCodeUseRsp::decode(own.last().unwrap().2.as_slice())?.status,1512);
+    for (msg, code, status) in [(2254, " ABC0123456 ", 1515), (4513, "cdef123456", 1515),
+                                (2254, "INVALID", 1512), (4513, "INVALID", 1512)] {
+        let (frames, notify) = transaction(pool,owner,0,msg,1,&q(code)).await?;
+        assert_eq!(frames.len(), 1);
+        assert!(notify.is_none());
+        assert_eq!(frames[0].0, msg+1);
+        let reply = pb::InviteCodeUseRsp::decode(frames[0].2.as_slice())?;
+        assert_eq!(reply.status, status);
+        assert!(reply.rewards.is_empty());
+    }
     let call_a=q("abcdef1234");let call_b=q(" abc0123456 ");
     let (a,b)=tokio::join!(transaction(pool,owner,0,2254,2,&call_a),transaction(pool,guest,0,2254,2,&call_b));
     for done in [a?,b?]{assert_eq!(pb::InviteCodeUseRsp::decode(done.0.last().unwrap().2.as_slice())?.status,OK);assert!(done.1.is_some());}

@@ -206,10 +206,24 @@ def verify_duty_and_delegation(page, manager, token, password, login):
     print("PASS workbench action context, delegated creation and deletion, and root protection in Edge")
 
 
-def verify_subpages(js, get):
+def verify_subpages(js, get, page):
     from admin_console_browser_checks import _nav, _change, _click_btn
 
     _nav(js, wait, "world")
+    _click_btn(js, wait, "广场布景")
+    toggle = '#workbench [role=switch][aria-label="万圣节布景"]'
+    wait(lambda: js(f"document.querySelector('{toggle}')?.getAttribute('aria-checked')==='false'"))
+    page.fits("plaza scenery")
+    page.screenshot("plaza-scenery")
+    original = get("plaza.get")
+    for state in (True, False):
+        wait(lambda: js(f"document.querySelector('{toggle}')?.disabled===false"))
+        js(f"document.querySelector('{toggle}').click()")
+        _click_btn(js, wait, "保存布景")
+        wait(lambda: get("scenery.get")["halloween"] is state)
+        wait(lambda: js(f"document.querySelector('{toggle}')?.getAttribute('aria-checked')==='{str(state).lower()}'"))
+        assert get("plaza.get") == original
+    print("PASS plaza decoration off/on/off without stage changes")
     _click_btn(js, wait, "广场烟花")
     wait(lambda: js("!!document.querySelector('#workbench input[type=time]')"))
     _change(js, "#workbench .field-grid select", "daily", "change")
@@ -308,7 +322,7 @@ def exercise(args):
     http, game, manager = test_ports(3)
     origin = f"http://127.0.0.1:{manager}/admin/"
     token, password = secrets.token_urlsafe(32), secrets.token_urlsafe(24)
-    browser = Path(os.environ["ProgramFiles(x86)"]) / "Microsoft/Edge/Application/msedge.exe"
+    browser = args.browser or Path(os.environ["ProgramFiles(x86)"]) / "Microsoft/Edge/Application/msedge.exe"
     with ExitStack() as stack:
         realm, query = stack.enter_context(database())
         operators, _ = stack.enter_context(database())
@@ -329,7 +343,7 @@ def exercise(args):
         edge = subprocess.Popen([browser, "--headless=new", "--disable-gpu", "--no-first-run",
             "--no-default-browser-check", "--disable-background-networking", "--remote-debugging-port=0",
             "--remote-debugging-address=127.0.0.1", "--user-data-dir=" + str(profile),
-            "--window-size=1360,900", origin], creationflags=subprocess.CREATE_NO_WINDOW,
+            "--window-size=1360,900", "about:blank"], creationflags=subprocess.CREATE_NO_WINDOW,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         stack.callback(lambda: edge.poll() is None and (edge.terminate(), edge.wait(10)))
         def debugging_port():
@@ -342,8 +356,8 @@ def exercise(args):
         port = wait(debugging_port)
         def target():
             with urlopen(f"http://127.0.0.1:{port}/json/list", timeout=2) as response:
-                return next((p["webSocketDebuggerUrl"] for p in json.load(response) if p["url"] == origin), None)
-        ws = stack.enter_context(closing(websocket.create_connection(wait(target), suppress_origin=True, timeout=10)))
+                return next((p["webSocketDebuggerUrl"] for p in json.load(response) if p["url"] == "about:blank"), None)
+        ws = stack.enter_context(closing(websocket.create_connection(wait(target), suppress_origin=True, timeout=35)))
         seq = 0
         def command(method, params):
             nonlocal seq
@@ -358,6 +372,8 @@ def exercise(args):
             out = command("Runtime.evaluate", dict(expression=expr, returnByValue=True, awaitPromise=True))
             assert "exceptionDetails" not in out, out.get("exceptionDetails", {}).get("exception", {}).get("description")
             return out["result"].get("value")
+        command("Page.enable", {})
+        command("Page.navigate", {"url": origin})
         page = EdgePage(command, js, wait, args.screenshots)
         def op(method, name, data=None):
             status, reply = request(manager, method, "/admin/v1/operations/" + name, token, data)
@@ -411,7 +427,7 @@ def exercise(args):
             verify(js, wait, get, post)
             from manager_rewards_browser_checks import verify_reward_workflows
             verify_reward_workflows(js, wait, get, post, query)
-            verify_subpages(js, get)
+            verify_subpages(js, get, page)
             referenced = {b["image"] for b in get("gacha.catalog")["banners"] if b["image"]}
             with ZipFile(legacy / "resources/operator/gacha-cards.zip") as gallery:
                 for image in referenced:
@@ -486,8 +502,9 @@ def exercise(args):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--browser", type=Path, help="Headless Chromium browser (defaults to Edge)")
     parser.add_argument("--binary", type=Path, required=True)
-    parser.add_argument("--legacy", type=Path, help="Complete original server directory containing resources/ (auto-detects sibling source or OF_SF/OverField-Server)")
+    parser.add_argument("--legacy", type=Path, help="Complete original server directory containing resources/ (auto-detects sibling source or OverField-Server)")
     parser.add_argument("--desktop", type=Path, help="Also probe the real Rust manager with the Windows EXE")
     parser.add_argument("--desktop-window", action="store_true", help="Click the desktop Connect button and verify the real Edge login form")
     parser.add_argument("--accounts-only", action="store_true")

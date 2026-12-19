@@ -164,6 +164,7 @@ def exercise(args,dsn,operators,restore_dsn,temp):
             from rust_player_kit_live import cpp_launcher
             cpp_launcher(args.cpp_player.resolve(),args.legacy.resolve(),temp,certs,public,tls,http)
         code,account=player_account("register",{"nickname":"ModerationTest"});assert code==201
+        assert account["plaza_scenery"] == {"halloween": False, "public_min": 1, "public_max": 99999}
         with tls.open(http) as channel:
             code,other=http_json(channel,"POST","/local/v1/accounts/register",dict(username="another-player",nickname="ReportTarget",password=password))
             assert code==201
@@ -315,7 +316,7 @@ def exercise(args,dsn,operators,restore_dsn,temp):
                 assert award[0]==200 and award[1]["result"]["delivered_live"],award[:2]
             if args.calendar:
                 from rust_native_calendar import exercise as calendar
-                calendar(args,op,owner,worker,tls,http,player,slot,pb,encode,receive,temp,dsn)
+                calendar(args,op,owner,worker,tls,http,player,slot,pb,encode,receive,temp,dsn,player_account)
             if args.life_loadouts:
                 from rust_native_loadout_life import exercise as life_loadouts
                 life_loadouts(op,owner,worker,player,slot,old,other,entered,pb,receive,dsn)

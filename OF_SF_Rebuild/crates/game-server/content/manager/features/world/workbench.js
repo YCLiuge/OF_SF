@@ -3,6 +3,7 @@ import { canWorldTab } from '../../app/routes.js';
 
 const tabs = {
   plaza: ['海上舞台导演台 (58 套)', () => import('./plaza.js')],
+  scenery: ['广场布景', () => import('./scenery.js')],
   blessings: ['祈愿树排期 (63 期)', () => import('./blessings.js')],
   fireworks: ['广场烟花', () => import('./fireworks.js')],
 };

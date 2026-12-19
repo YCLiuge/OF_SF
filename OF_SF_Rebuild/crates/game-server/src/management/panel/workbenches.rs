@@ -97,6 +97,7 @@ const WORKBENCHES: &[Workbench] = &[
         Access::AnySet(&[
             &["plaza.catalog", "plaza.get", "plaza.set"],
             &["blessings.catalog", "blessings.get", "blessings.set"],
+            &["scenery.get"],
             &["fireworks.get"],
         ]),
     ),

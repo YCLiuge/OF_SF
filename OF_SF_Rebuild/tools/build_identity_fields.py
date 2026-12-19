@@ -29,11 +29,15 @@ def main():
             name,field=d.name,f.name
             nested=f.message_type
             if nested and nested.GetOptions().map_entry:
-                if (name,field) in {("MPTeamMembers","members"),("SceneMPBeaconNotice","beacons"),("MPBeacon","members")}:
+                if (name,field) in {("MPTeamMembers","members"),("MPBeacon","members")}:
                     rules[nested.full_name][1]="Wire"
                 if field=="furniture_player_map" or (name,field)==("VehicleInfo","seat_info"):
                     rules[nested.full_name][2]="Wire"
             if nested:
+                continue
+            # OnlineTeamSystem indexes both the scene map and its owner_id by
+            # team ID. Only the members inside that beacon identify players.
+            if (name,field)==("MPBeacon","owner_id"):
                 continue
             if (name,field)==("FriendSearchReq","search_args"):
                 continue  # Resolve public labels and nicknames together in the social query.

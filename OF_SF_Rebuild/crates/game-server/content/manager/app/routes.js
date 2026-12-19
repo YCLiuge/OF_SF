@@ -15,6 +15,7 @@ export const ICONS = {
 const worldPermissions = {
   plaza:['plaza.catalog','plaza.get','plaza.set'],
   blessings:['blessings.catalog','blessings.get','blessings.set'],
+  scenery:['scenery.get'],
   fireworks:['fireworks.get'],
 };
 export function canWorldTab(operations, tab) {
@@ -46,7 +47,7 @@ const views = new Map([
   ['moderation', { keywords: '举报 审核 违规 照片墙 分享码 下架 reports photos', load: () => import('../features/community/moderation.js').then(m => m.renderModerationHub), warnFn: t => t?.counts?.pending_reports }],
   ['gacha', { keywords: '招募 抽卡 卡池 概率 保底 up 复刻 探索员 映像 gacha', load: () => import('../gacha.js').then(m => m.renderGachaStudio), countFn: t => t?.world?.enabled_pools?.length }],
   ['events', { keywords: '活动 签到 通行证 扭蛋 烟花 礼包 日历 events', load: () => import('../features/calendar/events.js').then(m => m.renderEventsStudio) }],
-  ['world', { keywords: '罗塔 广场 海上舞台 烟花 街机 祈愿树 兑换 节点 plaza blessings fireworks', load: () => import('../features/world/workbench.js').then(m => m.renderWorldDirector) }],
+  ['world', { keywords: '罗塔 广场 布景 万圣节 南瓜 海上舞台 烟花 街机 祈愿树 兑换 节点 plaza blessings fireworks', load: () => import('../features/world/workbench.js').then(m => m.renderWorldDirector) }],
   ['rewards', { keywords: '邮件 附件 投递 兑换码 礼包码 物品 图鉴 金币 星石 mail codes rewards', load: () => import('../features/rewards/workbench.js').then(m => m.renderRewardsHub) }],
   ['notices', { keywords: '游戏内跑马灯 横幅 定时 广播 公告 通知 附图 客户端 登陆器 更新包 版本 发布 撤回 notice release', load: () => import('../features/community/notices.js').then(m => m.renderNoticesHub) }],
   ['operators', { keywords: '区服 管理员 账号 权限 创建 删除 委派 授权', load: () => import('../features/settings/operators.js').then(m => m.renderOperators) }],

@@ -9,6 +9,8 @@
 | 已有原生发行包，准备开服 | [原生主服运行](RUST_SERVER.md) | [启动参数](crates/game-server/src/settings.rs) · [停服与恢复](OPERATIONS.md) |
 | 排查掉线、进场看不见人、换频 | [故障分流](OPERATIONS.md) | [加载补发](crates/game-server/src/scene/loading.rs) · [可见性测试](tests/rust_scene_visibility.py) |
 | 改玩法、经济或存档 | [架构和状态](ARCHITECTURE.md) · [经济](crates/game-server/ECONOMY.md) | [原生请求](crates/game-server/src/routes.rs) · [实际分派](crates/game-server/src/runtime/dispatch.rs) |
+| 切换日常或万圣节布景 | [广场布景](crates/game-server/MANAGEMENT.md#广场布景) | [客户端对照](crates/game-server/GAME_RUNTIME_REVIEW.md#客户端协议) · [排期隔离测试](tests/rust_native_calendar.py) |
+| 队员到达组队信标后一直未就位 | [信标与就位](crates/game-server/GAME_RUNTIME_REVIEW.md#信标与就位) | [处理入口](crates/game-server/src/multiplayer/readiness.rs) · [双人回归](tests/rust_native_courses.py) |
 | 坐不了椅子、换家具后仍占座 | [座椅排查](crates/game-server/GAME_RUNTIME_REVIEW.md#座椅与家具) | [联机复验](tests/native_chair_lifecycle.py) |
 | 生活任务不涨、铭文等级异常 | [普通档与全开档](crates/game-server/ECONOMY.md#生活任务与铭文) | [隔离回归](tests/rust_native_fullsave.py) |
 | 排查织造、扣料或染色槽 | [织造结算](crates/game-server/ECONOMY.md#时装织造) | [制作入口](crates/game-server/src/economy/life/crafts.rs) · [全配方回归](tests/rust_native_sewing.py) |

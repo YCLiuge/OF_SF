@@ -105,3 +105,24 @@ fn historical_alias_rewrites_map_keys_members_and_leader_together() {
     let back = convert(2423, &result, &ids, Direction::Input).unwrap();
     assert_eq!(pb::MpTeamInfoRsp::decode(back.as_slice()).unwrap(), team);
 }
+
+#[test]
+fn shared_beacon_keys_are_teams_even_when_they_collide_with_a_uid() {
+    let mut ids = Labels::default();
+    let wire = 3_800_000_012;
+    ids.insert(KEY, wire, LABEL);
+    let beacon = pb::MpBeacon {
+        owner_id: KEY,
+        members: [(KEY, true)].into(),
+        ..Default::default()
+    };
+    let change = pb::SceneMpBeaconNotice {
+        status: 1,
+        beacons: [(KEY, beacon)].into(),
+    }
+    .encode_to_vec();
+    let bytes = convert(2424, &change, &ids, Direction::Output).unwrap();
+    let change = pb::SceneMpBeaconNotice::decode(bytes.as_slice()).unwrap();
+    assert_eq!(change.beacons[&KEY].owner_id, KEY);
+    assert_eq!(change.beacons[&KEY].members, [(wire, true)].into());
+}

@@ -1,7 +1,7 @@
 use super::*;
 enum Dispatch {
     Users(Notice),
-    Beacon(i64, Vec<u32>, pb::MpBeacon),
+    Beacon(u32, Vec<u32>, Arc<pb::MpBeacon>),
     RoundSeat(u32,u32),
 }
 #[derive(Default)]
@@ -18,27 +18,28 @@ impl Effects {
     }
     pub fn commit(self, teams: &Teams, s: &Scene) -> Vec<(u32, Bytes)> {
         for next in self.queue {
-            let (team, prior, b) = match next {
+            let (captain, prior, b) = match next {
                 Dispatch::Users(n) => {
-                    publish(s, vec![n]);
+                    publish(s, [n]);
                     continue;
                 }
                 Dispatch::RoundSeat(uid,id) => {
                     if let Some(p) = s.online_peer(uid) { s.set_round_room(&p, id); }
                     continue;
                 }
-                Dispatch::Beacon(t, old, b) => (t, old, b),
+                Dispatch::Beacon(captain, old, b) => (captain, old, b),
             };
+            let team = i64::from(b.owner_id);
             {
                 let mut roles = teams.beacon_roles.lock().unwrap();
                 for uid in prior {
-                    if roles.get(&uid) == Some(&team) {
+                    if roles.get(&uid).is_some_and(|prev| prev.owner_id == b.owner_id) {
                         roles.remove(&uid);
                     }
                 }
                 if b.status != 0 {
                     for uid in b.members.keys() {
-                        roles.insert(*uid, team);
+                        roles.insert(*uid, Arc::clone(&b));
                     }
                 }
             }
@@ -50,7 +51,7 @@ impl Effects {
                     active.remove(&team);
                 }
             }
-            s.publish_beacon(b);
+            s.publish_beacon(captain, b);
         }
         self.late
     }
@@ -64,13 +65,9 @@ pub(super) async fn get(tx: &mut Tx<'_>, id: i64) -> Result<Option<pb::MpBeacon>
     Ok(b.as_deref().map(pb::MpBeacon::decode).transpose()?)
 }
 pub(super) fn nearby(s: &Scene, p: &Peer, b: &pb::MpBeacon, range: i64) -> bool {
-    if s.location(p) != Some((b.scene_id, b.channel_label)) || s.dungeon(p).is_some() {
-        return false;
-    }
-    let Some(pos) = s.actor_snapshot(p).and_then(|v| v.team?.char1?.pos) else {
+    let (Some((pos, _)), Some(other)) = (s.beacon_pose(p, b), b.position) else {
         return false;
     };
-    let other = b.position.unwrap_or_default();
     let d = |v: i32, w: i32| {
         let n = i128::from(v) - i128::from(w);
         n * n
@@ -80,10 +77,14 @@ pub(super) fn nearby(s: &Scene, p: &Peer, b: &pb::MpBeacon, range: i64) -> bool 
 pub(super) fn local_clear(p: &Peer) -> Bytes {
     bytes(pb::SceneMpBeaconNotice {
         status: 1,
-        beacons: [(p.player.uid, pb::MpBeacon::default())].into(),
+        beacons: [(crate::identities::wire_id(p.player.uid), pb::MpBeacon::default())].into(),
     })
 }
 impl Teams {
+    pub(super) fn beacon_team(&self, uid: u32) -> Option<i64> {
+        let roles = self.beacon_roles.lock().unwrap();
+        roles.get(&uid).map(|b| i64::from(b.owner_id))
+    }
     pub(super) async fn relay(
         &self,
         tx: &mut Tx<'_>,
@@ -94,6 +95,8 @@ impl Teams {
         prior: Vec<u32>,
     ) -> Result<()> {
         let before = b.can_start;
+        // Stored and room keys are always the team, even in a removal notice.
+        b.owner_id = team.0 as u32;
         if removed {
             b.status = 0;
             b.can_start = false;
@@ -111,7 +114,6 @@ impl Teams {
                 .into_iter()
                 .map(|u| (u, i64::from(u) == team.2 || old.get(&u) == Some(&true)))
                 .collect();
-            b.owner_id = team.2 as u32;
             b.name = team.1.clone();
             let gameplay_id = b.mode_info.as_ref().map_or(0, |m| m.gameplay_id);
             if b.status != 4 || gameplay_id == 0 {
@@ -128,15 +130,19 @@ impl Teams {
             sqlx::query("INSERT INTO of_native_mp_beacons VALUES($1,$2,$3) ON CONFLICT(team) DO UPDATE SET owner=excluded.owner,data=excluded.data").bind(team.0).bind(team.2).bind(b.encode_to_vec()).execute(&mut **tx).await?;
         }
         let all: Vec<_> = b.members.keys().copied().collect();
-        e.push((
-            all.clone(),
-            2418,
-            bytes(pb::MpTeamBeaconNotice {
-                status: 1,
-                team_id: team.0 as u32,
-                beacon: Some(b.clone()),
-            }),
-        ));
+        let captain = team.2 as u32;
+        let changed = |viewer| bytes(pb::MpTeamBeaconNotice {
+            status: 1,
+            team_id: team.0 as u32,
+            beacon: Some(crate::scene::beacon_view(b.clone(), captain, viewer)),
+        });
+        if all.contains(&captain) {
+            e.push((vec![captain], 2418, changed(captain)));
+        }
+        let guests: Vec<_> = all.iter().copied().filter(|id| *id != captain).collect();
+        if !guests.is_empty() {
+            e.push((guests, 2418, changed(0)));
+        }
         if before != b.can_start {
             e.push((
                 all,
@@ -148,7 +154,7 @@ impl Teams {
                 }),
             ))
         }
-        e.queue.push(Dispatch::Beacon(team.0, prior, b.clone()));
+        e.queue.push(Dispatch::Beacon(captain, prior, Arc::new(b.clone())));
         Ok(())
     }
     pub(super) async fn refresh(
@@ -172,13 +178,7 @@ impl Teams {
         old: (u32, u32),
         disconnected: bool,
     ) -> Result<()> {
-        let team = self
-            .beacon_roles
-            .lock()
-            .unwrap()
-            .get(&p.player.uid)
-            .copied();
-        let Some(team) = team else { return Ok(()) };
+        let Some(team) = self.beacon_team(p.player.uid) else { return Ok(()) };
         let _g = self.gate(team).await;
         let mut tx = db.begin().await?;
         let Some(t) = self.team(&mut tx, team).await? else {
@@ -235,24 +235,6 @@ impl Teams {
             .iter()
             .flat_map(|b| b.members.keys().copied())
             .collect();
-        if q.msg_id == 2469 {
-            let r = pb::MpBeaconPlayerReadyReq::decode(q.body.clone())?;
-            if r.team_id != 0 && r.team_id != id {
-                return Ok(failure(1608));
-            }
-            let Some(mut b) = saved else {
-                return Ok(failure(1639));
-            };
-            if b.status != 3 {
-                return Ok(failure(1643));
-            }
-            if r.is_ready && !nearby(s, p, &b, self.range) {
-                return Ok(failure(1625));
-            }
-            b.members.insert(p.player.uid, r.is_ready);
-            self.relay(tx, t, &mut b, out, false, prior).await?;
-            return Ok(failure(1));
-        }
         let r = pb::MpBeaconActionReq::decode(q.body.clone())?;
         let bad = |code| {
             bytes(pb::MpBeaconActionRsp {
@@ -292,6 +274,7 @@ impl Teams {
             return Ok(bad(1639));
         };
         let remove = r.action == 3;
+        let previous = (b.status, b.position, b.rotation);
         match r.action {
             1 | 2 => {
                 if room != Some((b.scene_id, b.channel_label)) {
@@ -304,12 +287,11 @@ impl Teams {
                     if b.status == 1 && !nearby(s, p, &b, self.range) {
                         return Ok(bad(1625));
                     }
-                    let lead = s
-                        .actor_snapshot(p)
-                        .and_then(|v| v.team?.char1)
-                        .context("missing team leader")?;
-                    b.position = lead.pos;
-                    b.rotation = lead.rot;
+                    let Some((pos, rot)) = s.beacon_pose(p, &b) else {
+                        return Ok(bad(1638));
+                    };
+                    b.position = Some(pos);
+                    b.rotation = rot;
                     b.status = 2;
                 } else {
                     if r.position.is_none() {
@@ -344,11 +326,13 @@ impl Teams {
             }
             _ => {}
         }
-        self.relay(tx, t, &mut b, out, remove, prior).await?;
+        if remove || previous != (b.status, b.position, b.rotation) {
+            self.relay(tx, t, &mut b, out, remove, prior).await?;
+        }
         Ok(bytes(pb::MpBeaconActionRsp {
             status: 1,
             team_id: id,
-            beacon: Some(b),
+            beacon: Some(crate::scene::beacon_view(b, t.2 as u32, p.player.uid)),
         }))
     }
 }

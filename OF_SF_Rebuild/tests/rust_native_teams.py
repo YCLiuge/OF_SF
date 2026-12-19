@@ -68,7 +68,7 @@ def run(args):
                     verify(http,game,sql,serving,args.legacy,args.server,env)
                     return
                 cfg=asdict(RealmRules());cfg.update(mp_team_members=2,mp_team_name_length=6,mp_team_limit=1)
-                if args.courses:cfg.update(mp_team_members=6,enable_collapse_rooms=1)
+                if args.courses:cfg.update(mp_team_members=6,mp_team_limit=2,enable_collapse_rooms=1)
                 if args.field:cfg.update(monster_gift_percent=100)
                 sql("CREATE TABLE of_native_rules(singleton boolean PRIMARY KEY CHECK(singleton),settings text NOT NULL)")
                 sql("INSERT INTO of_native_rules VALUES(true,'"+json.dumps(cfg)+"')")

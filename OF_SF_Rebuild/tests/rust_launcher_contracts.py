@@ -99,6 +99,7 @@ def main():
         from unittest.mock import patch
         with patch.dict(os.environ,{"OF_PLAYER_PUBLIC_PORTS":env["OF_PLAYER_PUBLIC_PORTS"],"OF_PLAYER_PUBLIC_ENDPOINTS":""}):
             with create_profile_server(LocalIdentity(tmp/"old.sqlite3"),port=0,game_port=game) as old:
+                # The private profile check compares the whole object with the session.
                 expected=dict(old.region,realm_id=region["realm_id"])
                 assert region==expected
         assert request("/local/v1/profiles","POST",b"{}")[0]==403

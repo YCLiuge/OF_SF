@@ -54,9 +54,26 @@ fn num(v: &Value) -> u32 {
 fn seconds(v: &Value) -> Option<i64> {
     v.as_str().and_then(parse)
 }
+// The plaza and private homes share scene 9999. Keep this launch hint
+// independent of the stage calendar and of any player-owned furniture.
+fn halloween(config: &Value) -> bool {
+    config["scenery"]["halloween"].as_bool().unwrap_or(false)
+}
+
+pub(crate) fn client_scenery() -> Value {
+    let rules = super::rules::active();
+    json!({
+        "halloween": halloween(&policy()),
+        "public_min": rules.public_min,
+        "public_max": rules.public_max
+    })
+}
+
 pub(super) fn view(op: &str, config: &Value) -> Value {
     let field = op.split_once('.').unwrap().0;
-    if field == "blessings" {
+    if field == "scenery" {
+        json!({"halloween": halloween(config)})
+    } else if field == "blessings" {
         json!({"trees":config.get(field).cloned().unwrap_or(json!([]))})
     } else {
         config.get(field).cloned().unwrap_or(json!({}))
@@ -113,6 +130,11 @@ pub(super) fn apply(op: &str, data: &Value, config: &mut Value) -> Result<Value,
                 out["activities"] = json!(set);
                 out
             }
+        }
+        "scenery" => {
+            actions::only(data, &["halloween"])?;
+            let enabled = data["halloween"].as_bool().ok_or(Fault::bad())?;
+            json!({"halloween": enabled})
         }
         "fireworks" => super::fireworks::normalize(data)?,
         "blessings" => {

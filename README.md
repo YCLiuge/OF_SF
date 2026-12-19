@@ -10,6 +10,8 @@
 
 如果能登录却看不见其他玩家，先核对场景、物理频道和入场通知。若只有表情或协作功能异常，再检查受管角色绑定。[故障分流](OF_SF_Rebuild/OPERATIONS.md) · [场景加载与补发](OF_SF_Rebuild/ARCHITECTURE.md)
 
+PC 0.7.19 和安卓 0.2.5 登录后跟随服主设置显示广场装饰。服主可在[广场布景](OF_SF_Rebuild/crates/game-server/MANAGEMENT.md#广场布景)切换万圣节，家园和海上舞台独立生效。[客户端协议核对与实测](OF_SF_Rebuild/crates/game-server/GAME_RUNTIME_REVIEW.md)
+
 ## 自建 Rust 区服
 
 已有 Windows x64 原生发行包时，从[新开区服](OF_SF_Rebuild/RUST_SERVER.md#新开区服)开始。准备独立的 PostgreSQL 数据库和配套资源，通过环境提供 `OFSF_DATABASE_URL`，用 `--resources` 指定资源根目录。先验证本机健康检查、登录、入场及重连，再配置玩家 TLS。管理员使用独立入口。

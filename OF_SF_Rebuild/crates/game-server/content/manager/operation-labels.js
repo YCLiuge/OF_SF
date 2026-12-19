@@ -23,6 +23,7 @@ export const operationTitles = {
   'mail.send':'发送奖励邮件', 'maintenance.get':'查看维护状态', 'maintenance.list':'查看公告与维护记录',
   'maintenance.set':'更新维护设置', 'notice.edit':'编辑公告', 'notice.publish':'发布公告',
   'notice.withdraw':'撤回公告', 'photos.list':'查看公开照片', 'photos.withdraw':'下架公开照片',
+  'scenery.get':'查看广场布景', 'scenery.set':'切换广场布景',
   'plaza.catalog':'查看广场目录', 'plaza.get':'读取广场配置', 'plaza.set':'保存广场配置',
   'realm.online':'查看在线玩家', 'realm.status':'查看区服状态', 'realm.stop':'停止区服',
   'realm.telemetry':'查询运行指标', 'release.publish':'发布客户端更新', 'release.withdraw':'撤回客户端更新',
@@ -44,7 +45,7 @@ export const outcomeTitle = name => outcomes[name] || name || '—';
 export const gmSource = source => ({chat:'游戏聊天', native:'游戏指令'})[source] || source || '—';
 
 const groups = {
-  sakura:'Sakura FRP 线路', mod:'受管 Mod',
+  sakura:'Sakura FRP 线路', mod:'受管 Mod', scenery:'广场布景',
   accounts:'玩家账号', operators:'管理员账号', audit:'管理审计', banner:'游戏横幅', blessings:'祈愿树', capacity:'连接容量',
   codes:'兑换码', delivery:'游戏下载', events:'活动', fireworks:'广场烟花', gacha:'招募卡池', gm:'游戏管理员',
   mail:'游戏邮件', maintenance:'维护状态', notice:'公告', photos:'公开照片', plaza:'广场舞台',

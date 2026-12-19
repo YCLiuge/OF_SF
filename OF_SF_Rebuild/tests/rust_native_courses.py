@@ -10,7 +10,7 @@ def courses(character,sql,legacy):
     from test_game_realm import pb,MsgId
     observed=defaultdict(lambda:defaultdict(list))
     selected=("MPPlayRoomEventNotice","MPRoomEnterNotice","MPPlayRoomSettlementNotice",
-              "SceneMPBeaconNotice","MPBeaconCanStartNotice","MPRoomAssignHostNotice",
+              "SceneMPBeaconNotice","MPTeamBeaconNotice","MPBeaconCanStartNotice","MPRoomAssignHostNotice",
               "MPRoomDismissNotice","MPPlayRoomExitNotice","CollapseFailNotice",
               "SceneDataNotice","PlayerMPGameNotice","PlayerSceneSyncDataNotice","ServerSceneSyncDataNotice",
               "AchieveNotice")
@@ -34,10 +34,10 @@ def courses(character,sql,legacy):
         return observed[sock][kind][-1]
     pos=pb.Vector3(x=103,y=201,z=302)
     timer=lambda: int(time()*1000)
-    def move(sock):
+    def move(sock, location=pos):
         req=pb.PlayerSceneRecordReq()
         rec=req.data.char_recorder_data_lst.add(char_id=101001)
-        rec.pos.CopyFrom(pos);rec.rot.y=1
+        rec.pos.CopyFrom(location);rec.rot.y=1
         sock.sendall(encode(MsgId.PlayerSceneRecordReq,req.SerializeToString(),99))
         call(sock,"PlayerPing")
     def life_events(sock):
@@ -71,7 +71,18 @@ def courses(character,sql,legacy):
         sql(f"INSERT INTO of_native_econ_items VALUES({aa},false,117,decode('{token.SerializeToString().hex()}','hex')) ON CONFLICT(uid,instance,item_key) DO UPDATE SET payload=excluded.payload")
         place=call(a,"MPBeaconAction",action=1,position=pos)
         assert place.beacon.status==1
-        assert last(b,"SceneMPBeaconNotice").beacons[aa].position==pos
+        # A local prop already exists for the captain. Guests key it by team.
+        assert aa != team and place.beacon.owner_id == aa
+        assert list(last(a, "SceneMPBeaconNotice").beacons) == [aa]
+        assert last(a, "MPTeamBeaconNotice").beacon.owner_id == aa
+        assert last(b, "SceneMPBeaconNotice").beacons[team].position == pos
+        assert last(b, "SceneMPBeaconNotice").beacons[team].owner_id == team
+        # A real team ID must win over a historical join via a captain UID.
+        sql(f"SELECT setval(pg_get_serial_sequence('of_native_mp_teams','id'),{aa},false)")
+        other = call(o, "MPTeamCreate", team_name="二队", mode_id=1001, sub_mode_id=100101, character_id=101001)
+        assert other.team_detail.base.team_id == aa
+        call(b, "MPTeamJoin", 1637, team_id=aa, character_id=101001)
+        call(o, "MPTeamDismiss")
         call(a,"MPGameStart",1644)
         call(o,"MPTeamJoin",1637,team_id=team,character_id=101001)
         for sock,label in ((b,aa),(c,team)):
@@ -80,12 +91,55 @@ def courses(character,sql,legacy):
         call(a,"MPGameStart",1645);call(a,"MPBeaconAction",1624,action=1,position=pos)
         assert call(a,"MPBeaconAction",action=2).beacon.status==2
         assert call(a,"MPBeaconAction",action=2,position=pos).beacon.status==1
+        assert last(b, "MPTeamBeaconNotice").beacon.owner_id == team
+        moves = len(observed[b]["SceneMPBeaconNotice"])
+        call(a, "MPBeaconAction", action=2, position=pos)
+        call(b, "PlayerPing")
+        assert len(observed[b]["SceneMPBeaconNotice"]) == moves
         levels=json.loads((legacy/"resources/data/ScenesConfigAsset.json").read_text(encoding="utf-8-sig"))["MiniGameInfos"]
         if isinstance(levels,dict):levels=levels["datas"]
         levels={row["ID"]:row for row in levels}
+        def in_place(sock, ready, expected=1, key=team):
+            # Native client leaves both type tags at zero. False has an empty payload.
+            params = [pb.CommonParam(int_value=key), pb.CommonParam(bool_value=ready)]
+            reply = call(sock, "GenericSceneA", expected, generic_msg_id=3, params=params)
+            assert reply.generic_msg_id == 3
+            assert list(reply.params) == (params if expected == 1 else []), "retail retries on a missing ack"
         def start():
             call(a,"MPBeaconAction",action=4)
-            for sock in (b,c):call(sock,"MPBeaconPlayerReady",team_id=team,is_ready=True)
+            in_place(o, True, 1608)
+            in_place(b, True, 1608, team + 1)
+            in_place(b, True)
+            assert last(a, "MPTeamBeaconNotice").beacon.members[bb]
+            tracked = ("MPTeamBeaconNotice", "SceneMPBeaconNotice", "MPBeaconCanStartNotice")
+            def totals():
+                call(a, "PlayerPing")
+                return [len(observed[a][name]) for name in tracked]
+            sent = totals()
+            for _ in range(20):
+                in_place(b, True)
+                call(b, "MPBeaconPlayerReady", team_id=team, is_ready=True)
+            assert call(b, "GenericSceneA", 3, generic_msg_id=3,
+                        params=[pb.CommonParam(int_value=team)]).generic_msg_id == 3
+            assert call(b, "GenericSceneA", 3, generic_msg_id=4).generic_msg_id == 4
+            assert totals() == sent, "unchanged readiness must not rebroadcast"
+            move(b, pb.Vector3(x=99000, y=1, z=1))
+            in_place(b, True, 1625)
+            in_place(b, False)
+            assert not last(a, "MPTeamBeaconNotice").beacon.members[bb]
+            in_place(b, True, 1625)
+            move(b)
+            in_place(b, True)
+            call(b, "ChangeSceneChannel", scene_id=9999, channel_label=2)
+            # Rsp precedes the departure transaction. A subsequent ordered
+            # request on this same socket waits for publication to finish.
+            in_place(b, True, 1625)
+            assert not last(a, "MPTeamBeaconNotice").beacon.members[bb]
+            call(b, "ChangeSceneChannel", scene_id=9999, channel_label=1)
+            move(b)
+            assert [x.owner_id for x in last(b, "SceneDataNotice").data.m_p_beacons] == [team]
+            in_place(b, True)
+            call(c,"MPBeaconPlayerReady",team_id=team,is_ready=True)
             assert last(a,"MPBeaconCanStartNotice").can_start
             before=money(aa,117)
             opened=call(a,"MPGameStart");assert opened.team_id==team
@@ -163,6 +217,8 @@ def courses(character,sql,legacy):
         assert last(c,"MPRoomDismissNotice").team_id==team
         call(a,"ChangeSceneChannel",scene_id=9999,channel_label=2)
         call(a,"MPBeaconAction",1639,action=3)
+        assert not last(b, "SceneMPBeaconNotice").beacons[team].ListFields()
+        in_place(b, True, 1639)
         call(o,"PlayerPing")
         assert not observed[o]["MPRoomEnterNotice"] and not observed[o]["MPPlayRoomSettlementNotice"]
         assert not observed[o]["SceneMPBeaconNotice"]

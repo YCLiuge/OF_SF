@@ -50,7 +50,7 @@ pub(super) async fn read(db: &PgPool, name: &str, v: &Value) -> Result<Value, Fa
         return Ok(STATS[name].clone());
     }
     match name {
-        "plaza.get" | "blessings.get" | "fireworks.get" => {
+        "plaza.get" | "scenery.get" | "blessings.get" | "fireworks.get" => {
             let raw: Option<Option<String>> =
                 sqlx::query_scalar("SELECT settings FROM of_native_econ_event_policy WHERE single")
                     .fetch_optional(db)
@@ -218,7 +218,7 @@ pub(super) async fn write(
         (current, Some(apply))
     } else if matches!(
         op,
-        "events.set" | "plaza.set" | "fireworks.set" | "blessings.set"
+        "events.set" | "plaza.set" | "scenery.set" | "fireworks.set" | "blessings.set"
     ) {
         let raw: Option<Option<String>> = sqlx::query_scalar(
             "SELECT settings FROM of_native_econ_event_policy WHERE single FOR UPDATE",
